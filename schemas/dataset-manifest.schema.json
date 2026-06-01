@@ -1,0 +1,683 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sdmflow.dev/schemas/dataset-manifest.schema.json",
+  "title": "sdmflow dataset manifest",
+  "description": "Normalized, reviewable output produced by scanning pasted local paths. Source datasets remain read-only.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "manifestId",
+    "generatedAt",
+    "scan",
+    "sourcePolicy",
+    "sources",
+    "reviewMessages"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "1.0.0"
+    },
+    "manifestId": {
+      "type": "string",
+      "pattern": "^manifest-[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "generatedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "scan": {
+      "$ref": "#/$defs/scan"
+    },
+    "sourcePolicy": {
+      "$ref": "#/$defs/sourcePolicy"
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/source"
+      }
+    },
+    "reviewMessages": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/reviewMessage"
+      }
+    },
+    "extensions": {
+      "$ref": "#/$defs/extensions"
+    }
+  },
+  "$defs": {
+    "extensions": {
+      "type": "object",
+      "description": "Namespaced extension values for forward-compatible integrations.",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+      },
+      "additionalProperties": true
+    },
+    "path": {
+      "type": "string",
+      "minLength": 1
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[A-Fa-f0-9]{64}$"
+    },
+    "scan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestedPaths",
+        "scannedAt",
+        "scannerVersion",
+        "recursive"
+      ],
+      "properties": {
+        "requestedPaths": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/path"
+          }
+        },
+        "scannedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "scannerVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "recursive": {
+          "type": "boolean"
+        }
+      }
+    },
+    "sourcePolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "originalsReadOnly",
+        "derivedOutputsOnly"
+      ],
+      "properties": {
+        "originalsReadOnly": {
+          "const": true
+        },
+        "derivedOutputsOnly": {
+          "const": true
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sourceId",
+        "path",
+        "sourceType",
+        "role",
+        "status",
+        "readOnly",
+        "reviewMessageIds"
+      ],
+      "properties": {
+        "sourceId": {
+          "type": "string",
+          "pattern": "^src-[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "path": {
+          "$ref": "#/$defs/path"
+        },
+        "sourceType": {
+          "enum": [
+            "FILE",
+            "DIRECTORY"
+          ]
+        },
+        "role": {
+          "enum": [
+            "SCAN_ROOT",
+            "OCCURRENCE_TABLE",
+            "PREDICTOR_RASTER",
+            "PROJECTION_RASTER",
+            "STUDY_AREA_VECTOR",
+            "CV_FOLDS_VECTOR",
+            "BACKGROUND_VECTOR",
+            "CV_TABLE",
+            "MAXENT_JAR",
+            "AUXILIARY",
+            "UNKNOWN"
+          ]
+        },
+        "status": {
+          "enum": [
+            "READY",
+            "REVIEW_REQUIRED",
+            "BLOCKED",
+            "IGNORED"
+          ]
+        },
+        "readOnly": {
+          "const": true
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "metadata": {
+          "$ref": "#/$defs/sourceMetadata"
+        },
+        "reviewMessageIds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^review-[A-Za-z0-9][A-Za-z0-9._-]*$"
+          }
+        },
+        "extensions": {
+          "$ref": "#/$defs/extensions"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "sourceType": {
+                "const": "FILE"
+              }
+            },
+            "required": [
+              "sourceType"
+            ]
+          },
+          "then": {
+            "required": [
+              "sha256"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "role": {
+                "const": "OCCURRENCE_TABLE"
+              }
+            },
+            "required": [
+              "role"
+            ]
+          },
+          "then": {
+            "required": [
+              "metadata"
+            ],
+            "properties": {
+              "metadata": {
+                "required": [
+                  "occurrence"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "role": {
+                "enum": [
+                  "PREDICTOR_RASTER",
+                  "PROJECTION_RASTER"
+                ]
+              }
+            },
+            "required": [
+              "role"
+            ]
+          },
+          "then": {
+            "required": [
+              "metadata"
+            ],
+            "properties": {
+              "metadata": {
+                "required": [
+                  "raster"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "role": {
+                "enum": [
+                  "STUDY_AREA_VECTOR",
+                  "CV_FOLDS_VECTOR",
+                  "BACKGROUND_VECTOR"
+                ]
+              }
+            },
+            "required": [
+              "role"
+            ]
+          },
+          "then": {
+            "required": [
+              "metadata"
+            ],
+            "properties": {
+              "metadata": {
+                "required": [
+                  "vector"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "role": {
+                "const": "CV_TABLE"
+              }
+            },
+            "required": [
+              "role"
+            ]
+          },
+          "then": {
+            "required": [
+              "metadata"
+            ],
+            "properties": {
+              "metadata": {
+                "required": [
+                  "table"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "role": {
+                "const": "MAXENT_JAR"
+              }
+            },
+            "required": [
+              "role"
+            ]
+          },
+          "then": {
+            "required": [
+              "metadata"
+            ],
+            "properties": {
+              "metadata": {
+                "required": [
+                  "maxent"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "sourceMetadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "occurrence": {
+          "$ref": "#/$defs/occurrenceMetadata"
+        },
+        "raster": {
+          "$ref": "#/$defs/rasterMetadata"
+        },
+        "vector": {
+          "$ref": "#/$defs/vectorMetadata"
+        },
+        "table": {
+          "$ref": "#/$defs/tableMetadata"
+        },
+        "maxent": {
+          "$ref": "#/$defs/maxentMetadata"
+        },
+        "extensions": {
+          "$ref": "#/$defs/extensions"
+        }
+      }
+    },
+    "occurrenceMetadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "rowCount",
+        "columnNames",
+        "speciesColumn",
+        "longitudeColumn",
+        "latitudeColumn",
+        "crs"
+      ],
+      "properties": {
+        "format": {
+          "enum": [
+            "CSV",
+            "TSV",
+            "XLSX",
+            "PARQUET",
+            "GEOJSON",
+            "OTHER"
+          ]
+        },
+        "rowCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "columnNames": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "speciesColumn": {
+          "type": "string",
+          "minLength": 1
+        },
+        "longitudeColumn": {
+          "type": "string",
+          "minLength": 1
+        },
+        "latitudeColumn": {
+          "type": "string",
+          "minLength": 1
+        },
+        "crs": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "rasterMetadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "driver",
+        "variableName",
+        "crs",
+        "width",
+        "height",
+        "bandCount",
+        "dataType",
+        "extent",
+        "resolution",
+        "noDataValue"
+      ],
+      "properties": {
+        "driver": {
+          "type": "string",
+          "minLength": 1
+        },
+        "variableName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scenario": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeSlice": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "crs": {
+          "type": "string",
+          "minLength": 1
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "bandCount": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "dataType": {
+          "type": "string",
+          "minLength": 1
+        },
+        "extent": {
+          "$ref": "#/$defs/extent"
+        },
+        "resolution": {
+          "$ref": "#/$defs/resolution"
+        },
+        "noDataValue": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "vectorMetadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "driver",
+        "crs",
+        "geometryTypes",
+        "featureCount",
+        "extent"
+      ],
+      "properties": {
+        "driver": {
+          "type": "string",
+          "minLength": 1
+        },
+        "crs": {
+          "type": "string",
+          "minLength": 1
+        },
+        "geometryTypes": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "POINT",
+              "MULTIPOINT",
+              "LINESTRING",
+              "MULTILINESTRING",
+              "POLYGON",
+              "MULTIPOLYGON",
+              "GEOMETRYCOLLECTION",
+              "UNKNOWN"
+            ]
+          }
+        },
+        "featureCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "extent": {
+          "$ref": "#/$defs/extent"
+        }
+      }
+    },
+    "tableMetadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "rowCount",
+        "columnNames"
+      ],
+      "properties": {
+        "format": {
+          "enum": [
+            "CSV",
+            "TSV",
+            "XLSX",
+            "PARQUET",
+            "OTHER"
+          ]
+        },
+        "rowCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "columnNames": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "maxentMetadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "jarVersion",
+        "mainClass",
+        "minimumJavaMajorVersion",
+        "distribution"
+      ],
+      "properties": {
+        "jarVersion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mainClass": {
+          "type": "string",
+          "minLength": 1
+        },
+        "minimumJavaMajorVersion": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "distribution": {
+          "enum": [
+            "LOCAL_REGISTERED",
+            "BUNDLED_AUDITED",
+            "UNKNOWN"
+          ]
+        }
+      }
+    },
+    "extent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "xmin",
+        "ymin",
+        "xmax",
+        "ymax"
+      ],
+      "properties": {
+        "xmin": {
+          "type": "number"
+        },
+        "ymin": {
+          "type": "number"
+        },
+        "xmax": {
+          "type": "number"
+        },
+        "ymax": {
+          "type": "number"
+        }
+      }
+    },
+    "resolution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "x",
+        "y"
+      ],
+      "properties": {
+        "x": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "y": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "reviewMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "messageId",
+        "code",
+        "severity",
+        "message",
+        "suggestedFixes"
+      ],
+      "properties": {
+        "messageId": {
+          "type": "string",
+          "pattern": "^review-[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "sourceId": {
+          "type": "string",
+          "pattern": "^src-[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "code": {
+          "type": "string",
+          "pattern": "^[EWI]-DATA-[A-Z0-9]+(?:-[A-Z0-9]+)*$"
+        },
+        "severity": {
+          "enum": [
+            "ERROR",
+            "WARNING",
+            "INFO"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "suggestedFixes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "extensions": {
+          "$ref": "#/$defs/extensions"
+        }
+      }
+    }
+  }
+}

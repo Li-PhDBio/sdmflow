@@ -5,11 +5,11 @@ and verified. Each milestone should remain independently testable.
 
 ## M0: Repository Foundation
 
-- [ ] Create Rust workspace and `sdmflow` CLI crate.
-- [ ] Add Python plugin SDK package and worker handshake.
-- [ ] Define project layout, local import manifest, and diagnostic schemas.
-- [ ] Add CI skeleton for Rust formatting/tests and Python tests.
-- [ ] Document Windows development bootstrap with Rust installed on `D:` or
+- [x] Create Rust workspace and `sdmflow` CLI crate.
+- [x] Add Python plugin SDK package and worker handshake.
+- [x] Define project layout, local import manifest, and diagnostic schemas.
+- [x] Add CI skeleton for Rust formatting/tests and Python tests.
+- [x] Document Windows development bootstrap with Rust installed on `D:` or
   `E:`.
 
 ## M1: Intelligent Local Import
@@ -85,4 +85,3 @@ and verified. Each milestone should remain independently testable.
   destructive actions.
 - [ ] Preserve non-interactive commands and machine-readable JSON output for
   servers and AI agents.
-

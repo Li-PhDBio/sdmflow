@@ -1,0 +1,131 @@
+schemaVersion: 1.0.0
+manifestId: manifest-tuta-absoluta-local-001
+generatedAt: "2026-06-01T09:30:00+08:00"
+scan:
+  requestedPaths:
+    - 'E:\SDM_data\Tuta_absoluta'
+    - 'E:\tools\maxent\maxent.jar'
+  scannedAt: "2026-06-01T09:29:42+08:00"
+  scannerVersion: 0.1.0
+  recursive: true
+sourcePolicy:
+  originalsReadOnly: true
+  derivedOutputsOnly: true
+sources:
+  - sourceId: src-occurrences
+    path: 'E:\SDM_data\Tuta_absoluta\occurrences\tuta_absoluta.csv'
+    sourceType: FILE
+    role: OCCURRENCE_TABLE
+    status: REVIEW_REQUIRED
+    readOnly: true
+    sha256: a05b07e626e3f9a00f0c16de96979eb836037741a40ec18645d5a934ce57d7e2
+    metadata:
+      occurrence:
+        format: CSV
+        rowCount: 1248
+        columnNames:
+          - species
+          - longitude
+          - latitude
+          - observed_at
+        speciesColumn: species
+        longitudeColumn: longitude
+        latitudeColumn: latitude
+        crs: EPSG:4326
+    reviewMessageIds:
+      - review-occurrence-coordinate-outlier
+  - sourceId: src-bio1-current
+    path: 'E:\SDM_data\Tuta_absoluta\rasters\current\bio1.tif'
+    sourceType: FILE
+    role: PREDICTOR_RASTER
+    status: READY
+    readOnly: true
+    sha256: bd8f4e7cc6babd1639502c76d4bdad6e2ba3ddaa3cb5b1f058fb2d9c695f5c3c
+    metadata:
+      raster:
+        driver: GTiff
+        variableName: bio1
+        scenario: current
+        timeSlice: null
+        crs: EPSG:4326
+        width: 43200
+        height: 21600
+        bandCount: 1
+        dataType: Float32
+        extent:
+          xmin: -180.0
+          ymin: -90.0
+          xmax: 180.0
+          ymax: 90.0
+        resolution:
+          x: 0.0083333333
+          y: 0.0083333333
+        noDataValue: -9999
+    reviewMessageIds: []
+  - sourceId: src-study-area
+    path: 'E:\SDM_data\Tuta_absoluta\vectors\accessible_area.gpkg'
+    sourceType: FILE
+    role: STUDY_AREA_VECTOR
+    status: READY
+    readOnly: true
+    sha256: 1526d587d205690a2776fe786436715ea187c5cc9d1e211da02f13751f9d0206
+    metadata:
+      vector:
+        driver: GPKG
+        crs: EPSG:4326
+        geometryTypes:
+          - MULTIPOLYGON
+        featureCount: 1
+        extent:
+          xmin: -118.2
+          ymin: -55.9
+          xmax: -34.7
+          ymax: 32.8
+    reviewMessageIds: []
+  - sourceId: src-maxent
+    path: 'E:\tools\maxent\maxent.jar'
+    sourceType: FILE
+    role: MAXENT_JAR
+    status: REVIEW_REQUIRED
+    readOnly: true
+    sha256: 7e6dcec28a9cffec46f4d1689be394c4b427f018c8fae7c2107bb16cc6ae2b89
+    metadata:
+      maxent:
+        jarVersion: "3.4.4"
+        mainClass: density.MaxEnt
+        minimumJavaMajorVersion: 11
+        distribution: LOCAL_REGISTERED
+    reviewMessageIds:
+      - review-maxent-registration
+  - sourceId: src-desktop-ini
+    path: 'E:\SDM_data\Tuta_absoluta\desktop.ini'
+    sourceType: FILE
+    role: AUXILIARY
+    status: IGNORED
+    readOnly: true
+    sha256: 33b4778a1f63f8216fd4d685b1556b3875b129980ab07c2bbce8e107077e7c67
+    reviewMessageIds:
+      - review-ignored-desktop-ini
+reviewMessages:
+  - messageId: review-occurrence-coordinate-outlier
+    sourceId: src-occurrences
+    code: W-DATA-COORDINATE-OUTLIER
+    severity: WARNING
+    message: 3 occurrence rows are outside the expected accessible-area extent.
+    suggestedFixes:
+      - Review flagged rows before approving the manifest.
+      - Keep the original CSV unchanged and export any accepted cleaning decisions as a derived audit table.
+  - messageId: review-maxent-registration
+    sourceId: src-maxent
+    code: W-DATA-MAXENT-LOCAL-JAR
+    severity: WARNING
+    message: A local MAXENT JAR was detected and must be approved before use.
+    suggestedFixes:
+      - Confirm that local use complies with the MAXENT distribution terms.
+      - Record the approved SHA-256 in the project configuration.
+  - messageId: review-ignored-desktop-ini
+    sourceId: src-desktop-ini
+    code: I-DATA-IGNORED-AUXILIARY
+    severity: INFO
+    message: desktop.ini is not an SDM input and will be ignored.
+    suggestedFixes: []

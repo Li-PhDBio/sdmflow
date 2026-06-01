@@ -16,7 +16,21 @@ The project is starting from an executable foundation:
 ## Status
 
 This repository is under active development. The current milestone establishes
-the project structure and import-contract foundation. See [TODO.md](TODO.md).
+the runnable project structure and import-contract foundation. See
+[TODO.md](TODO.md).
+
+## Development Quick Start
+
+Open the checked-in VS Code workspace:
+
+```powershell
+code .\sdmflow.code-workspace
+```
+
+Then run `Terminal > Run Task > doctor: development environment`. The workspace
+also provides `bootstrap: python`, `test: rust`, `test: python`, and
+`verify: all`. The Windows setup details live in
+[docs/development.md](docs/development.md).
 
 ## Planned CLI
 
@@ -49,4 +63,3 @@ The interactive shell will also accept requests such as:
   bundles.
 - Model implementations are plugins. Rust, Python, and Java workers are all
   supported behind typed contracts.
-
