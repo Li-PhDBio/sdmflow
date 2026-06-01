@@ -1,0 +1,32 @@
+{
+  "files.eol": "\n",
+  "editor.formatOnSave": true,
+  "editor.codeActionsOnSave": {
+    "source.organizeImports": "explicit"
+  },
+  "python.defaultInterpreterPath": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+  "python.testing.pytestEnabled": true,
+  "python.testing.pytestArgs": [
+    "python/tests"
+  ],
+  "python.testing.unittestEnabled": false,
+  "ruff.nativeServer": "on",
+  "rust-analyzer.check.command": "clippy",
+  "rust-analyzer.cargo.extraEnv": {
+    "CARGO_HOME": "E:\\toolchains\\rust\\cargo",
+    "RUSTUP_HOME": "E:\\toolchains\\rust\\rustup"
+  },
+  "terminal.integrated.env.windows": {
+    "CARGO_HOME": "E:\\toolchains\\rust\\cargo",
+    "RUSTUP_HOME": "E:\\toolchains\\rust\\rustup",
+    "UV_CACHE_DIR": "E:\\toolchains\\uv-cache",
+    "PATH": "E:\\toolchains\\rust\\cargo\\bin;${workspaceFolder}\\.venv\\Scripts;${env:PATH}"
+  },
+  "yaml.schemas": {
+    "${workspaceFolder}/schemas/dataset-manifest.schema.json": [
+      "examples/dataset-manifest.example.yaml",
+      "**/dataset-manifest.yaml"
+    ]
+  }
+}
+

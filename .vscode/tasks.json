@@ -1,0 +1,83 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "bootstrap: python venv",
+      "type": "shell",
+      "command": "uv",
+      "args": [
+        "venv",
+        "--python",
+        "3.12",
+        ".venv"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "UV_CACHE_DIR": "E:\\toolchains\\uv-cache",
+          "UV_PYTHON_INSTALL_DIR": "E:\\toolchains\\python"
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "doctor: development environment",
+      "type": "shell",
+      "command": "powershell",
+      "args": [
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "${workspaceFolder}\\scripts\\doctor-dev.ps1"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "test: rust",
+      "type": "shell",
+      "command": "E:\\toolchains\\rust\\cargo\\bin\\cargo.exe",
+      "args": [
+        "test",
+        "--workspace"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "CARGO_HOME": "E:\\toolchains\\rust\\cargo",
+          "RUSTUP_HOME": "E:\\toolchains\\rust\\rustup"
+        }
+      },
+      "group": "test",
+      "problemMatcher": [
+        "$rustc"
+      ]
+    },
+    {
+      "label": "test: python",
+      "type": "shell",
+      "command": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+      "args": [
+        "-m",
+        "pytest",
+        "python/tests",
+        "-q"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "verify: all",
+      "dependsOrder": "sequence",
+      "dependsOn": [
+        "doctor: development environment",
+        "test: rust",
+        "test: python"
+      ],
+      "problemMatcher": []
+    }
+  ]
+}
+

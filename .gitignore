@@ -1,0 +1,15 @@
+/target/
+/.venv/
+/.pytest_cache/
+/python/.ruff_cache/
+/python/**/__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.DS_Store
+Thumbs.db
+.idea/
+/.sdmflow/
+/artifacts/
+/scratch/
+/diagnostics/

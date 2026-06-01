@@ -1,0 +1,12 @@
+{
+  "folders": [
+    {
+      "name": "sdmflow",
+      "path": "."
+    }
+  ],
+  "settings": {
+    "terminal.integrated.cwd": "${workspaceFolder}"
+  }
+}
+
