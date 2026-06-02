@@ -33,6 +33,39 @@
       "problemMatcher": []
     },
     {
+      "label": "bootstrap: python tools",
+      "type": "shell",
+      "command": "uv",
+      "args": [
+        "pip",
+        "install",
+        "--python",
+        "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+        "-e",
+        "${workspaceFolder}\\python",
+        "pytest",
+        "ruff",
+        "jsonschema",
+        "pyyaml"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "UV_CACHE_DIR": "E:\\toolchains\\uv-cache"
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "bootstrap: python",
+      "dependsOrder": "sequence",
+      "dependsOn": [
+        "bootstrap: python venv",
+        "bootstrap: python tools"
+      ],
+      "problemMatcher": []
+    },
+    {
       "label": "test: rust",
       "type": "shell",
       "command": "E:\\toolchains\\rust\\cargo\\bin\\cargo.exe",
@@ -60,7 +93,9 @@
         "-m",
         "pytest",
         "python/tests",
-        "-q"
+        "-q",
+        "-p",
+        "no:cacheprovider"
       ],
       "options": {
         "cwd": "${workspaceFolder}"
@@ -80,4 +115,3 @@
     }
   ]
 }
-

@@ -1,0 +1,372 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sdmflow.dev/schemas/diagnostic-event.schema.json",
+  "title": "sdmflow diagnostic event",
+  "description": "Stable, machine-readable diagnostic payload for local workers, CLI clients, QGIS adapters, and AI agents.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "eventId",
+    "occurredAt",
+    "code",
+    "severity",
+    "stage",
+    "message",
+    "resourceSnapshot",
+    "resourceTimeline",
+    "checkpoint",
+    "artifactStates",
+    "commandSummary",
+    "suggestedFixes",
+    "rawStderrPath"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "1.0.0"
+    },
+    "eventId": {
+      "type": "string",
+      "pattern": "^diag-[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "code": {
+      "type": "string",
+      "pattern": "^[FEWI]-[A-Z0-9]+(?:-[A-Z0-9]+)+$"
+    },
+    "severity": {
+      "enum": [
+        "INFO",
+        "WARNING",
+        "ERROR",
+        "FATAL"
+      ]
+    },
+    "stage": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(?:[.-][a-z0-9]+)*$"
+    },
+    "message": {
+      "type": "string",
+      "minLength": 1
+    },
+    "resourceSnapshot": {
+      "$ref": "#/$defs/resourceSnapshot"
+    },
+    "resourceTimeline": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/resourceSnapshot"
+      }
+    },
+    "checkpoint": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/checkpoint"
+        }
+      ]
+    },
+    "artifactStates": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/artifactState"
+      }
+    },
+    "commandSummary": {
+      "$ref": "#/$defs/redactedCommandSummary"
+    },
+    "suggestedFixes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/suggestedFix"
+      }
+    },
+    "rawStderrPath": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1
+    },
+    "extensions": {
+      "$ref": "#/$defs/extensions"
+    }
+  },
+  "$defs": {
+    "extensions": {
+      "type": "object",
+      "description": "Namespaced extension values for forward-compatible integrations.",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+      },
+      "additionalProperties": true
+    },
+    "resourceSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "capturedAt",
+        "cpu",
+        "memory",
+        "disks",
+        "gpus"
+      ],
+      "properties": {
+        "capturedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "cpu": {
+          "$ref": "#/$defs/cpuSnapshot"
+        },
+        "memory": {
+          "$ref": "#/$defs/memorySnapshot"
+        },
+        "disks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/diskSnapshot"
+          }
+        },
+        "gpus": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/gpuSnapshot"
+          }
+        }
+      }
+    },
+    "cpuSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "logicalCores",
+        "allocatedCores"
+      ],
+      "properties": {
+        "logicalCores": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "allocatedCores": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "utilizationPercent": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        }
+      }
+    },
+    "memorySnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "limitBytes",
+        "usedBytes",
+        "availableBytes"
+      ],
+      "properties": {
+        "limitBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "usedBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "availableBytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "diskSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "availableBytes"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "availableBytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "gpuSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "backend",
+        "deviceName",
+        "compatible",
+        "usedByTask"
+      ],
+      "properties": {
+        "backend": {
+          "enum": [
+            "CUDA",
+            "ROCM",
+            "METAL",
+            "DIRECTML",
+            "OTHER"
+          ]
+        },
+        "deviceName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "compatible": {
+          "type": "boolean"
+        },
+        "usedByTask": {
+          "type": "boolean"
+        },
+        "memoryTotalBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "memoryUsedBytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "checkpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "checkpointId",
+        "path",
+        "state",
+        "updatedAt"
+      ],
+      "properties": {
+        "checkpointId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "state": {
+          "enum": [
+            "AVAILABLE",
+            "WRITING",
+            "INVALID",
+            "NOT_AVAILABLE"
+          ]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "resumeHint": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "artifactState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "artifactId",
+        "path",
+        "state"
+      ],
+      "properties": {
+        "artifactId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "state": {
+          "enum": [
+            "PLANNED",
+            "WRITING",
+            "READY",
+            "FAILED",
+            "DISCARDED"
+          ]
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[A-Fa-f0-9]{64}$"
+        }
+      }
+    },
+    "redactedCommandSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "executable",
+        "arguments",
+        "redacted"
+      ],
+      "properties": {
+        "executable": {
+          "type": "string",
+          "minLength": 1
+        },
+        "arguments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "redacted": {
+          "const": true
+        },
+        "exitCode": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      }
+    },
+    "suggestedFix": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fixId",
+        "summary"
+      ],
+      "properties": {
+        "fixId": {
+          "type": "string",
+          "pattern": "^fix-[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

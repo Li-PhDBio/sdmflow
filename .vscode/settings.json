@@ -7,7 +7,9 @@
   "python.defaultInterpreterPath": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
   "python.testing.pytestEnabled": true,
   "python.testing.pytestArgs": [
-    "python/tests"
+    "python/tests",
+    "-p",
+    "no:cacheprovider"
   ],
   "python.testing.unittestEnabled": false,
   "ruff.nativeServer": "on",
@@ -29,4 +31,3 @@
     ]
   }
 }
-
