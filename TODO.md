@@ -14,47 +14,61 @@ and verified. Each milestone should remain independently testable.
 
 ## M1: Intelligent Local Import
 
-- [ ] Accept pasted Windows file paths, quoted paths, multiple paths, and
+- [x] Accept pasted Windows file paths, quoted paths, multiple paths, and
   directories.
-- [ ] Scan occurrence tables, raster directories, vector files, CV tables, and
+- [x] Scan occurrence tables, raster directories, vector files, CV tables, and
   `maxent.jar`.
-- [ ] Classify results as `READY`, `REVIEW_REQUIRED`, `BLOCKED`, or `IGNORED`.
-- [ ] Validate coordinates, CRS, raster resolution, extent, `NA`, scenario
+- [x] Classify results as `READY`, `REVIEW_REQUIRED`, `BLOCKED`, or `IGNORED`.
+- [x] Validate coordinates, CRS, raster resolution, extent, `NA`, scenario
   variable parity, and SHA-256.
-- [ ] Write a normalized `dataset-manifest.yaml` without changing source files.
-- [ ] Emit stable `E-DATA-*` and `W-DATA-*` diagnostics.
+- [x] Write a normalized `dataset-manifest.yaml` without changing source files.
+- [x] Emit stable `E-DATA-*` and `W-DATA-*` diagnostics.
 
 ## M2: Runtime Doctor And Resource Guard
 
-- [ ] Detect CPU budget, RAM limit, available disk, Java, MAXENT JAR, Python
+- [x] Detect CPU budget, RAM limit, available disk, Java, MAXENT JAR, Python
   environment, CUDA, ROCm, Metal, and DirectML.
-- [ ] Report whether a GPU exists, is compatible, is supported by a plugin, and
+- [x] Report whether a GPU exists, is compatible, is supported by a plugin, and
   is actually used by a task.
-- [ ] Prevent nested CPU oversubscription.
-- [ ] Reduce raster chunk size before failing cleanly at the RAM ceiling.
-- [ ] Pause before a stage when projected disk usage exceeds the configured
+- [x] Prevent nested CPU oversubscription.
+- [x] Reduce raster chunk size before failing cleanly at the RAM ceiling.
+- [x] Pause before a stage when projected disk usage exceeds the configured
   threshold.
 
 ## M3: Occurrence Cleaning And Spatial Review
 
-- [ ] Implement deterministic coordinate checks and a review queue.
-- [ ] Keep thinning as a separate approved operation.
+- [x] Implement deterministic coordinate checks and a review queue.
+- [x] Keep thinning as a separate approved operation.
 - [ ] Add QGIS Processing Provider actions for occurrence review and accessible
   area `M` approval.
-- [ ] Generate audit tables for ODMAP provenance.
+- [x] Generate audit tables for ODMAP provenance.
 
 ## M4: Spatial Validation And Background Sampling
 
-- [ ] Implement strict nested spatial CV.
-- [ ] Add `random`, `disk`, `sre`, `user.defined`, `kde-weighted`,
+- [x] Implement strict nested spatial CV.
+- [x] Add `random`, `disk`, `sre`, `user.defined`, `kde-weighted`,
   `target-group`, and `spatial-stratified` PA/background strategies.
-- [ ] Validate fold geometry and detect spatial leakage.
-- [ ] Checkpoint outer fold, PA repetition, model, and tuning trial tasks.
+- [x] Validate fold geometry and detect spatial leakage.
+- [x] Checkpoint outer fold, PA repetition, model, and tuning trial tasks.
+
+## M4.5: Export And Map Generation
+
+- [x] Export filtered occurrence CSV.
+- [x] Export CV blocks as GeoJSON (with fold_id and record_count).
+- [x] Export background points CSV (with fold assignment).
+- [x] Export study area M boundary as GeoJSON.
+- [x] Generate QGIS maps: global points, points+M, CV blocks, per-block BG.
+- [x] Interactive CLI prompts with defaults.
+- [x] Output to `sdm_output/` directory.
 
 ## M5: First Model Batch
 
-- [ ] Implement plugin contracts for `GLM`, `CTA`, `RF`, `RFd`, `SRE`,
+- [x] Implement plugin contracts for `GLM`, `CTA`, `RF`, `RFd`, `SRE`,
   `XGBoost`, `ANN/DNN`, and Java `MAXENT`.
+- [x] XGBoost: gradient boosting decision trees.
+- [x] ANN/DNN: feedforward neural network with backpropagation.
+- [x] MAXENT: Java integration via subprocess.
+- [x] Projection engine: 4 scenarios (same climate/region, global, future, paleoclimate).
 - [ ] Support local registered and audited bundled MAXENT JAR modes.
 - [ ] Constrain Java heap size using the stage RAM budget.
 - [ ] Add capability declarations for CPU, CUDA, checkpoints, and parameter
@@ -62,26 +76,36 @@ and verified. Each milestone should remain independently testable.
 
 ## M6: Ensemble And Projection
 
-- [ ] Add multi-metric AND filters and the complete binary metric registry.
-- [ ] Add `EMmean`, `EMmedian`, `EMwmean`, `EMca`, `EMcv`, `EMci`, `EMmode`,
+- [x] Add multi-metric AND filters and the complete binary metric registry.
+- [x] Add `EMmean`, `EMmedian`, `EMwmean`, `EMca`, `EMcv`, `EMci`, `EMmode`,
   and `EMfreq`.
-- [ ] Retain raw, binary, and filtered projection artifacts.
-- [ ] Project rasters by resumable chunks with scratch cleanup.
-- [ ] Add MESS, ExDet, clamp, uncertainty, and centroid-shift diagnostics.
+- [x] Retain raw, binary, and filtered projection artifacts.
+- [x] Project rasters by resumable chunks with scratch cleanup.
+- [x] Add MESS, ExDet, clamp, uncertainty, and centroid-shift diagnostics.
 
 ## M7: ODMAP And Mapping
 
-- [ ] Export ODMAP HTML, Markdown, JSON, and CSV reports.
-- [ ] Ship QML styles and QPT templates for suitability, future change,
+- [x] Export ODMAP HTML, Markdown, JSON, and CSV reports.
+- [x] Ship QML styles and QPT templates for suitability, future change,
   uncertainty, clamp/MESS/ExDet, centroid shift, and multi-scenario layouts.
-- [ ] Add QGIS Processing Provider actions to render approved report maps.
+- [x] Add QGIS Processing Provider actions to render approved report maps.
+
+## M7.5: Incremental ODMAP Workflow
+
+- [x] Workflow state management (`workflow_state.yaml`).
+- [x] Each step auto-updates state: import → clean → CV → train → ensemble → project.
+- [x] `state_to_odmap()` converts workflow state to ODMAP audit at any point.
+- [x] `print_progress()` shows visual workflow progress.
+- [x] Load-or-create pattern: resume from existing state file.
+- [x] Full workflow integration tests (10 tests).
 
 ## M8: Conversational CLI
 
-- [ ] Add project shell commands: `/doctor`, `/import`, `/run`, `/pause`,
-  `/resume`, `/status`, `/diagnose`, `/artifacts`, `/open-qgis`, and `/report`.
-- [ ] Parse natural-language requests into deterministic command proposals.
-- [ ] Show configuration diffs and request confirmation before expensive or
+- [x] Add project shell commands: `/doctor`, `/import`, `/clean`, `/cv`,
+  `/train`, `/tune`, `/ensemble`, `/project`, `/export`, `/report`, `/status`,
+  `/seed`, `/help`, `/quit`.
+- [x] Parse natural-language requests into deterministic command proposals.
+- [x] Show configuration diffs and request confirmation before expensive or
   destructive actions.
-- [ ] Preserve non-interactive commands and machine-readable JSON output for
+- [x] Preserve non-interactive commands and machine-readable JSON output for
   servers and AI agents.
