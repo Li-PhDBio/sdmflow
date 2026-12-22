@@ -376,8 +376,10 @@ impl Project {
         if self.scale_models && !self.binary() {
             return Err("SDMFLOW_SCALE_RESPONSE: 预测校准只适用于二元响应".into());
         }
-        if self.cv.starts_with("biomod_") && (!self.binary() || self.seed > i32::MAX as u64) {
-            return Err("SDMFLOW_REFERENCE_SPLIT_OPTIONS: 参考分折要求二元数据，随机种子应在 1 到 2147483647 之间".into());
+        if self.cv.starts_with("biomod_")
+            && ((!self.binary() && self.cv == "biomod_sample") || self.seed > i32::MAX as u64)
+        {
+            return Err("SDMFLOW_REFERENCE_SPLIT_OPTIONS: 向量抽样仅支持二元响应，参考分折的随机种子不能超过 2147483647".into());
         }
         if !matches!(self.member_source.as_str(), "full" | "folds" | "both")
             || !matches!(
@@ -984,12 +986,12 @@ fn sample(
     Ok(rows)
 }
 
-fn folds(p: &Project, rows: &mut [Record]) -> Result<usize> {
-    let k = assign_folds(p, rows)?;
+fn folds(p: &Project, names: &[String], rows: &mut [Record]) -> Result<usize> {
+    let k = assign_folds(p, names, rows)?;
     validation_check(p, rows, k)?;
     Ok(k)
 }
-fn assign_folds(p: &Project, rows: &mut [Record]) -> Result<usize> {
+fn assign_folds(p: &Project, names: &[String], rows: &mut [Record]) -> Result<usize> {
     let stratified = p.binary() || p.factor();
     let groups = if stratified {
         1 + rows.iter().map(|r| r.y as usize).max().unwrap_or(0)
@@ -1004,7 +1006,29 @@ fn assign_folds(p: &Project, rows: &mut [Record]) -> Result<usize> {
         return Ok(1);
     }
     if let Some(method) = p.cv.strip_prefix("biomod_") {
-        if !p.binary() || rows.iter().any(|r| r.y != 0. && r.y != 1.) {
+        let levels = if method == "random" && p.response != "presence" {
+            background::sampling_levels(p, names, rows)?
+        } else {
+            vec![]
+        };
+        if !p.binary() || !levels.is_empty() {
+            let y = rows.iter().map(|r| r.y).collect::<Vec<_>>();
+            let split = sdmflow_engine::sampling::response_folds(
+                &y,
+                &p.response,
+                &levels,
+                method,
+                p.folds,
+                p.training_fraction,
+                p.seed,
+                p.cv_column,
+            )?;
+            for (r, f) in rows.iter_mut().zip(split) {
+                r.fold = f;
+            }
+            return Ok(if method == "kfold" { p.folds } else { 1 });
+        }
+        if rows.iter().any(|r| r.y != 0. && r.y != 1.) {
             return Err("SDMFLOW_INVALID_BINARY".into());
         }
         let y = rows.iter().map(|r| r.y as u8).collect::<Vec<_>>();
@@ -1056,7 +1080,8 @@ fn assign_folds(p: &Project, rows: &mut [Record]) -> Result<usize> {
         return Err("需要 2 至 30 折".into());
     }
     if p.cv == "block" {
-        partitions::block(rows, p.binary())?;
+        let cut = partitions::threshold(rows, p.factor())?;
+        partitions::block(rows, cut)?;
     } else if p.cv == "kfold" {
         for y in 0..groups {
             let mut indices = rows
@@ -1088,10 +1113,13 @@ fn assign_folds(p: &Project, rows: &mut [Record]) -> Result<usize> {
             None if p.cv == "strat_y" => r.lat,
             None => longitude(r.lon),
         };
-        let balance = if !p.binary() || p.balance == "all" {
+        let balance = if p.balance == "all" {
             None
         } else {
-            Some(f64::from(p.balance == "presences"))
+            Some((
+                partitions::threshold(rows, p.factor())?,
+                p.balance == "presences",
+            ))
         };
         partitions::strata(rows, k, value, balance, col.is_some())?;
     }
@@ -1898,8 +1926,8 @@ fn collect_samples(p: &Project, progress: &Progress) -> Result<PreparedData> {
     } else {
         0
     };
-    let k = assign_folds(p, &mut rows)?;
     let names = data.as_ref().map_or(&p.table_columns, |d| &d.names);
+    let k = assign_folds(p, names, &mut rows)?;
     let names = names.clone();
     let protected = background::protect_levels(p, &names, &mut rows)?;
     drop(data);
@@ -2308,7 +2336,7 @@ fn calibrate(
     cfg.folds = 3.min(smallest);
     cfg.cv = "kfold".into();
     cfg.seed = p.seed.wrapping_add(31 * excluded as u64).max(1);
-    let k = folds(&cfg, &mut inner)?;
+    let k = folds(&cfg, features, &mut inner)?;
     let mut candidates = Vec::new();
     let mut best = None;
     let mut quality = f64::NEG_INFINITY;

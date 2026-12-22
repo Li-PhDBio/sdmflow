@@ -213,9 +213,137 @@ pub fn binary_folds_after(
     Ok(out)
 }
 
+// Reproduce the reference's five equal-width index bands evaluated in
+// stable response order. This is not a rank transform of the observations.
+pub fn response_folds(
+    y: &[f64],
+    kind: &str,
+    levels: &[Vec<i64>],
+    method: &str,
+    k: usize,
+    fraction: f64,
+    seed: u64,
+    run: usize,
+) -> Result<Vec<usize>, String> {
+    let factor = matches!(kind, "ordinal" | "multiclass");
+    if !(factor || matches!(kind, "binary" | "abundance" | "count" | "relative"))
+        || y.len() < 2
+        || !(1..=50).contains(&run)
+        || !(2..=30).contains(&k)
+        || seed > i32::MAX as u64
+        || !(fraction > 0. && fraction < 1.)
+        || y.iter().any(|&v| {
+            !v.is_finite()
+                || v < 0.
+                || (factor && (v.fract() != 0. || v >= 64.))
+                || kind == "relative" && v > 1.
+                || kind == "binary" && v != 0. && v != 1.
+                || kind == "count" && v.fract() != 0.
+        })
+    {
+        return Err("SDMFLOW_REFERENCE_SPLIT_OPTIONS".into());
+    }
+    let mut stream = crate::background::BackgroundRng(Sampler::new(seed));
+    let mut out = vec![1; y.len()];
+    match method {
+        "kfold" => {
+            if y.len() < k {
+                return Err("SDMFLOW_SPLIT_CLASS_SIZE".into());
+            }
+            let mut order = (0..y.len()).collect::<Vec<_>>();
+            let scale = if kind == "relative" { 100. } else { 1. };
+            order.sort_by_key(|&i| (y[i] * scale) as u64);
+            let mut bands: [Vec<usize>; 5] = std::array::from_fn(|_| Vec::new());
+            let mut seen = Vec::new();
+            for (row, index) in order.into_iter().enumerate() {
+                let band = (5 * index).saturating_sub(1) / (y.len() - 1);
+                if bands[band].is_empty() {
+                    seen.push(band);
+                }
+                bands[band].push(row);
+            }
+            for _ in 0..run {
+                for &band in &seen {
+                    let indices = &bands[band];
+                    if indices.len() == 1 {
+                        out[indices[0]] = 1;
+                    } else {
+                        stream.0.partition(indices, k.min(indices.len()), &mut out);
+                    }
+                }
+            }
+        }
+        "random" => {
+            let mut groups = vec![Vec::new(); if factor { 64 } else { 2 }];
+            for (i, &value) in y.iter().enumerate() {
+                let key = if factor {
+                    value as usize
+                } else {
+                    usize::from(value == 0.)
+                };
+                groups[key].push(i);
+            }
+            let covered = vec![false; y.len()];
+            for _ in 0..run {
+                out.fill(1);
+                let reserved = crate::background::level_sample(levels, &covered, &[], &mut stream)?;
+                for &i in &reserved {
+                    out[i] = 0;
+                }
+                // The reference deducts the total reserved count from each group.
+
+                for ids in &groups {
+                    let take = (fraction * ids.len() as f64).round_ties_even() as usize;
+                    let take = take.saturating_sub(reserved.len());
+                    if take == 0 {
+                        continue;
+                    }
+                    let pool = ids
+                        .iter()
+                        .copied()
+                        .filter(|&i| out[i] != 0)
+                        .collect::<Vec<_>>();
+                    for i in stream.0.draw(pool, take) {
+                        out[i] = 0;
+                    }
+                }
+            }
+        }
+        _ => return Err("SDMFLOW_REFERENCE_SPLIT_OPTIONS".into()),
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reference_nonbinary_splits_include_small_bands_and_factor_predictors() {
+        let y = [4., 0., 3., 2., 3., 1., 0., 1., 2., 1., 4., 2., 0., 3., 1.];
+        let split = |kind, method, levels: &[Vec<i64>]| {
+            response_folds(&y, kind, levels, method, 5, 0.75, 42, 2).unwrap()
+        };
+        assert_eq!(
+            split("count", "kfold", &[]),
+            [3, 1, 1, 1, 2, 2, 3, 3, 3, 3, 1, 2, 2, 2, 1]
+        );
+        assert_eq!(
+            split("abundance", "random", &[]),
+            [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1]
+        );
+        assert_eq!(
+            split("ordinal", "random", &[]),
+            [0, 1, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0]
+        );
+        let cat = (0..15).map(|i| i % 3).collect();
+        assert_eq!(
+            split("count", "random", &[cat]),
+            [0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 1, 1, 1, 1, 0]
+        );
+        assert!(response_folds(&y, "ordinal", &[vec![1]], "random", 5, 0.75, 42, 2).is_err());
+        assert!(response_folds(&y, "ordinal", &[], "sample", 5, 0.75, 42, 2).is_err());
+    }
+
     #[test]
     fn internal_folds_match_r_sample_without_replacement() {
         assert_eq!(

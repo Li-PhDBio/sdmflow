@@ -55,7 +55,7 @@ pub fn plan(sizes: &[usize]) -> Vec<usize> {
     order
 }
 
-pub struct BackgroundRng(Sampler);
+pub struct BackgroundRng(pub(crate) Sampler);
 impl BackgroundRng {
     pub fn new(seed: u64) -> Result<Self> {
         if seed == 0 || seed > i32::MAX as u64 {

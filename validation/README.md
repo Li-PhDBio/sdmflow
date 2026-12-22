@@ -118,3 +118,10 @@ large_background.R 接收基准目录、large_grid.R 生成的扩展网格目录
 将 real_data.R 对应的真实数据目录（含 presences.csv 及 current/bio11.tif）和新建的空目录传给 mask_reference.R。脚本按温度划分类别，按经纬度和类别构造两张掩膜，调用锁定版 bm_SampleFactorLevels 的数据框接口生成参考像元。第一张东部掩膜特意排除第六类，用于检验第二张掩膜接续选择的行为。此处检验抽样逻辑，分区不代表物种的生态偏好。
 
 将程序路径、上一步生成的目录和可写工作目录传给 check_masks.py，使用三个种子分别测试正序、反序和无掩膜。测试逐一比较 background.csv 中来自栅格的像元编号，并要求反转优先顺序能改变选择。Rust maps 测试还核验 NoData、异常值、重复路径和迁移后重放。
+
+## 六个物种与非二元交叉验证
+
+- real_data.R、compare_real.py 和 check_projection.R 都可在原有参数后加同一个物种列名，默认 GuloGulo。可用列还包括 ConnochaetesGnou、PantheraOnca、PteropusGiganteus、TenrecEcaudatus、VulpesVulpes。每种使用独立的新目录，按上述顺序调用。第二步另将原生 range.json 的标量写入结果目录旁的同名 -range.csv，第三步与 bm_RangeSize 逐字段核对。百分比以参考包保留三位小数为准，计数必须完全相同。
+- spatial_nonbinary.R 接受 stoc_reference.R 生成的五类数据根目录和新的分折目录。保存各随机种子下的重复分折矩阵，另生成与响应无关的温度分区和湿地分类预测变量。空间分块直接使用 bm_CrossValidation。经纬度与环境梯度在 bm_CrossValidation_strat 和 bm_CrossValidation_env 中传入逻辑子集。HIGHLEVEL 另记录高层调用是否与子集法一致，保留不一致项。
+- check_split_nonbinary.py 与 check_spatial_nonbinary.py 各接收程序、五类数据根目录、分折目录、可写工作目录。要求 Python 启用断言。比较每行的每个训练标记，同时验证不能训练的空间设计仍能用于数据核查。
+- split_models.R 接受五类数据根目录、分折目录、全新模型目录。以显式训练掩码和全数据列拟合 CTA。check_split_models.py 接受程序、五类数据根目录、模型目录、可写工作目录。对照全数据及留出行的预测，数值响应容差 1e-6，分类响应要求完全相同。第二次重复另从保存的工程运行并比较样本表、训练表。这里检验固定算法和随机划分的实现，评估不同年份的泛化能力须另按样点分组。

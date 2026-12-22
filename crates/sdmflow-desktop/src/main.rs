@@ -153,8 +153,8 @@ mod native {
         ("bilinear", "双线性重采样"),
     ];
     const BALANCE: &[(&str, &str)] = &[
-        ("presences", "出现样本"),
-        ("absence", "负样本"),
+        ("presences", "出现或高响应样本"),
+        ("absence", "缺失或低响应样本"),
         ("all", "所有样本"),
     ];
     const TUNE_SCORE: &[(&str, &str)] = &[
@@ -216,8 +216,8 @@ mod native {
         ("strat_both", "经纬双向分层"),
         ("env_all", "逐变量环境分层"),
         ("env:1", "第一变量分层"),
-        ("biomod_kfold", "参考 K 折（二元）"),
-        ("biomod_random", "参考留出（二元）"),
+        ("biomod_kfold", "参考 K 折"),
+        ("biomod_random", "参考随机留出"),
         ("biomod_sample", "二元向量抽样"),
     ];
     const WEIGHT: &[(&str, &str)] = &[

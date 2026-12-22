@@ -1,9 +1,10 @@
 # Sdmflow
 
-Windows x64 独立物种分布建模工作台，当前为 0.13.0 桌面开发版。可离线安装，启动 Sdmflow.exe 即可。开发计划见 [docs/development-plan.md](docs/development-plan.md)。
+Windows x64 独立物种分布建模工作台，当前为 0.14.0 桌面开发版。可离线安装，启动 Sdmflow.exe 即可。开发计划见 [docs/development-plan.md](docs/development-plan.md)。
 
 ## 当前可用
 
+- 六类响应均可使用参考随机留出、K 折、空间分块、经纬度分层与环境梯度划分。
 - 仅有出现点时，可以给分类栅格按顺序分配多张优先掩膜，覆盖稀有类别。
 
 - 支持 WGS84 经纬度、Web Mercator 和 WGS84 UTM 米制栅格输入，按目标像元中心重采样为经纬度网格。可处理跨越 180° 的局部区域和全球 0–360° 栅格。

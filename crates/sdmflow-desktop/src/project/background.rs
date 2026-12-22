@@ -112,6 +112,19 @@ fn factors(p: &Project, names: &[String]) -> Result<Vec<usize>> {
         })
         .collect()
 }
+pub(super) fn sampling_levels(
+    p: &Project,
+    names: &[String],
+    rows: &[Record],
+) -> Result<Vec<Vec<i64>>> {
+    let mut columns = factors(p, names)?;
+    columns.sort_unstable();
+    columns.dedup();
+    columns
+        .into_iter()
+        .map(|i| rows.iter().map(|row| code(row.x[i])).collect())
+        .collect()
+}
 fn code(x: f64) -> Result<i64> {
     if !x.is_finite() || x.fract() != 0. || x.abs() > 9_007_199_254_740_991. {
         return Err("SDMFLOW_BAD_FACTOR: 分类变量需要整数编码".into());

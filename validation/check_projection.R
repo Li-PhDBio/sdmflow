@@ -1,11 +1,13 @@
 args=commandArgs(TRUE)
-stopifnot(length(args)==2,dir.exists(args[1]),dir.exists(args[2]))
+stopifnot(length(args)%in%c(2,3),dir.exists(args[1]),dir.exists(args[2]))
 options(warn=1,digits=16)
 suppressPackageStartupMessages(library(biomod2))
 stopifnot(packageVersion("biomod2")==package_version("4.3-4-9"))
 native=normalizePath(args[2])
 setwd(args[1])
-path=file.path("GuloGulo","GuloGulo.comparison.models.out")
+species=if(length(args)==3) args[3] else "GuloGulo"
+stopifnot(grepl("^[A-Za-z]+$",species))
+path=file.path(species,paste0(species,".comparison.models.out"))
 mod=get(load(path)[1])
 ids=BIOMOD_LoadModels(mod,run="allRun")
 stopifnot(length(ids)==2)
@@ -50,5 +52,14 @@ common=complete.cases(binary$current,binary$future)
 delta=bm_RangeSize(data.frame(sp=binary$current[common]),data.frame(sp=binary$future[common]))
 change=terra::values(terra::rast(file.path(native,"future","change.tif")),mat=FALSE)
 stopifnot(all(is.finite(change)==common),all(change[common]==delta$loss.gain[,1]))
-print(delta$Compt.By.Models)
+counts=delta$Compt.By.Models
+native_counts=read.csv(paste0(native,"-range.csv"),check.names=FALSE)
+for(field in c("Loss","Stable_Abs","Stable_Pres","Gain","CurrentRangeSize","FutureRangeSize.NoDisp","FutureRangeSize.FullDisp")){
+  stopifnot(is.numeric(native_counts[[field]]),length(counts[[field]])==1L,counts[[field]]==native_counts[[field]])
+}
+for(field in c("PercLoss","PercGain","SpeciesRangeChange")){
+  stopifnot(is.numeric(native_counts[[field]]),length(counts[[field]])==1L,
+            abs(counts[[field]]-native_counts[[field]])<=0.0005000001)
+}
+print(counts)
 print("PROJECTION VERIFIED")
