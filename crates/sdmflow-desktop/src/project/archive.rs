@@ -299,7 +299,7 @@ pub(super) fn checksums(dir: &Path) -> Result<BTreeMap<String, String>> {
     Ok(sums)
 }
 
-fn json_file(path: &Path) -> Result<serde_json::Value> {
+pub(super) fn json_file(path: &Path) -> Result<serde_json::Value> {
     let m = path.symlink_metadata()?;
     if !m.is_file() || m.len() > 64 * 1024 * 1024 {
         return Err("SDMFLOW_RESULT_SIZE".into());

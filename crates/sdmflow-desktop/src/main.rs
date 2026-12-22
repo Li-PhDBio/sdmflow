@@ -4,6 +4,20 @@ use std::path::PathBuf;
 fn main() {
     let mut args = std::env::args_os().skip(1);
     if let Some(flag) = args.next() {
+        if flag == "--portable" {
+            let (Some(dir), Some(out)) = (args.next(), args.next()) else {
+                std::process::exit(2)
+            };
+            if let Err(e) = sdmflow_desktop::project::export_portable(
+                dir.as_ref(),
+                out.as_ref(),
+                &Default::default(),
+            ) {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+            return;
+        }
         if flag == "--assemble" {
             let (Some(source), Some(settings), Some(out)) = (args.next(), args.next(), args.next())
             else {
@@ -120,6 +134,7 @@ mod native {
         reporting: bool,
         method: bool,
         sampling: bool,
+        imported: Option<std::sync::mpsc::Receiver<Project>>,
         loading_field: bool,
         atlas: Option<maps::Browser>,
         output: Option<PathBuf>,
@@ -1006,8 +1021,18 @@ mod native {
             );
         }
         control(133, "BUTTON", "仅核查并导出分折", 44, 515, 247, 42, 0);
+        control(
+            136,
+            "BUTTON",
+            "导出可迁移工程（含原始数据）",
+            548,
+            515,
+            386,
+            42,
+            0,
+        );
         control(134, "BUTTON", "重置采样参数", 309, 515, 202, 42, 0);
-        for i in (112..=126).chain(128..=135) {
+        for i in (112..=126).chain(128..=136) {
             ShowWindow(GetDlgItem(hwnd, i), SW_HIDE);
         }
         set_form(hwnd, &Project::default());
@@ -1120,17 +1145,6 @@ mod native {
             );
             label(
                 dc,
-                548,
-                506,
-                394,
-                61,
-                14,
-                false,
-                teal,
-                "核查不拟合模型。完成后可打开报告查看每一折的训练、留出和独立评估样本数。",
-            );
-            label(
-                dc,
                 44,
                 578,
                 870,
@@ -1138,7 +1152,7 @@ mod native {
                 14,
                 false,
                 gray,
-                "核查结果会写入单独目录，不会改写源数据。可返回主页继续建模。",
+                "导出时选择原结果中的 project.json。副本包含原始数据、结果和历史路径，分享前请核对权限。",
             );
             EndPaint(hwnd, &ps);
             return;
@@ -1695,6 +1709,46 @@ mod native {
             }
             return Ok(());
         }
+        if id == 136 {
+            let Some(path) = choose(hwnd, 4).pop() else {
+                return Ok(());
+            };
+            if !path
+                .file_name()
+                .is_some_and(|s| s.eq_ignore_ascii_case("project.json"))
+            {
+                return Err("请选择结果目录中的 project.json".into());
+            }
+            let source = path.parent().ok_or("工程位置无效")?.to_owned();
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|e| e.to_string())?
+                .as_millis();
+            let output = source.with_file_name(format!("Sdmflow-Portable-{stamp}"));
+            if APP.with(|a| a.borrow().advanced) {
+                command(hwnd, 54)?;
+            }
+            let progress = Progress::default();
+            APP.with(|a| {
+                let mut s = a.borrow_mut();
+                s.result = None;
+                s.output = Some(output.clone());
+                s.progress = progress.clone();
+                s.status = "正在导出可迁移工程".into();
+                let (tx, rx) = std::sync::mpsc::channel();
+                s.imported = Some(rx);
+                s.task = Some(std::thread::spawn(move || {
+                    let summary =
+                        sdmflow_desktop::project::export_portable(&source, &output, &progress)
+                            .map_err(|e| e.to_string())?;
+                    let project = Project::load_for_preparation(&output.join("project.json"))
+                        .map_err(|e| e.to_string())?;
+                    tx.send(project).map_err(|_| "工程窗口已关闭".to_owned())?;
+                    Ok(summary)
+                }));
+            });
+            return Ok(());
+        }
         if id == 134 {
             SendMessageW(GetDlgItem(hwnd, 128), BM_SETCHECK, 0, 0);
             for ctrl in [129, 130, 131, 132, 135] {
@@ -1723,7 +1777,7 @@ mod native {
                 s.assembly = s.advanced && id == 94 && !s.assembly;
                 (s.advanced, s.learning, s.assembly, s.method, s.sampling)
             });
-            for i in (1..=103).chain(112..=116).chain(121..=135) {
+            for i in (1..=103).chain(112..=116).chain(121..=136) {
                 if i == 54 {
                     continue;
                 }
@@ -1732,7 +1786,7 @@ mod native {
                     76 | 94 | 121 => advanced,
                     122..=126 => method,
                     127 => !advanced,
-                    128..=135 => sampling,
+                    128..=136 => sampling,
                     55..=75 => advanced && !learning && !assembly && !method && !sampling,
                     77..=93 | 112..=115 => learning,
                     _ => assembly,
@@ -2035,7 +2089,7 @@ mod native {
             let s = app.borrow();
             s.result.is_some() && s.output.is_some()
         });
-        for id in 1..=135 {
+        for id in 1..=136 {
             let c = GetDlgItem(hwnd, id);
             if !c.is_null() {
                 EnableWindow(
@@ -2205,6 +2259,22 @@ mod native {
                     true
                 });
                 if changed {
+                    let imported = APP.with(|a| {
+                        let mut s = a.borrow_mut();
+                        if s.task.is_some() {
+                            return None;
+                        }
+                        s.imported.take().and_then(|rx| rx.try_recv().ok())
+                    });
+                    if let Some(project) = imported {
+                        let result = APP.with(|a| a.borrow_mut().result.take());
+                        set_form(hwnd, &project);
+                        APP.with(|a| {
+                            let mut s = a.borrow_mut();
+                            s.form = project;
+                            s.result = result;
+                        });
+                    }
                     update(hwnd)
                 }
             }

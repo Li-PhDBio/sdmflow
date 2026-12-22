@@ -6,7 +6,9 @@ mod blends;
 mod figures;
 mod groups;
 mod partitions;
+mod portable;
 mod prepare;
+pub use portable::export_portable;
 pub use prepare::{prepare, Preparation};
 mod splits;
 mod table;
@@ -304,6 +306,12 @@ impl Project {
         }
         let mut p: Self = serde_json::from_slice(&fs::read(file)?)?;
         let base = file.parent().ok_or("工程文件路径无效")?;
+        if file
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("project.json"))
+        {
+            portable::check(base, &mut p)?;
+        }
         for path in std::iter::once(&mut p.observations)
             .chain(p.layers.iter_mut())
             .chain(p.mask.iter_mut())

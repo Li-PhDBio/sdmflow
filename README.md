@@ -1,10 +1,10 @@
 # Sdmflow
 
-Windows x64 独立物种分布建模工作台，当前为 0.10.0 桌面开发版。可离线安装，启动 Sdmflow.exe 即可。开发计划见 [docs/development-plan.md](docs/development-plan.md)。
+Windows x64 独立物种分布建模工作台，当前为 0.10.1 桌面开发版。可离线安装，启动 Sdmflow.exe 即可。开发计划见 [docs/development-plan.md](docs/development-plan.md)。
 
 ## 当前可用
 
-- 点击“采样与数据核查”可在拟合前检查采样点、环境值和每一折的构成。支持独立样本核查、不同规模的背景组、按算法指定背景组以及合并训练掩码。
+- 点击“采样与数据核查”可在拟合前检查采样点、环境值和每一折的构成。支持可迁移工程导出、独立样本核查、不同规模的背景组、按算法指定背景组以及合并训练掩码。
 
 - 桌面选择单物种出现、实测有无、计数、丰度、相对丰度、多分类或有序分类 CSV，可选表内环境变量或 1 至 24 个环境栅格。
 - 纯 Rust 读取 GeoTIFF，按条带或瓦片获取共同有效像元。支持 GLM、SRE、CTA、RF、RFd、GBM、二阶梯度提升、GAM、MARS、FDA、MAXNET、ANN 和 DNN。MAXENT 由单独组件提供。可选权重、分折、掩膜、情景、集成和范围变化。

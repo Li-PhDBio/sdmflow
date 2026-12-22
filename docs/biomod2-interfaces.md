@@ -20,7 +20,7 @@
 | 栅格与范围 | `BIOMOD_Projection`、`bm_BinaryTransformation`、`BIOMOD_RangeSize`、`bm_RangeSize` | 情景、二值和过滤、差异图、范围与面积统计 | 已核验同投影重采样及两期变化。跨坐标系转换和全部分类变化策略未完成。 |
 | 诊断图 | `bm_PlotEvalBoxplot`、`bm_PlotEvalMean`、`bm_PlotRangeSize`、`bm_PlotResponseCurves`、`bm_PlotVarImpBoxplot`、`plot` | 离线报告及交互式地图 | 部分图形是原生表达。分组维度任选、样式控制和逐图数值证据仍需扩展。 |
 | 复现与归档 | `BIOMOD_Report`、`.transform_model.as.col`、`print`、`show`、`summary` | report.html、report.md、ODMAP.csv、reproduce.md、批次索引 | 工作流字段和报告核验已开展。独立复现说明使用 Sdmflow 项目，未支持所有 RMarkdown 模板及格式转换。 |
-| 工程路径与内存 | `free`、`set_new_dirname` | 相对路径解析、结果目录复核、按需读取、自动资源释放 | 工程整体迁移后的缺失路径重绑定及批量迁移界面仍待实现。 |
+| 工程路径与内存 | `free`、`set_new_dirname` | 相对路径解析、结果目录复核、按需读取、自动资源释放 | 可将已核验的单次、批量或核查工程导出为相对路径副本，入口位于采样与数据核查页。原始文件已丢失时，尚不能在界面中逐个指定替代文件。 |
 | 维护函数 | `zzz_bm` | 独立测试目录和未完成输出清理 | 上游包检查后的清理函数，未在用户工作区执行上游清理行为。 |
 
 ## 模型与数据结构

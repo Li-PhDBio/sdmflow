@@ -87,6 +87,7 @@ public static class SdmflowWindowProbe {
             Visible(w,128,true);
             Visible(w,133,true);
             Visible(w,135,true);
+            Visible(w,136,true);
             Send(w,128,0x00f5,0);
             if(Send(w,128,0x00f0,0)!=1) throw new Exception("Sampling toggle failed");
             Send(w,0,0x0111,134);
@@ -94,6 +95,7 @@ public static class SdmflowWindowProbe {
             Send(w,0,0x0111,54);
             Visible(w,127,true);
             Visible(w,133,false);
+            Visible(w,136,false);
         } finally {
             uint owner;
             GetWindowThreadProcessId(w,out owner);

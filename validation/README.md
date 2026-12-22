@@ -86,3 +86,9 @@ large_background.R 接收基准目录、large_grid.R 生成的扩展网格目录
 重复组编号顺序按原始请求保存。与 R 对照时，先对同规模的背景组建立列映射。赋值表在所有组的联合像元维度上比对，预测表按组内局部行号和实际像元关联。引用所有记录的验证掩码时不把 NA 转换成训练或留出。空间分区核验既比较掩码，也分别计算每折的类别构成并检查能否训练。训练资格不合格的分区以仅核查模式保留。
 
 新增 [rstar 0.14.0](https://github.com/georust/rstar/tree/8094985a951e62ba6a5e9db4ee2efde2a674f11a) 的来源归档由 Cargo.lock 固定。该 crate 归档不含仓库根目录的 MIT 文本，打包脚本另外检查并附入 packaging/third-party/rstar-0.14.0-LICENSE-MIT。对照文件为同提交的 [LICENSE-MIT](https://github.com/georust/rstar/blob/8094985a951e62ba6a5e9db4ee2efde2a674f11a/LICENSE-MIT)。
+
+## 0.10.1 工程迁移
+
+执行 `python check_portable.py <程序> <GuloGulo 基准目录> <工作目录>`。脚本在新的验证目录内复制测试输入，只对该副本执行移动及损坏测试。导出后将原输入副本改名，在中文路径中重算并验证当前和未来栅格、逐行样本结果及逆序输入下的模型复投影。独立集成测试 portable.rs 另检查单次、批量、仅核查、再次导出、非清单文件排除和拒绝覆盖。
+
+使用 `Sdmflow.exe --portable <已核验结果目录> <新目录>` 导出。仅可对自己生成或可信的工程执行，因为复制操作会读取工程记录的源文件。子任务内的历史配置仍保留来源路径，迁移后应打开最外层 project.json。
