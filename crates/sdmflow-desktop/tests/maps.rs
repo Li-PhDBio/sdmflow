@@ -92,3 +92,59 @@ fn inventory_only_includes_result_layers_and_ignores_incomplete_jobs() {
     .unwrap();
     assert!(Atlas::scan(root).is_err());
 }
+
+#[test]
+fn crossing_grid_wraps_positions_and_rejects_duplicate_meridian() {
+    use sdmflow_desktop::project::{prepare, Progress, Project};
+    let temp = tempfile::tempdir().unwrap();
+    let d = temp.path();
+    let tif = d.join("seam.tif");
+    {
+        let mut enc = TiffEncoder::new(File::create(&tif).unwrap()).unwrap();
+        let mut img = enc.new_image::<Gray32Float>(8, 2).unwrap();
+        img.encoder()
+            .write_tag(Tag::ModelPixelScaleTag, &[1., 1., 0.][..])
+            .unwrap();
+        img.encoder()
+            .write_tag(Tag::ModelTiepointTag, &[0., 0., 0., 176., 1., 0.][..])
+            .unwrap();
+        img.encoder()
+            .write_tag(
+                Tag::GeoKeyDirectoryTag,
+                &[
+                    1u16, 1, 0, 3, 1024, 0, 1, 2, 1025, 0, 1, 1, 2048, 0, 1, 4326,
+                ][..],
+            )
+            .unwrap();
+        img.write_data(&(0..16).map(|i| i as f32).collect::<Vec<_>>())
+            .unwrap();
+    }
+    let frame = Viewport::default().read(&tif, 80, 20).unwrap();
+    assert_eq!(frame.probe(39, 0).unwrap().lon, 179.5);
+    assert_eq!(frame.probe(40, 0).unwrap().lon, -179.5);
+    let file = d.join("points.csv");
+    let mut p = Project {
+        observations: file.clone(),
+        layers: vec![tif],
+        response: "binary".into(),
+        models: vec![],
+        cv: "user".into(),
+        ..Default::default()
+    };
+    let header = "species,longitude,latitude,response,fold\n";
+    let rows = "sp,177.5,0.5,1,1\nsp,179.5,0.5,0,1\nsp,180.5,0.5,0,2\nsp,181.5,0.5,1,2\n";
+    fs::write(&file, format!("{header}{rows}")).unwrap();
+    let good = d.join("prepared");
+    prepare(&p, &good, &Progress::default()).unwrap();
+    let mut rdr = csv::Reader::from_path(good.join("samples.csv")).unwrap();
+    let a = rdr.records().nth(2).unwrap().unwrap();
+    assert_eq!(&a[0], "4");
+    assert_eq!(&a[2], "-179.5");
+    assert_eq!(&a[6], "4");
+    fs::write(&file, format!("{header}sp,180,0.5,1,1\nsp,-180,0.5,0,2\n")).unwrap();
+    p.deduplicate = true;
+    assert!(prepare(&p, &d.join("dup"), &Progress::default())
+        .unwrap_err()
+        .to_string()
+        .contains("同像元"));
+}

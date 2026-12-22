@@ -81,11 +81,24 @@ mod tests {
     }
 }
 
+pub(super) fn axis(rows: &[Record]) -> fn(f64) -> f64 {
+    let range = |convert: fn(f64) -> f64| {
+        let values = rows.iter().map(|r| convert(r.lon));
+        values.clone().fold(f64::NEG_INFINITY, f64::max) - values.fold(f64::INFINITY, f64::min)
+    };
+    let shift = |x: f64| x.rem_euclid(360.);
+    if range(|x| x) > 180. && range(shift) < 180. {
+        shift
+    } else {
+        |x| x
+    }
+}
 pub(super) fn block(rows: &mut [Record], binary: bool) -> Result<()> {
+    let lon = axis(rows);
     let mut locations = rows
         .iter()
         .filter(|r| !binary || r.y == 1.)
-        .map(|r| (r.lat, r.lon, r.id))
+        .map(|r| (r.lat, lon(r.lon), r.id))
         .collect::<Vec<_>>();
     if locations.len() < 4 {
         return Err("空间分块至少需要四个有效出现点".into());
@@ -116,9 +129,9 @@ pub(super) fn block(rows: &mut [Record], binary: bool) -> Result<()> {
     for r in rows {
         let upper = usize::from(r.lat > mid);
         let right = if upper == 0 {
-            r.lon >= cut[0]
+            lon(r.lon) >= cut[0]
         } else {
-            r.lon > cut[1]
+            lon(r.lon) > cut[1]
         };
         r.fold = assignment
             .get(&r.id)

@@ -630,7 +630,7 @@ struct Record {
 }
 fn centre(g: &Grid, id: u32) -> (f64, f64) {
     (
-        g.x + ((id % g.width) as f64 + 0.5) * g.dx,
+        crate::longitude(g.x + ((id % g.width) as f64 + 0.5) * g.dx),
         g.y - ((id / g.width) as f64 + 0.5) * g.dy,
     )
 }
@@ -795,11 +795,17 @@ fn input(
             .map(|i| r[i].parse::<f64>())
             .transpose()?
             .unwrap_or(f64::NAN);
-        if cx.is_some() && (!(-180. ..=180.).contains(&lon) || !(-90. ..=90.).contains(&lat)) {
+        if cx.is_some()
+            && (!grid.map_or_else(
+                || (-180. ..=180.).contains(&lon),
+                |g| g.accepts_longitude(lon),
+            ) || !(-90. ..=90.).contains(&lat))
+        {
             return Err(format!("第 {line} 行经纬度无效").into());
         }
+        let lon = crate::longitude(lon);
         let id = if let Some(g) = grid {
-            let col = ((lon - g.x) / g.dx).floor();
+            let col = g.column(lon).floor();
             let row = ((g.y - lat) / g.dy).floor();
             if !(col >= 0. && col < g.width as f64 && row >= 0. && row < g.height as f64) {
                 return Err(format!("第 {line} 行不在栅格内").into());
@@ -1067,10 +1073,11 @@ fn assign_folds(p: &Project, rows: &mut [Record]) -> Result<usize> {
         } else {
             None
         };
+        let longitude = partitions::axis(rows);
         let value = |r: &Record| match col {
             Some(j) => r.x[j],
             None if p.cv == "strat_y" => r.lat,
-            None => r.lon,
+            None => longitude(r.lon),
         };
         let balance = if !p.binary() || p.balance == "all" {
             None
@@ -1768,7 +1775,7 @@ fn project(
     fs::write(
         out.join("layers.json"),
         serde_json::to_vec_pretty(
-            &json!({"outputs":products,"valid_pixels":valid,"input_layers":paths,"grid_template":p.template,"output_epsg":4326,"input_epsg":stack.layers.iter().map(|l|l.projection.as_ref().map_or(4326,|c|c.epsg)).collect::<Vec<_>>(),
+            &json!({"outputs":products,"valid_pixels":valid,"input_layers":paths,"extent":[g.x,g.y-g.height as f64*g.dy,g.x+g.width as f64*g.dx,g.y],"grid_template":p.template,"output_epsg":4326,"input_epsg":stack.layers.iter().map(|l|l.projection.as_ref().map_or(4326,|c|c.epsg)).collect::<Vec<_>>(),
         "range_comparison":if compare{"aligned"}else if now.is_some(){"different_grid"}else{"baseline"}}),
         )?,
     )?;

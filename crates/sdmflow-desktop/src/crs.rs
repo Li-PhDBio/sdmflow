@@ -51,6 +51,12 @@ impl Projection {
                 if !(-180. ..=180.).contains(&lon) || !(-90. ..=90.).contains(&lat) {
                     return Err("SDMFLOW_CRS_TRANSFORM".into());
                 }
+                let lon = if self.epsg == 3857 {
+                    lon
+                } else {
+                    let central = (self.epsg % 100) as f64 * 6. - 183.;
+                    central + super::longitude(lon - central)
+                };
                 west = west.min(lon);
                 east = east.max(lon);
                 north = north.max(lat);
@@ -63,16 +69,17 @@ impl Projection {
         Ok(Grid {
             width: g.width,
             height: g.height,
-            x: west,
+            x: super::longitude(west),
             y: north,
             dx: (east - west) / g.width as f64,
             dy: (north - south) / g.height as f64,
         })
     }
     fn cell(&self, lon: f64, lat: f64) -> Option<(f64, f64)> {
+        let lon = super::longitude(lon);
         if self.epsg != 3857 {
             let mid = (self.epsg % 100) as f64 * 6. - 183.;
-            if (lon - mid).abs() > 90. {
+            if super::longitude(lon - mid).abs() > 90. {
                 return None;
             }
         }

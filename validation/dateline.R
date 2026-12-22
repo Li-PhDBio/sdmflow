@@ -1,0 +1,32 @@
+options(warn=1,digits=16)
+suppressPackageStartupMessages(library(terra))
+args=commandArgs(TRUE)
+stopifnot(length(args)==1L,dir.exists(args[1]))
+setwd(args[1])
+for(epsg in c(32601,32660,32701,32760)){
+ stopifnot(dir.create(as.character(epsg)))
+ setwd(as.character(epsg))
+ lat=if(epsg>32700)-37 else 37
+ grid=rast(nrow=14,ncol=24,xmin=178.8,xmax=181.2,ymin=lat-.7,ymax=lat+.7,crs="EPSG:4326")
+ xy=xyFromCell(grid,seq_len(ncell(grid)))
+ xy[,1]=ifelse(xy[,1]>=180,xy[,1]-360,xy[,1])
+ target=paste0("EPSG:",epsg)
+ meters=project(xy,"EPSG:4326",target)
+ other=rast(nrow=29,ncol=43,xmin=min(meters[,1])-8000,xmax=max(meters[,1])+8000,
+            ymin=min(meters[,2])-8000,ymax=max(meters[,2])+8000,crs=target)
+ z=xyFromCell(other,seq_len(ncell(other)))
+ values(other)=sin(z[,1]/10000)+cos(z[,2]/9000)
+ values(grid)=seq_len(ncell(grid))
+ global=rast(nrow=14,ncol=360,xmin=-180,xmax=180,ymin=lat-.7,ymax=lat+.7,crs="EPSG:4326")
+ values(global)=rep(seq_len(360),times=14)
+ write_layer=function(r,name)writeRaster(r,name,datatype="FLT8S",NAflag=-9999,gdal=c("COMPRESS=DEFLATE","PREDICTOR=1"))
+ write_layer(grid,"anchor.tif")
+ write_layer(other,"utm.tif")
+ write_layer(global,"world.tif")
+ i=seq_len(nrow(xy))
+ tab=data.frame(species="Crossing",longitude=xy[,1],latitude=xy[,2],response=as.integer(i%%7<3),fold=i%%4+1,
+     nearest=extract(other,meters,method="simple")[,1],bilinear=extract(other,meters,method="bilinear")[,1])
+ write.csv(tab,"records.csv",row.names=FALSE)
+ setwd("..")
+}
+message("DATELINE REFERENCE READY")

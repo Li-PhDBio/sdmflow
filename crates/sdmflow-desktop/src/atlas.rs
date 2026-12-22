@@ -176,7 +176,7 @@ impl Frame {
         let row = *self.rows.get(y)?;
         let value = self.values[y * self.width + x];
         Some(Probe {
-            lon: self.grid.x + (col as f64 + 0.5) * self.grid.dx,
+            lon: crate::longitude(self.grid.x + (col as f64 + 0.5) * self.grid.dx),
             lat: self.grid.y - (row as f64 + 0.5) * self.grid.dy,
             row,
             col,

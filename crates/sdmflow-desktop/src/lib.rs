@@ -40,6 +40,41 @@ struct Grid {
     dx: f64,
     dy: f64,
 }
+fn longitude(x: f64) -> f64 {
+    if (-180. ..180.).contains(&x) {
+        x
+    } else {
+        (x + 180.).rem_euclid(360.) - 180.
+    }
+}
+impl Grid {
+    fn accepts_longitude(&self, lon: f64) -> bool {
+        (-180. ..=180.).contains(&lon)
+            || (self.x + self.dx * self.width as f64 > 180.000001 && (180. ..360.).contains(&lon))
+    }
+    fn column(&self, lon: f64) -> f64 {
+        let delta = lon - self.x;
+        if (0. ..360.).contains(&delta) {
+            delta / self.dx
+        } else {
+            delta.rem_euclid(360.) / self.dx
+        }
+    }
+    fn periodic(&self) -> bool {
+        (self.dx * self.width as f64 - 360.).abs() < 1e-7
+    }
+    fn horizontal(&self, row: &[f64], dx: f64) -> f64 {
+        let pos = if self.periodic() {
+            dx - 0.5
+        } else {
+            (dx - 0.5).clamp(0., self.width as f64 - 1.)
+        };
+        let a = (pos.floor() as i64).rem_euclid(self.width as i64) as usize;
+        let b = (pos.ceil() as i64).rem_euclid(self.width as i64) as usize;
+        let fraction = pos - pos.floor();
+        row[a] * (1. - fraction) + row[b] * fraction
+    }
+}
 struct Layer {
     projection: Option<crs::Projection>,
     decoder: Decoder<BufReader<File>>,
@@ -140,9 +175,9 @@ impl Layer {
         } else {
             grid
         };
-        if grid.x < -180.000001
+        if !(-360.000001..=360.000001).contains(&grid.x)
             || grid.y > 90.000001
-            || grid.x + grid.dx * width as f64 > 180.000001
+            || grid.dx * width as f64 > 360.000001
             || grid.y - grid.dy * (height as f64) < -90.000001
         {
             return Err("栅格范围超出经纬度边界".into());
@@ -225,7 +260,7 @@ impl Layer {
                 None
             };
             for (col, out) in self.aligned.iter_mut().enumerate() {
-                let dx = (target.x + (col as f64 + 0.5) * target.dx - grid.x) / grid.dx;
+                let dx = grid.column(target.x + (col as f64 + 0.5) * target.dx);
                 if !(0. ..grid.width as f64).contains(&dx) {
                     continue;
                 }
@@ -233,11 +268,7 @@ impl Layer {
                     *out = top[dx.floor() as usize];
                     continue;
                 }
-                let rx = (dx - 0.5).clamp(0., grid.width as f64 - 1.);
-                let a = rx.floor() as usize;
-                let b = rx.ceil() as usize;
-                let fx = rx.fract();
-                let horizontal = |r: &[f64]| r[a] * (1. - fx) + r[b] * fx;
+                let horizontal = |r: &[f64]| grid.horizontal(r, dx);
                 *out = if let Some(row) = &bottom {
                     horizontal(&top) * (1. - fy) + horizontal(row) * fy
                 } else {
@@ -379,7 +410,11 @@ fn occurrences(path: &Path, g: &Grid) -> Result<(String, BTreeMap<u32, usize>)> 
         if species.is_empty() {
             species = r[sp].to_owned()
         }
-        let col = ((r[x].parse::<f64>()? - g.x) / g.dx).floor();
+        let lon = r[x].parse::<f64>()?;
+        if !g.accepts_longitude(lon) {
+            return Err("SDMFLOW_LONGITUDE".into());
+        }
+        let col = g.column(lon).floor();
         let row = ((g.y - r[y].parse::<f64>()?) / g.dy).floor();
         if !(col >= 0. && col < g.width as f64 && row >= 0. && row < g.height as f64) {
             return Err(format!("第 {} 行位于栅格范围外", i + 2).into());
@@ -615,7 +650,7 @@ pub fn run(csv: &Path, paths: &[PathBuf], out: &Path) -> Result<Summary> {
         header.extend(names.iter().map(String::as_str));
         w.write_record(header)?;
         for s in &samples {
-            let x = g.x + (s.id % g.width) as f64 * g.dx + 0.5 * g.dx;
+            let x = longitude(g.x + (s.id % g.width) as f64 * g.dx + 0.5 * g.dx);
             let y = g.y - (s.id / g.width) as f64 * g.dy - 0.5 * g.dy;
             let mut r = vec![
                 s.id.to_string(),
@@ -702,4 +737,29 @@ pub fn run(csv: &Path, paths: &[PathBuf], out: &Path) -> Result<Summary> {
         let _ = fs::remove_dir(&dir);
     }
     result
+}
+
+#[cfg(test)]
+mod seam_tests {
+    use super::*;
+    #[test]
+    fn periodic_bilinear_interpolation_wraps_only_a_full_revolution() {
+        let mut g = Grid {
+            width: 4,
+            height: 2,
+            x: 0.,
+            y: 2.,
+            dx: 90.,
+            dy: 1.,
+        };
+        let row = [3., 4., 6., 9.];
+        assert_eq!(g.horizontal(&row, 0.), 6.);
+        assert_eq!(g.horizontal(&row, 3.75), 7.5);
+        assert!(g.horizontal(&[3., 4., 6., f64::NAN], 0.).is_nan());
+        assert_eq!(g.column(-90.), 3.);
+        g.dx = 1.;
+        assert_eq!(g.horizontal(&row, 0.), 3.);
+        assert_eq!(g.horizontal(&row, 3.75), 9.);
+        assert!(!g.accepts_longitude(225.));
+    }
 }
