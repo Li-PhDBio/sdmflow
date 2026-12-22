@@ -1,0 +1,171 @@
+use crate::{
+    evaluation::quantile,
+    model_glm::{GlmConfig, GlmModel},
+    model_trait::{SdmModel, TrainingData},
+};
+use serde::{Deserialize, Serialize};
+type Result<T> = std::result::Result<T, String>;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Envelope {
+    pub limits: Vec<(f64, f64)>,
+}
+impl Envelope {
+    pub fn new(presences: &[&[f64]], quant: f64) -> Result<Self> {
+        if !(0. ..0.5).contains(&quant)
+            || presences.is_empty()
+            || presences[0].is_empty()
+            || presences
+                .iter()
+                .any(|r| r.len() != presences[0].len() || r.iter().any(|v| !v.is_finite()))
+        {
+            return Err("SDMFLOW_INVALID_SRE".into());
+        }
+        let mut limits = vec![];
+        for j in 0..presences[0].len() {
+            let mut xs: Vec<_> = presences.iter().map(|r| r[j]).collect();
+            xs.sort_by(f64::total_cmp);
+            limits.push((quantile(&xs, quant), quantile(&xs, 1. - quant)));
+        }
+        Ok(Self { limits })
+    }
+    pub fn predict(&self, x: &[f64]) -> f64 {
+        if x.len() != self.limits.len() {
+            return f64::NAN;
+        }
+        f64::from(
+            x.iter()
+                .zip(&self.limits)
+                .all(|(v, (a, b))| v >= a && v <= b),
+        )
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Standard {
+    pub mean: Vec<f64>,
+    pub sd: Vec<f64>,
+}
+impl Standard {
+    pub fn learn(x: &[Vec<f64>]) -> Result<Self> {
+        if x.is_empty()
+            || x[0].is_empty()
+            || x.iter()
+                .any(|r| r.len() != x[0].len() || r.iter().any(|v| !v.is_finite()))
+        {
+            return Err("SDMFLOW_INVALID_FEATURES".into());
+        }
+        let mut mean = vec![0.; x[0].len()];
+        let mut sd = mean.clone();
+        for j in 0..mean.len() {
+            mean[j] = x.iter().map(|r| r[j]).sum::<f64>() / x.len() as f64;
+            sd[j] =
+                (x.iter().map(|r| (r[j] - mean[j]).powi(2)).sum::<f64>() / x.len() as f64).sqrt();
+            if !sd[j].is_finite() || sd[j] <= 1e-12 {
+                return Err(format!("SDMFLOW_CONSTANT_FEATURE: {}", j + 1));
+            }
+        }
+        Ok(Self { mean, sd })
+    }
+    pub fn transform(&self, x: &[f64]) -> Vec<f64> {
+        x.iter()
+            .zip(self.mean.iter().zip(&self.sd))
+            .map(|(&v, (&m, &s))| (v - m) / s)
+            .collect()
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum Fitted {
+    GLM { scale: Standard, model: GlmModel },
+    SRE(Envelope),
+    Trees(crate::trees::Trees),
+}
+impl Fitted {
+    pub fn learn(algo: &str, data: &TrainingData, alpha: f64, q: f64) -> Result<Self> {
+        Self::configured(
+            algo,
+            data,
+            alpha,
+            q,
+            &crate::trees::TreeOptions::default(),
+            42,
+        )
+    }
+    pub fn configured(
+        algo: &str,
+        data: &TrainingData,
+        alpha: f64,
+        q: f64,
+        options: &crate::trees::TreeOptions,
+        seed: u64,
+    ) -> Result<Self> {
+        let n = data.n_samples();
+        if data.n_features() == 0
+            || data.features.len() != n
+            || n < 2
+            || data
+                .features
+                .iter()
+                .any(|r| r.len() != data.n_features() || r.iter().any(|x| !x.is_finite()))
+            || !data.labels.contains(&0.)
+            || !data.labels.contains(&1.)
+            || data.labels.iter().any(|&v| v != 0. && v != 1.)
+        {
+            return Err("SDMFLOW_INVALID_TRAINING".into());
+        }
+        match algo {
+            "CTA" | "RF" | "RFd" | "GBM" | "XGBOOST" => Ok(Self::Trees(
+                crate::trees::Trees::train(algo, data, options, seed)?,
+            )),
+            "SRE" => {
+                let presences = data
+                    .features
+                    .iter()
+                    .zip(&data.labels)
+                    .filter_map(|(r, &label)| (label == 1.).then_some(r.as_slice()))
+                    .collect::<Vec<_>>();
+                Ok(Self::SRE(Envelope::new(&presences, q)?))
+            }
+            "GLM" => {
+                let scale = Standard::learn(&data.features)?;
+                let x = TrainingData {
+                    features: data.features.iter().map(|r| scale.transform(r)).collect(),
+                    labels: data.labels.clone(),
+                    weights: data.weights.clone(),
+                    variable_names: data.variable_names.clone(),
+                    fold_ids: None,
+                };
+                let mut model = GlmModel::new(&GlmConfig {
+                    alpha,
+                    max_iter: 150,
+                    tol: 1e-8,
+                });
+                model.train(&x)?;
+                Ok(Self::GLM { scale, model })
+            }
+            _ => Err(format!("SDMFLOW_UNSUPPORTED_MODEL: {algo}")),
+        }
+    }
+    pub fn predict(&self, x: &[f64]) -> f64 {
+        match self {
+            Self::GLM { scale, model } => {
+                if x.len() != scale.mean.len()
+                    || x.len() != scale.sd.len()
+                    || x.len() != model.coefficients.len()
+                {
+                    return f64::NAN;
+                }
+                let z = model.intercept
+                    + x.iter()
+                        .enumerate()
+                        .map(|(j, &v)| model.coefficients[j] * (v - scale.mean[j]) / scale.sd[j])
+                        .sum::<f64>();
+                1. / (1. + (-z).exp())
+            }
+            Self::SRE(e) => e.predict(x),
+            Self::Trees(t) => t.predict(x),
+        }
+    }
+}

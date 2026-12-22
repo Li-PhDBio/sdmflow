@@ -1,3 +1,4 @@
+pub mod project;
 use sdmflow_engine::{
     model_glm::{GlmConfig, GlmModel},
     model_trait::{compute_metrics, SdmModel, TrainingData},

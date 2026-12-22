@@ -109,3 +109,80 @@ fn invalid_scores_are_rejected() {
     assert!(classes(&[0, 1], &[1, 99], 2).is_err());
     assert!(optimal_tss(&[1., 0.], &[0.7, 0.3], 1).is_err());
 }
+
+#[test]
+fn envelope_with_r_quantiles() {
+    use sdmflow_engine::models::Envelope;
+    let v = rows(fixture!("sre"));
+    let x: Vec<_> = v.iter().filter(|r| r[2] == 1.).map(|r| &r[..2]).collect();
+    let envelope = Envelope::new(&x, 0.1).unwrap();
+    for row in &v {
+        assert_eq!(envelope.predict(&row[..2]), row[3])
+    }
+    assert!(Envelope::new(&x, 0.5).is_err());
+}
+
+#[test]
+fn binary_ensemble_rules() {
+    use sdmflow_engine::ensemble::*;
+    let p = [0.1, 0.8, 0.3];
+    let w = [1., 2., 1.];
+    let cut = [0.2, 0.4, 0.25];
+    let result = combine(&p, &w, &cut, 0.05).unwrap();
+    assert!((result.mean - 0.4).abs() < 1e-12);
+    assert_eq!(result.median, 0.3);
+    assert!((result.weighted - 0.5).abs() < 1e-12);
+    assert!((result.committee - 2. / 3.).abs() < 1e-12);
+    assert!((result.cv.unwrap() - 0.13_f64.sqrt() / 0.4).abs() < 1e-12);
+    assert!(result.lower.unwrap() < result.mean && result.upper.unwrap() > result.mean);
+    assert!(combine(&p, &[1., 0.], &cut, 0.05).is_err());
+    assert!(combine(&p, &[0.; 3], &cut, 0.05).is_err());
+    assert!(combine(&p, &[-1., 1., 1.], &cut, 0.05).is_err());
+    let classes = vote(&[1, 2, 2, 0, 3, 2]).unwrap();
+    assert_eq!(classes, (2, 0.5));
+}
+
+#[test]
+fn trees_are_fitted_reproducible_and_reloaded() {
+    use sdmflow_engine::{model_trait::TrainingData, models::Fitted};
+    let data = TrainingData {
+        features: (0..80).map(|i| vec![i as f64, (i % 6) as f64]).collect(),
+        labels: (0..80).map(|i| if i > 31 { 1. } else { 0. }).collect(),
+        weights: Some(vec![1.; 80]),
+        variable_names: vec!["temp".into(), "rain".into()],
+        fold_ids: None,
+    };
+    for name in ["CTA", "RF", "RFd", "GBM", "XGBOOST"] {
+        let first = Fitted::learn(name, &data, 0., 0.025).unwrap();
+        let model = serde_json::to_vec(&first).unwrap();
+        let restored: Fitted = serde_json::from_slice(&model).unwrap();
+        let again = Fitted::learn(name, &data, 0., 0.025).unwrap();
+        assert_eq!(model, serde_json::to_vec(&again).unwrap());
+        assert!(restored.predict(&[64., 0.]) > 0.7, "{name}");
+        assert!(restored.predict(&[10., 0.]) < 0.3, "{name}");
+        for row in &data.features {
+            let s = restored.predict(row);
+            assert!((0. ..=1.).contains(&s) && (s - first.predict(row)).abs() < 1e-12);
+        }
+    }
+}
+
+#[test]
+fn trees_honor_weights() {
+    use sdmflow_engine::{model_trait::TrainingData, models::Fitted};
+    let data = TrainingData {
+        features: vec![vec![1.]; 4],
+        labels: vec![0., 0., 1., 1.],
+        weights: Some(vec![1., 1., 3., 3.]),
+        variable_names: vec!["x".into()],
+        fold_ids: None,
+    };
+    assert!(
+        (Fitted::learn("CTA", &data, 0., 0.025)
+            .unwrap()
+            .predict(&[1.])
+            - 0.75)
+            .abs()
+            < 1e-10
+    );
+}

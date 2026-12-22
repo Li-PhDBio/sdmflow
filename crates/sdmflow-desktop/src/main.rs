@@ -4,6 +4,19 @@ use std::path::PathBuf;
 fn main() {
     let mut args = std::env::args_os().skip(1);
     if let Some(flag) = args.next() {
+        if flag == "--project" {
+            let (Some(file), Some(out)) = (args.next(), args.next()) else {
+                std::process::exit(2)
+            };
+            let project = sdmflow_desktop::project::Project::load(file.as_ref());
+            if let Err(e) =
+                project.and_then(|v| sdmflow_desktop::project::execute(&v, out.as_ref()))
+            {
+                eprintln!("{e}");
+                std::process::exit(1)
+            }
+            return;
+        }
         if flag != "--run" {
             std::process::exit(2)
         }
@@ -42,32 +55,68 @@ mod native {
         UI::{Controls::Dialogs::*, Input::KeyboardAndMouse::EnableWindow, WindowsAndMessaging::*},
     };
 
+    use sdmflow_desktop::project::{Progress, Project};
+    use std::path::Path;
     #[derive(Default)]
     struct Screen {
-        csv: Option<PathBuf>,
-        rasters: Vec<PathBuf>,
+        form: Project,
         output: Option<PathBuf>,
         result: Option<Summary>,
         task: Option<JoinHandle<Result<Summary, String>>>,
+        progress: Progress,
         status: String,
     }
-
-    thread_local! {static APP:RefCell<Screen>=RefCell::new(Screen::default());}
+    thread_local! {static APP: RefCell<Screen>=RefCell::new(Screen::default());}
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain([0]).collect()
     }
-    unsafe fn choose(hwnd: HWND, multi: bool) -> Vec<PathBuf> {
+    const MODELS: &[&str] = &["GLM", "SRE", "CTA", "RF", "RFd", "GBM", "XGBOOST"];
+    const RESPONSE: &[(&str, &str)] = &[("presence", "出现点与背景"), ("binary", "实测有无")];
+    const CV: &[(&str, &str)] = &[
+        ("kfold", "分层随机 K 折"),
+        ("block", "空间四分块"),
+        ("strat_x", "按经度分层"),
+        ("strat_y", "按纬度分层"),
+        ("user", "CSV 折表"),
+        ("env:1", "第一变量分层"),
+    ];
+    const WEIGHT: &[(&str, &str)] = &[
+        ("balanced", "类别平衡"),
+        ("uniform", "等权"),
+        ("user", "CSV 权重"),
+    ];
+    const PA: &[(&str, &str)] = &[
+        ("random", "随机"),
+        ("disk", "距离范围"),
+        ("sre", "包络之外"),
+    ];
+    const ENS: &[(&str, &str)] = &[
+        ("EMmean", "算术均值"),
+        ("EMwmean", "AUC 加权"),
+        ("EMmedian", "中位数"),
+        ("EMca", "投票比例"),
+    ];
+
+    unsafe fn choose(hwnd: HWND, id: usize) -> Vec<PathBuf> {
         let mut buf = vec![0u16; 65536];
-        let filter = wide(if multi {
-            "GeoTIFF\0*.tif;*.tiff\0"
-        } else {
-            "CSV\0*.csv\0"
-        });
-        let title = wide(if multi {
-            "选择对齐的环境层，按住 Ctrl 多选"
-        } else {
-            "选择单一物种的分布点表"
-        });
+        let multi = matches!(id, 2 | 8);
+        let (pattern, caption) = match id {
+            1 => ("CSV\0*.csv\0", "选择单一物种的记录表"),
+            4 => ("Sdmflow\0*.json\0", "打开已保存的工程"),
+            5 => ("Sdmflow\0*.json\0", "保存到新的工程文件"),
+            6 => ("GeoTIFF\0*.tif;*.tiff\0", "正值区域将纳入分析"),
+            8 => (
+                "GeoTIFF\0*.tif;*.tiff\0",
+                "选择同一情景的环境层，变量名与当前一致",
+            ),
+            _ => (
+                "GeoTIFF\0*.tif;*.tiff\0",
+                "选择对齐的环境层，按住 Ctrl 多选",
+            ),
+        };
+        let filter = wide(pattern);
+        let title = wide(caption);
+        let extension = wide("json");
         let mut q = OPENFILENAMEW::default();
         q.lStructSize = size_of::<OPENFILENAMEW>() as u32;
         q.hwndOwner = hwnd;
@@ -77,28 +126,225 @@ mod native {
         q.nMaxFile = buf.len() as u32;
         q.Flags = OFN_EXPLORER
             | OFN_NOCHANGEDIR
-            | OFN_FILEMUSTEXIST
             | OFN_PATHMUSTEXIST
             | OFN_DONTADDTORECENT
             | if multi { OFN_ALLOWMULTISELECT } else { 0 };
-        if GetOpenFileNameW(&mut q) == 0 {
-            return vec![];
+        let ok = if id == 5 {
+            q.lpstrDefExt = extension.as_ptr();
+            GetSaveFileNameW(&mut q)
+        } else {
+            q.Flags |= OFN_FILEMUSTEXIST;
+            GetOpenFileNameW(&mut q)
+        };
+        if ok == 0 {
+            return Vec::new();
         }
         let mut parts = buf
-            .split(|x| *x == 0)
-            .take_while(|p| !p.is_empty())
-            .map(|p| PathBuf::from(OsString::from_wide(p)));
-        let Some(base) = parts.next() else {
-            return vec![];
+            .split(|v| *v == 0)
+            .take_while(|s| !s.is_empty())
+            .map(|s| PathBuf::from(OsString::from_wide(s)));
+        let Some(parent) = parts.next() else {
+            return Vec::new();
         };
-        let files = parts.map(|p| base.join(p)).collect::<Vec<_>>();
+        let mut files = parts.map(|s| parent.join(s)).collect::<Vec<_>>();
         if files.is_empty() {
-            vec![base]
+            vec![parent]
         } else {
+            files.sort();
             files
         }
     }
-
+    unsafe fn set_form(hwnd: HWND, p: &Project) {
+        for (id, opts, v) in [
+            (11, RESPONSE, &p.response),
+            (12, CV, &p.cv),
+            (14, WEIGHT, &p.weights),
+            (15, PA, &p.pseudo_absence),
+            (17, ENS, &p.ensemble),
+        ] {
+            let selected = opts.iter().position(|s| s.0 == v).unwrap_or(usize::MAX);
+            SendMessageW(GetDlgItem(hwnd, id), CB_SETCURSEL, selected, 0);
+        }
+        for (id, value) in [
+            (13, p.folds.to_string()),
+            (16, p.background.to_string()),
+            (18, p.cutoff.to_string()),
+            (19, p.seed.to_string()),
+            (20, p.ridge.to_string()),
+            (21, p.sre_quantile.to_string()),
+            (22, p.min_km.to_string()),
+            (23, p.max_km.map(|x| x.to_string()).unwrap_or_default()),
+            (25, p.thin_km.to_string()),
+            (26, p.tree.trees.to_string()),
+            (27, p.tree.depth.to_string()),
+            (28, p.importance_reps.to_string()),
+            (29, p.min_auc.map(|x| x.to_string()).unwrap_or_default()),
+        ] {
+            SetWindowTextW(GetDlgItem(hwnd, id), wide(&value).as_ptr());
+        }
+        SendMessageW(GetDlgItem(hwnd, 24), BM_SETCHECK, p.deduplicate as usize, 0);
+        for (i, &name) in MODELS.iter().enumerate() {
+            SendMessageW(
+                GetDlgItem(hwnd, 30 + i as i32),
+                BM_SETCHECK,
+                p.models.iter().any(|v| v == name) as usize,
+                0,
+            );
+        }
+    }
+    unsafe fn read_form(hwnd: HWND) -> Result<Project, String> {
+        let mut p = APP.with(|a| a.borrow().form.clone());
+        let text = |id| {
+            let mut buf = [0u16; 129];
+            let n = GetWindowTextW(GetDlgItem(hwnd, id), buf.as_mut_ptr(), 129);
+            String::from_utf16_lossy(&buf[..n.max(0) as usize])
+                .trim()
+                .to_string()
+        };
+        let param = |id, options: &[(&str, &str)]| -> Result<String, String> {
+            let k = SendMessageW(GetDlgItem(hwnd, id), CB_GETCURSEL, 0, 0);
+            options
+                .get(k as usize)
+                .map(|v| v.0.to_string())
+                .ok_or_else(|| "请检查选项".to_string())
+        };
+        p.response = param(11, RESPONSE)?;
+        p.cv = param(12, CV)?;
+        p.weights = param(14, WEIGHT)?;
+        p.pseudo_absence = param(15, PA)?;
+        p.ensemble = param(17, ENS)?;
+        let err = "参数含无效数字，请检查折数、阈值和采样设置";
+        p.folds = text(13).parse().map_err(|_| err)?;
+        p.background = text(16).parse().map_err(|_| err)?;
+        p.cutoff = text(18).parse().map_err(|_| err)?;
+        p.seed = text(19).parse().map_err(|_| err)?;
+        p.ridge = text(20).parse().map_err(|_| err)?;
+        p.sre_quantile = text(21).parse().map_err(|_| err)?;
+        p.min_km = text(22).parse().map_err(|_| err)?;
+        p.max_km = if text(23).is_empty() {
+            None
+        } else {
+            Some(text(23).parse().map_err(|_| err)?)
+        };
+        p.deduplicate = SendMessageW(GetDlgItem(hwnd, 24), BM_GETCHECK, 0, 0) == 1;
+        p.thin_km = text(25).parse().map_err(|_| err)?;
+        p.tree.trees = text(26).parse().map_err(|_| err)?;
+        p.tree.depth = text(27).parse().map_err(|_| err)?;
+        p.importance_reps = text(28).parse().map_err(|_| err)?;
+        p.min_auc = if text(29).is_empty() {
+            None
+        } else {
+            Some(text(29).parse().map_err(|_| err)?)
+        };
+        p.models = MODELS
+            .iter()
+            .enumerate()
+            .filter_map(|(i, name)| {
+                (SendMessageW(GetDlgItem(hwnd, 30 + i as i32), BM_GETCHECK, 0, 0) == 1)
+                    .then(|| name.to_string())
+            })
+            .collect();
+        Ok(p)
+    }
+    unsafe fn controls(hwnd: HWND, font: HFONT, module: HINSTANCE) {
+        let control =
+            |id: usize, kind: &str, caption: &str, x: i32, y: i32, w: i32, h: i32, style: u32| {
+                let c = CreateWindowExW(
+                    if kind == "EDIT" { WS_EX_CLIENTEDGE } else { 0 },
+                    wide(kind).as_ptr(),
+                    wide(caption).as_ptr(),
+                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | style,
+                    x,
+                    y,
+                    w,
+                    h,
+                    hwnd,
+                    id as HMENU,
+                    module,
+                    null(),
+                );
+                SendMessageW(c, WM_SETFONT, font as usize, 1);
+                c
+            };
+        for (id, x, y, w, label) in [
+            (1, 28, 119, 123, "记录 CSV"),
+            (2, 160, 119, 136, "当前环境层"),
+            (3, 756, 601, 205, "开始建模 / 续跑"),
+            (4, 694, 17, 124, "打开工程"),
+            (5, 830, 17, 127, "另存工程"),
+            (6, 305, 119, 124, "研究区掩膜"),
+            (7, 438, 119, 83, "清除"),
+            (8, 28, 170, 145, "添加投影情景"),
+            (9, 181, 170, 115, "清空情景"),
+            (10, 602, 601, 130, "取消任务"),
+        ] {
+            control(id, "BUTTON", label, x, y, w, 34, 0);
+        }
+        for (id, x, y, w, opts) in [
+            (11, 28, 265, 147, RESPONSE),
+            (12, 184, 265, 154, CV),
+            (14, 414, 265, 107, WEIGHT),
+            (15, 28, 327, 126, PA),
+            (17, 28, 513, 126, ENS),
+        ] {
+            let ctrl = control(
+                id,
+                "COMBOBOX",
+                "",
+                x,
+                y,
+                w,
+                250,
+                CBS_DROPDOWNLIST as u32 | WS_VSCROLL,
+            );
+            for option in opts {
+                SendMessageW(ctrl, CB_ADDSTRING, 0, wide(option.1).as_ptr() as isize);
+            }
+        }
+        for (id, x, y, w) in [
+            (13, 347, 265, 58),
+            (16, 163, 327, 90),
+            (22, 263, 327, 78),
+            (23, 350, 327, 78),
+            (25, 437, 327, 84),
+            (19, 28, 388, 84),
+            (20, 121, 388, 75),
+            (21, 205, 388, 81),
+            (26, 295, 388, 70),
+            (27, 374, 388, 65),
+            (28, 448, 388, 73),
+            (18, 165, 513, 84),
+            (29, 261, 513, 86),
+        ] {
+            let c = control(id, "EDIT", "", x, y, w, 28, ES_AUTOHSCROLL as u32);
+            SendMessageW(c, windows_sys::Win32::UI::Controls::EM_SETLIMITTEXT, 48, 0);
+        }
+        control(
+            24,
+            "BUTTON",
+            "同像元去重",
+            363,
+            513,
+            148,
+            28,
+            BS_AUTOCHECKBOX as u32,
+        );
+        for (i, &algo) in MODELS.iter().enumerate() {
+            let x = [28, 94, 158, 222, 274, 335, 405][i];
+            control(
+                30 + i,
+                "BUTTON",
+                algo,
+                x,
+                455,
+                if i == 6 { 112 } else { 63 },
+                24,
+                BS_AUTOCHECKBOX as u32,
+            );
+        }
+        set_form(hwnd, &Project::default());
+        update(hwnd)
+    }
     unsafe fn label(
         dc: HDC,
         x: i32,
@@ -158,89 +404,85 @@ mod native {
         );
         DeleteObject(brush);
     }
+
     unsafe fn paint(hwnd: HWND, s: &Screen) {
         let mut ps = PAINTSTRUCT::default();
         let dc = BeginPaint(hwnd, &mut ps);
         SetBkMode(dc, TRANSPARENT as i32);
-        let ink = 0x382b1b;
-        let gray = 0x70675b;
-        let teal = 0x635405;
-        panel(dc, 0, 0, 1000, 700, 0xf6f7f7);
-        panel(dc, 0, 0, 1000, 84, 0x41341c);
+        let ink = 0x3a2c1b;
+        let teal = 0x6c5904;
+        let gray = 0x766d60;
+        panel(dc, 0, 0, 1100, 800, 0xf6f7f7);
+        panel(dc, 0, 0, 1100, 68, 0x40331a);
         label(
             dc,
             28,
-            18,
-            820,
-            43,
-            27,
+            15,
+            625,
+            46,
+            26,
             true,
             0xffffff,
-            "Sdmflow   /   物种分布建模",
+            "Sdmflow     物种分布建模工作台",
         );
+        panel(dc, 16, 81, 520, 490, 0xffffff);
+        panel(dc, 548, 81, 424, 490, 0xffffff);
+        label(dc, 28, 89, 493, 26, 17, true, teal, "01    观测与环境");
         label(
             dc,
-            30,
-            55,
-            850,
-            25,
+            304,
+            174,
+            218,
+            26,
             14,
             false,
-            0xe5dfb1,
-            "本地工作台     ·     广义线性模型     /     预览版  0.2",
+            ink,
+            &format!(
+                "{} 个变量   {} 个情景   掩膜{}",
+                s.form.layers.len(),
+                s.form.scenarios.len(),
+                if s.form.mask.is_some() {
+                    "已选"
+                } else {
+                    "未选"
+                }
+            ),
         );
-        panel(dc, 24, 104, 356, 389, 0xffffff);
-        panel(dc, 396, 104, 496, 389, 0xffffff);
-        label(dc, 44, 123, 300, 30, 19, true, ink, "输入数据");
+        label(dc, 28, 211, 495, 25, 17, true, teal, "02    采样与交叉验证");
+        for (x, y, w, name) in [
+            (28, 242, 130, "响应类型"),
+            (184, 242, 135, "验证方案"),
+            (347, 242, 60, "折数"),
+            (414, 242, 105, "权重"),
+            (28, 304, 120, "背景策略"),
+            (163, 304, 93, "背景上限"),
+            (263, 304, 84, "最小 km"),
+            (350, 304, 84, "最大 km"),
+            (437, 304, 83, "稀疏 km"),
+            (28, 365, 90, "随机种子"),
+            (121, 365, 80, "岭系数"),
+            (205, 365, 83, "SRE 分位"),
+            (295, 365, 70, "树数量"),
+            (374, 365, 65, "树深"),
+            (448, 365, 72, "置换次数"),
+            (28, 490, 126, "集成方法"),
+            (165, 490, 90, "二值阈值"),
+            (261, 490, 90, "最低 AUC"),
+        ] {
+            label(dc, x, y, w, 22, 14, false, gray, name)
+        }
+        label(dc, 28, 426, 478, 26, 17, true, teal, "03    模型与集成");
         label(
             dc,
-            44,
-            156,
-            315,
-            42,
-            14,
-            false,
-            gray,
-            "单物种 CSV 表，包含 species、longitude 和 latitude 三列。每个像元保留一个出现点。",
-        );
-        label(
-            dc,
-            44,
-            251,
-            308,
-            24,
-            14,
-            true,
-            teal,
-            &s.csv
-                .as_deref()
-                .and_then(|p| p.file_name())
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or("尚未选择分布点".into()),
-        );
-        label(
-            dc,
-            44,
-            294,
-            311,
-            42,
-            14,
-            false,
-            gray,
-            "环境层使用相同网格的单波段 GeoTIFF，经纬度坐标 EPSG:4326。按 Ctrl 可多选。",
-        );
-        label(
-            dc,
-            44,
+            564,
+            90,
             390,
-            310,
-            36,
-            14,
+            29,
+            17,
             true,
             teal,
-            &format!("已选择 {} 个环境变量", s.rasters.len()),
+            "当前环境    /    相对适生性",
         );
-        label(dc, 416, 123, 390, 31, 19, true, ink, "相对适生性");
         if let Some(r) = &s.result {
             let mut bmp = BITMAPINFO::default();
             bmp.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
@@ -248,13 +490,13 @@ mod native {
             bmp.bmiHeader.biHeight = -(r.height as i32);
             bmp.bmiHeader.biPlanes = 1;
             bmp.bmiHeader.biBitCount = 32;
-            let scale = f64::min(450. / r.width as f64, 224. / r.height as f64);
+            let scale = f64::min(386. / r.width as f64, 240. / r.height as f64);
             let w = ((r.width as f64 * scale) as i32).max(1);
             let h = ((r.height as f64 * scale) as i32).max(1);
             StretchDIBits(
                 dc,
-                644 - w / 2,
-                272 - h / 2,
+                760 - w / 2,
+                250 - h / 2,
                 w,
                 h,
                 0,
@@ -266,115 +508,240 @@ mod native {
                 DIB_RGB_COLORS,
                 SRCCOPY,
             );
+            for i in 0..160 {
+                let tone = |a: f64, b: f64| (a + (b - a) * i as f64 / 159.) as u32;
+                panel(
+                    dc,
+                    577 + i,
+                    392,
+                    1,
+                    11,
+                    tone(247., 6.) | tone(239., 102.) << 8 | tone(197., 94.) << 16,
+                );
+            }
             label(
                 dc,
-                416,
-                402,
-                455,
-                22,
-                14,
+                576,
+                408,
+                267,
+                26,
+                13,
                 false,
                 gray,
-                "浅黄  低      深绿  高      灰色  无数据        /        预览图",
+                "低                                高       灰色为无数据",
             );
             label(
                 dc,
-                416,
-                437,
-                465,
-                44,
-                16,
+                575,
+                446,
+                376,
+                39,
+                20,
                 true,
-                teal,
+                ink,
+                &format!("AUC  {:.3}     TSS  {:.3}", r.auc, r.tss),
+            );
+            label(
+                dc,
+                575,
+                488,
+                380,
+                66,
+                15,
+                false,
+                gray,
                 &format!(
-                    "AUC  {:.3}     TSS  {:.3}      出现点 {}     背景点 {}",
-                    r.auc, r.tss, r.presences, r.background
+                    "出现点 {}    负样本 {}\n折外汇总，完整输出见结果目录。",
+                    r.presences, r.background
                 ),
             );
         } else {
-            panel(dc, 417, 166, 452, 195, 0xf4f4ed);
+            panel(dc, 564, 132, 393, 164, 0xf3f7f3);
+            let fname = |p: &Path| {
+                p.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string()
+            };
+            let csv = if s.form.observations.as_os_str().is_empty() {
+                "请选择单物种记录表".to_string()
+            } else {
+                fname(&s.form.observations)
+            };
+            label(dc, 579, 148, 365, 30, 16, true, ink, &csv);
+            let layers = s
+                .form
+                .layers
+                .iter()
+                .map(|p| fname(p))
+                .collect::<Vec<_>>()
+                .join("   ");
             label(
                 dc,
-                443,
-                197,
-                404,
-                32,
-                18,
-                true,
+                579,
+                185,
+                357,
+                94,
+                14,
+                false,
                 teal,
-                "出现点与背景点的对照模型",
+                if layers.is_empty() {
+                    "使用相同网格的单波段 GeoTIFF。\n坐标系为 EPSG:4326，按 Ctrl 多选。"
+                } else {
+                    &layers
+                },
             );
-            label(dc,443,241,395,105,15,false,ink,"在各环境层共同有效的范围内抽取背景点，按类别平衡权重。使用分层随机五折验证，评估阈值为 0.5。图中分值表示相对适生性，不能直接解释为实际出现概率。");
-            label(dc,417,383,449,91,15,false,gray,"模型训练后将在这里显示预览图和折外评估指标。完整栅格、逐点验证表和模型参数将保存到分布点表旁的新目录。");
+            label(dc, 570, 318, 378, 29, 18, true, ink, "数据准备");
+            label(dc,570,354,377,181,15,false,gray,"记录表包含 species、longitude 和 latitude。有无数据增加 presence 列。自定义分折时，fold 从 1 开始。\n\n当前和未来环境变量使用相同文件名。掩膜内有效像元需大于 0。\n\n输出写入记录表旁的新目录。重新运行时，只有输入、代码和参数都一致才复用检查点。");
         }
         label(
             dc,
-            28,
-            518,
-            853,
-            75,
+            24,
+            584,
+            563,
+            86,
             15,
             false,
             ink,
             if s.status.is_empty() {
-                "请选择出现点和环境层。原始文件保持只读。"
+                "就绪   ·   在本机计算，保留原始文件。"
             } else {
                 &s.status
             },
         );
         EndPaint(hwnd, &ps);
     }
-
-    unsafe fn apply(hwnd: HWND, id: usize) {
-        if APP.with(|a| a.borrow().task.is_some()) {
-            return;
+    fn info(text: impl Into<String>) {
+        APP.with(|a| a.borrow_mut().status = text.into());
+    }
+    unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
+        if id == 10 {
+            APP.with(|a| a.borrow().progress.cancel());
+            info("正在取消，已完成的折将保留。");
+            return Ok(());
         }
-        if id == 1 || id == 2 {
-            let mut files = choose(hwnd, id == 2);
+        if APP.with(|a| a.borrow().task.is_some()) {
+            return Ok(());
+        }
+        if matches!(id, 1 | 2 | 4 | 5 | 6 | 8) {
+            let mut files = choose(hwnd, id);
             if files.is_empty() {
-                return;
+                return Ok(());
             }
+            if id == 4 {
+                let p = Project::load(&files[0]).map_err(|e| e.to_string())?;
+                set_form(hwnd, &p);
+                APP.with(|a| {
+                    let mut s = a.borrow_mut();
+                    s.result = None;
+                    s.form = p;
+                });
+                info("工程已载入，运行前请核对输入和设置。");
+            } else if id == 5 {
+                let p = read_form(hwnd)?;
+                if p.observations.as_os_str().is_empty() || p.layers.is_empty() {
+                    return Err("请选择记录和环境层。".into());
+                }
+                let file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&files[0])
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_writer_pretty(file, &p).map_err(|e| e.to_string())?;
+                info(format!("工程已保存至 {}", files[0].display()));
+            } else {
+                APP.with(|a| {
+                    let mut s = a.borrow_mut();
+                    s.result = None;
+                    s.status.clear();
+                    match id {
+                        1 => s.form.observations = files.remove(0),
+                        2 => {
+                            s.form.layers = files;
+                            s.form.scenarios.clear()
+                        }
+                        6 => s.form.mask = files.pop(),
+                        8 => {
+                            let prefix = files[0]
+                                .parent()
+                                .and_then(|d| d.file_name())
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .to_string();
+                            let key = if !prefix.is_empty()
+                                && prefix
+                                    .chars()
+                                    .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+                                && prefix.to_lowercase() != "current"
+                            {
+                                prefix
+                            } else {
+                                format!("scenario_{}", s.form.scenarios.len() + 1)
+                            };
+                            s.status = format!("情景  {key}");
+                            s.form.scenarios.insert(key, files);
+                        }
+                        _ => {}
+                    }
+                })
+            }
+        } else if id == 7 || id == 9 {
             APP.with(|a| {
                 let mut s = a.borrow_mut();
                 s.result = None;
                 s.status.clear();
-                if id == 1 {
-                    s.csv = files.pop()
+                if id == 7 {
+                    s.form.mask = None
                 } else {
-                    s.rasters = files
+                    s.form.scenarios.clear()
                 }
-            });
+            })
         } else if id == 3 {
+            let form = read_form(hwnd)?;
+            if form.observations.as_os_str().is_empty() || form.layers.is_empty() {
+                return Err("请先选择记录表和当前环境层。".into());
+            }
+            let time = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|e| e.to_string())?
+                .as_millis();
+            let output = form.observations.with_file_name(format!("Sdmflow-{time}"));
+            let progress = Progress::default();
             APP.with(|a| {
                 let mut s = a.borrow_mut();
-                let Some(csv) = s.csv.clone() else {
-                    s.status = "请先选择出现点表。".into();
-                    return;
-                };
-                if s.rasters.is_empty() {
-                    s.status = "请先选择环境层。".into();
-                    return;
-                }
-                let layers = s.rasters.clone();
-                let time = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis();
-                let output = csv.with_file_name(format!("Sdmflow-{time}"));
+                s.form = form.clone();
                 s.output = Some(output.clone());
                 s.result = None;
-                s.status = "正在检查栅格、抽样、交叉验证并生成适生性地图…".into();
+                s.progress = progress.clone();
+                s.status = "准备计算…".into();
                 s.task = Some(std::thread::spawn(move || {
-                    sdmflow_desktop::run(&csv, &layers, &output).map_err(|e| e.to_string())
+                    sdmflow_desktop::project::run_with(&form, &output, &progress)
+                        .map_err(|e| e.to_string())
                 }));
-            });
+            })
         }
-        update(hwnd);
+        Ok(())
+    }
+    unsafe fn apply(hwnd: HWND, id: usize) {
+        if let Err(e) = command(hwnd, id) {
+            info(e)
+        }
+        update(hwnd)
     }
     unsafe fn update(hwnd: HWND) {
-        let active = APP.with(|a| a.borrow().task.is_some());
-        for i in 1..=3 {
-            EnableWindow(GetDlgItem(hwnd, i), (!active) as i32);
+        let busy = APP.with(|a| a.borrow().task.is_some());
+        for id in 1..=29 + MODELS.len() as i32 {
+            let c = GetDlgItem(hwnd, id);
+            if !c.is_null() {
+                EnableWindow(
+                    c,
+                    if id == 10 {
+                        busy as i32
+                    } else {
+                        (!busy) as i32
+                    },
+                );
+            }
         }
         InvalidateRect(hwnd, null(), 0);
     }
@@ -387,6 +754,13 @@ mod native {
                 let changed = APP.with(|a| {
                     let mut s = a.borrow_mut();
                     if !s.task.as_ref().is_some_and(|task| task.is_finished()) {
+                        if s.task.is_some() {
+                            let status = s.progress.current();
+                            if !status.is_empty() && s.status != status {
+                                s.status = status;
+                                return true;
+                            }
+                        }
                         return false;
                     }
                     if let Some(job) = s.task.take() {
@@ -455,8 +829,8 @@ mod native {
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            935,
-            635,
+            1008,
+            710,
             null_mut(),
             null_mut(),
             module,
@@ -481,34 +855,20 @@ mod native {
             0,
             wide("Microsoft YaHei UI").as_ptr(),
         );
-        for (id, y, name) in [
-            (1, 204, "选择出现点 CSV"),
-            (2, 342, "选择环境层 GeoTIFF"),
-            (3, 435, "开始建模并导出"),
-        ] {
-            let h = CreateWindowExW(
-                0,
-                wide("BUTTON").as_ptr(),
-                wide(name).as_ptr(),
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-                44,
-                y,
-                310,
-                38,
-                hwnd,
-                id as HMENU,
-                module,
-                null(),
-            );
-            SendMessageW(h, WM_SETFONT, font as usize, 1);
-        }
+        controls(hwnd, font, module);
         if SetTimer(hwnd, 1, 250, None) == 0 {
             std::process::exit(1)
         }
         if test {
-            for i in 1..=3 {
+            for i in [
+                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+            ] {
                 assert!(!GetDlgItem(hwnd, i).is_null());
             }
+            let original = read_form(hwnd).unwrap();
+            assert_eq!(original.folds, 5);
+            assert_eq!(original.models, ["GLM", "SRE"]);
+            assert_eq!(original.weights, "balanced");
             SendMessageW(hwnd, WM_COMMAND, 3, 0);
             APP.with(|app| assert!(!app.borrow().status.is_empty()));
             SendMessageW(hwnd, WM_PAINT, 0, 0);

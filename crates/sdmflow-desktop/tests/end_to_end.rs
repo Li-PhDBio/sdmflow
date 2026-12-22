@@ -166,3 +166,106 @@ fn desktop_workflow() {
     assert!(run(&csv, &layers, &bad).is_err());
     assert!(!bad.exists());
 }
+
+#[test]
+fn configured_real_absences_and_scenarios() {
+    use sdmflow_desktop::project::{execute, Project};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let csv = root.join("observed.csv");
+    let a = root.join("temp.tif");
+    let next = root.join("future");
+    fs::create_dir(&next).unwrap();
+    let b = next.join("temp.tif");
+    layer(
+        &a,
+        100.,
+        &[
+            1., 2., 3., 4., 1., 2., 3., 4., 1., 2., 3., 4., 1., 2., 3., 4.,
+        ],
+    );
+    layer(
+        &b,
+        100.,
+        &[
+            4., 3., 2., 1., 4., 3., 2., 1., 4., 3., 2., 1., 4., 3., 2., 1.,
+        ],
+    );
+    let mut raw = "species,longitude,latitude,presence,fold\n".to_owned();
+    for i in 0..16 {
+        let label = if i == 2 || i == 6 || i % 4 < 2 { 1 } else { 0 };
+        raw.push_str(&format!(
+            "A,{},{},{},{}\n",
+            100.5 + (i % 4) as f64,
+            3.5 - (i / 4) as f64,
+            label,
+            1 + i / 4
+        ));
+    }
+    fs::write(&csv, &raw).unwrap();
+    let mut config: Project = serde_json::from_value(serde_json::json!({
+        "observations":csv,"layers":[a],"scenarios":{"future":[b]},"models":["GLM","SRE"],
+        "cv":"user","response":"binary","sre_quantile":0.0,"weights":"uniform","cutoff":0.6
+    }))
+    .unwrap();
+    let out = root.join("run");
+    let progress = sdmflow_desktop::project::Progress::default();
+    progress.cancel();
+    assert!(sdmflow_desktop::project::run_with(&config, &out, &progress).is_err());
+    assert!(!out.exists());
+    let res = execute(&config, &out).unwrap();
+    assert_eq!((res.presences, res.background), (10, 6));
+    for name in [
+        "project.json",
+        "metrics.json",
+        "samples.csv",
+        "models.json",
+        "current/mean.tif",
+        "future/mean.tif",
+        "future/change.tif",
+        "future/range.json",
+        "current/GLM.tif",
+        "current/SRE.tif",
+        "current/binary.tif",
+        "current/filtered.tif",
+    ] {
+        assert!(out.join(name).is_file(), "{name}");
+    }
+    let changes: serde_json::Value =
+        serde_json::from_slice(&fs::read(out.join("future/range.json")).unwrap()).unwrap();
+    let n: u64 = ["Stable_Abs", "Stable_Pres", "Gain", "Loss"]
+        .iter()
+        .map(|k| changes[k].as_f64().unwrap() as u64)
+        .sum();
+    assert_eq!(n, 16);
+    assert_eq!(changes["Gain"].as_f64(), Some(4.));
+    assert_eq!(changes["Stable_Pres"].as_f64(), Some(8.));
+    assert_eq!(changes["Loss"].as_f64(), Some(4.));
+    assert!(execute(&config, &out).is_err());
+    let saved = Project::load(&out.join("project.json")).unwrap();
+    let next_run = root.join("reopening");
+    execute(&saved, &next_run).unwrap();
+    let audit: serde_json::Value =
+        serde_json::from_slice(&fs::read(next_run.join("audit.json")).unwrap()).unwrap();
+    assert_eq!(audit["reused_folds"], 8);
+    assert_eq!(
+        fs::read(out.join("samples.csv")).unwrap(),
+        fs::read(next_run.join("samples.csv")).unwrap()
+    );
+    let mut modified = saved.clone();
+    modified.ridge = 1.2;
+    let after = root.join("new_parameters");
+    execute(&modified, &after).unwrap();
+    let changed: serde_json::Value =
+        serde_json::from_slice(&fs::read(after.join("audit.json")).unwrap()).unwrap();
+    assert_eq!(changed["reused_folds"], 0);
+    assert!(out.join("importance.csv").exists());
+    assert!(out.join("curves.csv").exists());
+    assert!(out.join("report.md").exists());
+    config.scenarios.insert("../unsafe".into(), vec![b.clone()]);
+    assert!(execute(&config, &root.join("bad")).is_err());
+    assert!(!root.join("unsafe").exists());
+    config.scenarios.clear();
+    fs::write(&csv, raw.replace(",0,", ",1,")).unwrap();
+    assert!(execute(&config, &root.join("bad")).is_err());
+}
