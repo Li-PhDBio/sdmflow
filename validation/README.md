@@ -137,7 +137,17 @@ check_portable.py 接收主程序路径、real_data.R 输出目录和可写工�
 ## Bigboss 与二元提升模型
 
 1. 先用 real_data.R 生成 GuloGulo 基准。将这份基准的路径、新的空参考目录、算法名称依次传给 bigboss_reference.R。算法为 GLM、CTA、SRE、MARS、GBM、RF、RFd、XGBOOST，按空格分隔。脚本对 BIOMOD_Modeling 设置 OPT.strategy 为 bigboss，五折和全数据共六次拟合。保留控制台警告、各次预测与选树记录。
-2. 将主程序、基准目录、上一步的参考目录和可写工作目录传给 check_bigboss.py。省略算法名称时会检查全部八种。输入相同、权重均为 1，依据源行和折号收集每条记录的留出及全数据预测。SRE 要求完全一致。GLM、CTA、XGBOOST 针对三位小数的参考输出按最大绝对误差 0.000501 验收。其余四种的每项预测相关系数须至少为 0.90，AUC 绝对差须不超过 0.03。除比较预测外，重载种子 42 的各个单模型并检查 4 张输出图的文件摘要。
+2. 将主程序、基准目录、上一步的参考目录和可写工作目录传给 check_bigboss.py。省略算法名称时会检查全部八种。输入相同、权重均为 1，依据源行和折号收集每条记录的留出及全数据预测。SRE 要求完全一致。GLM、CTA、XGBOOST 针对三位小数的参考输出按最大绝对误差 0.000501 验收。0.17.0 起 RF、RFd 改为逐点完全相等，GBM、MARS 的每项预测相关系数须至少为 0.90，AUC 绝对差须不超过 0.03。除比较预测外，重载种子 42 的各个单模型并检查 4 张输出图的文件摘要。
 3. 另用 real_models.R 生成普通 XGBOOST 参考，再运行 compare_models.py，末尾传入 `--profile XGBOOST`。三组种子的折外概率须逐行满足同一舍入误差上限。分箱算法参考 [XGBoost 树方法说明](https://xgboost.readthedocs.io/en/stable/treemethod.html) 以及 CRAN 3.2.1.1 源码中对[加权分位数](https://github.com/cran/xgboost/blob/3.2.1.1/src/src/common/quantile.h)和[数值分箱](https://github.com/cran/xgboost/blob/3.2.1.1/src/src/common/quantile.cc)的实现。原生代码使用 Rust 计算加权秩。此处未将 R 包或其动态库加入安装器。
 4. check_legacy_forecast.py 接受当前主程序、上一版 acceptance.py 创建的单次验收目录和可写工作目录。按相反顺序传入相同图层，不重训，比较全部 57 张 GeoTIFF 摘要，并检查旧模型目录的文件清单和内容未变。
 5. check_gbm_isolation.py 接收主程序、GuloGulo 基准目录和可写工作目录。只改变第一折测试标签，重新训练后要求该折 GBM 的内部损失、入选轮数及序列化模型值相同。另要求入选轮数小于上限，且验证结果和全数据拟合确实发生改变。
+
+## 随机森林参考训练
+
+参考环境为 biomod2 4.3-4-9、randomForest 4.7-1.2。抽样、节点生长与投票顺序的行为核查参见 [randomForest 分类接口](https://github.com/cran/randomForest/blob/4.7-1.2/src/rf.c)、[分类分裂](https://github.com/cran/randomForest/blob/4.7-1.2/src/rfsub.f)、[回归树](https://github.com/cran/randomForest/blob/4.7-1.2/src/regTree.c) 和 [R 的索引排序](https://github.com/wch/r-source/blob/trunk/src/main/qsort-body.c)。参考包采用 GPL 许可。Rust 引擎不加载 R，不打包这些后端。锁定的后端版本仅在独立验证环境中使用。
+
+1. forest_reference.R 接受新建空目录，构造确定性数值表，生成 forest_votes.txt 和 forest_regression.txt。与 fixtures 中同名文件逐行对照。前者覆盖二元 RF、等量分层、非均匀权重和三分类，后者覆盖整数、分数和加权回归。用 `cargo test --offline --locked -p sdmflow-engine --lib trees::forest::tests` 重放这些输入。
+2. 对 GuloGulo 分别运行 real_models.R 和 bigboss_reference.R。每个脚本依次接收 real_data.R 基准目录、新参考目录、RF、RFd。森林分支通过 terra 直接读取原始栅格值，以避免 CSV 截断改变分裂边界。用 compare_models.py 的 `--profile RF RFd` 和 check_bigboss.py 的 `RF RFd` 分别生成两组原生结果。输出目录见前者的 Results 行和后者的首行。
+3. check_binary_forest.py 依次接收基准目录、普通参考目录、Bigboss 参考目录、普通原生结果目录、Bigboss 原生结果目录。对每个样本核对 5 个折模型和一个全数据模型的投票数、分组、原始概率和参考预测。
+4. forest_stoc.R 接收 stoc_reference.R 的五类响应根目录、新输出根目录和响应名称列表 `count abundance relative ordinal multiclass`。脚本把同一份数值按 17 位有效数字写回新目录并检查读回值。运行 check_stoc.py，指定该新目录为输入，传入 `--modes profile --models RF`。最后将参考目录和原生结果目录传给 check_forest_counts.py，可再附实际运行的响应名称列表。
+5. 回归检查所有分折和全数据预测，绝对容差 1e-10。多分类与有序分类逐类别比较整数票数，要求每行合计 500 票、标签属于最高票类别，并单列并列最高时双方选择不同标签的数量。该检查不把并列处理记录为完全相同的最终类别。

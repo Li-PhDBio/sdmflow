@@ -81,7 +81,7 @@ for algo in algos:
             delta = abs(auc(labels, expected)-auc(labels, native))
             corr = statistics.correlation(expected, native)
             error = max(abs(x-y) for x,y in zip(expected,native))
-            passed = (error == 0 if algo == "SRE" else
+            passed = (error == 0 if algo in ("RF","RFd","SRE") else
                       error <= .000501 if algo in ("GLM","CTA","XGBOOST") else corr >= .90 and delta <= .03)
             print(algo, seed, subset, corr, delta, error, passed, round(time.perf_counter()-start,2), flush=True)
             checks.append([algo,seed,subset,corr,delta,error,passed])

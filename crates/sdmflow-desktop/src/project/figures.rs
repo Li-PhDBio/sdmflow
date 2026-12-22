@@ -194,6 +194,18 @@ pub(super) fn write_all(
     if p.scale_models {
         doc.push_str("<p>Probit 校准仅使用对应训练集的预测和观测值。SRE 不作校准。</p>");
     }
+    for method in ["RF", "RFd"] {
+        if root.join(format!("{method}_votes.csv")).is_file() {
+            doc.push_str(&format!(r#"<p><a href="{method}_votes.csv">{method} 逐样本投票表</a> · 查看校准前票数和并列情况。各折的投票表保存在相应模型目录。</p>"#));
+        }
+    }
+    if (p.reference_options || p.bigboss_options || p.tree.rf_reference)
+        && !p.binary()
+        && !p.factor()
+        && names.iter().any(|n| n == "RF")
+    {
+        doc.push_str(r#"<p>回归森林采用参考抽样。响应相同的节点可能出现零增益分裂。<a href="metrics.json">核对各折 forest.boundary_repairs 记录的边界调整次数</a>。</p>"#);
+    }
     if p.bigboss_options {
         doc.push_str("<p>已启用 Bigboss 参数映射。查看 <a href=\"metrics.json\">各模型的参数来源与 GBM 内层选树记录</a>。未映射的算法沿用手动参数。</p>");
     }

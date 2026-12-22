@@ -92,6 +92,8 @@ pub enum Fitted {
     },
     SRE(Envelope),
     Trees(crate::trees::Trees),
+    VoteForest(crate::trees::VoteForest),
+    RegressionForest(crate::trees::RegressionForest),
     Classifier(crate::outcomes::ClassTree),
     ClassBoost(crate::trees::ClassBoost),
     ClassNetwork(crate::net::Network),
@@ -175,6 +177,9 @@ impl Fitted {
             return Err("SDMFLOW_INVALID_TRAINING".into());
         }
         match algo {
+            "RF" | "RFd" if options.rf_reference => Ok(Self::VoteForest(
+                crate::trees::VoteForest::train(data, 2, true, algo == "RFd", options, seed)?,
+            )),
             "CTA" | "RF" | "RFd" | "GBM" | "XGBOOST" => Ok(Self::Trees(
                 crate::trees::Trees::train(algo, data, options, seed)?,
             )),
@@ -222,6 +227,14 @@ impl Fitted {
             _ => Err(format!("SDMFLOW_UNSUPPORTED_MODEL: {algo}")),
         }
     }
+    pub fn class_votes(&self, x: &[f64]) -> Option<Vec<usize>> {
+        match self {
+            Self::Calibrated { fit, .. } => fit.class_votes(x),
+            Self::Expanded { encoding, fit } => fit.class_votes(&encoding.transform(x).ok()?),
+            Self::VoteForest(forest) => Some(forest.votes(x)?[..forest.classes()].to_vec()),
+            _ => None,
+        }
+    }
     pub fn predict(&self, x: &[f64]) -> f64 {
         match self {
             Self::Calibrated { fit, curve } => curve.predict(fit.predict(x)),
@@ -244,6 +257,8 @@ impl Fitted {
                 .transform(x)
                 .map_or(f64::NAN, |row| fit.predict(&row)),
             Self::Trees(t) => t.predict(x),
+            Self::VoteForest(t) => t.predict(x),
+            Self::RegressionForest(t) => t.predict(x),
             Self::Classifier(t) => t.predict(x) as f64,
             Self::ClassBoost(f) => f.predict(x),
             Self::ClassNetwork(f) => f.predict(x),

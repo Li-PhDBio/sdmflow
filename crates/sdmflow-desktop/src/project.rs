@@ -211,9 +211,11 @@ impl Project {
                     q.parameters.regression_loss = "mse".into();
                 }
                 "RF" | "RFd" => {
+                    q.tree.rf_reference = true;
+                    q.tree.rf_depth_limit = None;
                     q.tree.trees = 500;
                     q.tree.depth = 20;
-                    q.tree.min_leaf = 1;
+                    q.tree.min_leaf = if q.binary() || q.factor() { 1 } else { 5 };
                     q.tree.mtry = Some(1);
                 }
                 "XGBOOST" => {
@@ -1335,7 +1337,9 @@ fn build(
                     p.ridge,
                     p.sre_quantile,
                     &p.tree,
-                    if algo == "CTA" {
+                    if algo == "CTA"
+                        || (matches!(algo.as_str(), "RF" | "RFd") && p.tree.rf_reference)
+                    {
                         p.seed
                     } else {
                         p.seed.wrapping_add(fold as u64)
@@ -1436,7 +1440,7 @@ fn build(
         let calibration = &details["calibration"];
         report.insert(
             algo.clone(),
-            json!({"class_weights":details["class_weights"],"effective_settings":{"strategy":if p.uses_bigboss(algo){"bigboss"}else if p.reference_options{"reference"}else{"manual"},"sre_quantile":p.sre_quantile,"tree":p.tree,"formula":p.formula,"ridge":p.ridge,"parameters":p.parameters,"prevalence":p.prevalence},"gbm_selection":details["gbm_selection"],"scaling":details["scaling"],"tuning":tuning,"folds":validation,"out_of_fold":pooled,"calibration":calibration,"evaluation":details["evaluation"],"selection":details["selection"],"training_optima":details["training_optima"]}),
+            json!({"class_weights":details["class_weights"],"effective_settings":{"strategy":if p.uses_bigboss(algo){"bigboss"}else if p.reference_options{"reference"}else{"manual"},"sre_quantile":p.sre_quantile,"tree":p.tree,"formula":p.formula,"ridge":p.ridge,"parameters":p.parameters,"prevalence":p.prevalence},"forest":details["forest"],"gbm_selection":details["gbm_selection"],"scaling":details["scaling"],"tuning":tuning,"folds":validation,"out_of_fold":pooled,"calibration":calibration,"evaluation":details["evaluation"],"selection":details["selection"],"training_optima":details["training_optima"]}),
         );
         fits.push(fit);
         oof.push(held);
@@ -2406,6 +2410,10 @@ fn calibrate(
             "SRE" => candidate.sre_quantile = value,
             "CTA" => candidate.tree.cta_cp = value,
             "GBM" => candidate.tree.gbm_depth = value as usize,
+            "RF" | "RFd" if candidate.tree.rf_reference => {
+                candidate.tree.rf_depth_limit = Some(value as usize);
+                candidate.tree.depth = value as usize;
+            }
             _ => candidate.tree.depth = value as usize,
         }
         candidate.parameters.validate()?;
@@ -2436,7 +2444,11 @@ fn calibrate(
                     candidate.ridge,
                     candidate.sre_quantile,
                     &candidate.tree,
-                    cfg.seed.wrapping_add(fold as u64),
+                    if matches!(algo, "RF" | "RFd") && candidate.tree.rf_reference {
+                        cfg.seed
+                    } else {
+                        cfg.seed.wrapping_add(fold as u64)
+                    },
                     &candidate.formula,
                     candidate.interactions,
                     &candidate.categorical,

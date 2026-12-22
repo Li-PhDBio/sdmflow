@@ -655,3 +655,47 @@ fn bigboss_presets_do_not_modify_manual_settings() {
     p.table_columns.pop();
     assert_eq!(p.options_for("RFd").tree.mtry, Some(1));
 }
+
+#[test]
+fn random_forest_votes_are_traceable_before_calibration() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut p = job(root);
+    p.reference_options = true;
+    p.models = vec!["RF".into(), "RFd".into()];
+    p.scale_models = true;
+    p.selection_dataset = "auto".into();
+    p.em_by = "PA+run".into();
+    p.member_source = "full".into();
+    p.selection_metric = None;
+    p.score_threshold = None;
+    p.importance_reps = 0;
+    let out = root.join("forest");
+    execute(&p, &out).unwrap();
+    for name in ["RF", "RFd"] {
+        let path = out.join(format!("{name}_votes.csv"));
+        let mut reader = csv::Reader::from_path(&path).unwrap();
+        let headers = reader.headers().unwrap().clone();
+        let idx = |field: &str| headers.iter().position(|s| s == field).unwrap();
+        let mut n = 0;
+        for line in reader.records() {
+            let line = line.unwrap();
+            let points = |col: &str| line[idx(col)].parse::<usize>().unwrap();
+            assert_eq!(points("votes_0") + points("votes_1"), 500);
+            assert_eq!(
+                line[idx("raw_probability")].parse::<f64>().unwrap(),
+                points("votes_1") as f64 / 500.
+            );
+            n += 1;
+        }
+        assert!(n > 0);
+        assert!(out
+            .join(format!("folds/RUN1/{name}/{name}_votes.csv"))
+            .is_file());
+    }
+    assert!(fs::read_to_string(out.join("report.html"))
+        .unwrap()
+        .contains("RFd_votes.csv"));
+    fs::write(out.join("RF_votes.csv"), "changed").unwrap();
+    assert!(sdmflow_desktop::project::restore(&out).is_err());
+}

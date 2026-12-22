@@ -227,6 +227,11 @@ impl Fitted {
                     d, k, tree, seed,
                 )?));
             }
+            if algo == "RF" && tree.rf_reference {
+                return Ok(Self::VoteForest(crate::trees::VoteForest::train(
+                    d, k, false, false, tree, seed,
+                )?));
+            }
             if algo == "RF" {
                 return Ok(Self::ClassForest {
                     classes: k,
@@ -296,6 +301,9 @@ impl Fitted {
                 },
                 family,
             )?)),
+            "RF" if tree.rf_reference => Ok(Self::RegressionForest(
+                crate::trees::RegressionForest::train(d, family == "relative", tree, seed)?,
+            )),
             "CTA" | "RF" | "GBM" | "XGBOOST" => Ok(Self::ContinuousTrees {
                 tree: Trees::regression(algo, d, tree, seed, family == "count")?,
                 bounded: family == "relative",

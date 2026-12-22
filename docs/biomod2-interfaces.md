@@ -12,7 +12,7 @@
 | 划分 | `bm_CrossValidation`、`bm_CrossValidation_block`、`bm_CrossValidation_env`、`bm_CrossValidation_kfold`、`bm_CrossValidation_random`、`bm_CrossValidation_strat`、`bm_CrossValidation_user.defined`、`get_calib_lines` | calibration.csv、partitions.csv、核查报告 | 空间、环境、重复及用户设计有独立输入。另核验五种非二元响应的 245 组空间划分和 135 组随机或 K 折重复。无零值时采用显式高低响应子集，与参考高层接口的单值回收行为有差异。 |
 | 建模配置 | `bm_MakeFormula`、`bm_ModelingOptions`、`BIOMOD.options.dataset`、`BIOMOD.options.default`、`get_options` | 高级参数、参数预设、project.json、metrics.json | 覆盖一次、二次、三次、平滑及交互项。已映射 Bigboss 的 GLM、CTA、GBM、RF、RFd、MARS、SRE 和 XGBOOST 主要参数。尚未覆盖全部控制项和用户函数。 |
 | 调参 | `bm_Tuning` | 训练数据内部的分折搜索和候选日志 | 原生网格和指标已实现。外部调参器、搜索空间和控制参数仍有差异。 |
-| 训练 | `BIOMOD_Modeling`、`bm_RunModel`、`bm_RunModelsLoop`、`bm_SRE`、`get_built_models`、`get_formal_model`、`get_scaling_model` | 按算法指定背景组、分折训练、参数与校准、catalog.json、models.json、fitted_models.csv | 14 个二元模型，38 个非二元组合。预设、默认失败与后端替代分别记录，不能据此认定训练过程完全相同。 |
+| 训练 | `BIOMOD_Modeling`、`bm_RunModel`、`bm_RunModelsLoop`、`bm_SRE`、`get_built_models`、`get_formal_model`、`get_scaling_model` | 按算法指定背景组、分折训练、参数与校准、catalog.json、models.json、fitted_models.csv | 14 个二元模型，38 个非二元组合。参考 RF、RFd 可核查分类投票及回归边界调整。预设、默认失败与后端替代分别记录，不能据此认定训练过程完全相同。 |
 | 指标 | `bm_CalculateStatAbun`、`bm_CalculateStatBin`、`bm_FindOptimStat`、`get_optim_value`、`get_evaluations` | evaluations.csv、metrics.json、训练阈值和筛选依据 | 已核验二元、连续和类别的固定案例。最优值方向由筛选和调参使用，尚无逐项的公开查询界面。 |
 | 模型分析 | `bm_ModelAnalysis`、`bm_VariablesImportance`、`get_variables_importance` | model_analysis.csv、fit_statistics.csv、importance.csv | 有曲线、残差和置换对照。标签冲突保留输入表的原始标签。 |
 | 模型重载 | `BIOMOD_LoadModels`、`load_stored_object`、`get_kept_models`、`get_predictions`、`predict`、`get_projected_models` | 模型重载、训练与预测导出、成员清单、图层列表 | 使用 Sdmflow 原生模型格式。未支持加载任意 RData 或第三方自定义对象。 |

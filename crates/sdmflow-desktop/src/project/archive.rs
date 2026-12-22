@@ -216,6 +216,65 @@ pub(super) fn retain(
     } else {
         format!("folds/RUN{fold}/{algo}")
     };
+    if let Fitted::VoteForest(forest) = core {
+        if !matches!(algo, "RF" | "RFd") {
+            return Err("SDMFLOW_RF_MODEL".into());
+        }
+        let output = dir.join(&folder);
+        fs::create_dir_all(&output)?;
+        let mut writer = csv::Writer::from_path(output.join(format!("{algo}_votes.csv")))?;
+        let mut header = vec![
+            "partition".to_owned(),
+            "pixel_id".into(),
+            "source_row".into(),
+            "tie".into(),
+            "raw_probability".into(),
+        ];
+        header.extend((0..forest.classes()).map(|i| format!("votes_{i}")));
+        writer.write_record(header)?;
+        let mut ties = 0usize;
+        for (row, part) in rows
+            .iter()
+            .map(|r| {
+                (
+                    r,
+                    if fold > 0 && r.fold == fold {
+                        "validation"
+                    } else {
+                        "calibration"
+                    },
+                )
+            })
+            .chain(external.iter().map(|r| (r, "evaluation")))
+        {
+            let counts = model.class_votes(&row.x).ok_or("SDMFLOW_RF_VOTES")?;
+            if counts.iter().sum::<usize>() != p.tree.trees {
+                return Err("SDMFLOW_RF_VOTE_COUNT".into());
+            }
+            let max = counts.iter().max().ok_or("SDMFLOW_RF_VOTES")?;
+            let tie = counts.iter().filter(|&n| n == max).count() > 1;
+            ties += usize::from(tie);
+            let mut line = vec![
+                part.to_owned(),
+                row.id.to_string(),
+                row.source.map(|i| i.to_string()).unwrap_or_default(),
+                tie.to_string(),
+                if p.binary() {
+                    (counts[1] as f64 / p.tree.trees as f64).to_string()
+                } else {
+                    String::new()
+                },
+            ];
+            line.extend(counts.iter().map(|n| n.to_string()));
+            writer.write_record(line)?;
+        }
+        writer.flush()?;
+        detail["forest"] = json!({"classes":forest.classes(),"trees":p.tree.trees,"tied_rows":ties,"balanced_bootstrap":algo=="RFd","seed":p.seed});
+    }
+    if let Fitted::RegressionForest(rf) = core {
+        detail["forest"] =
+            json!({"trees":p.tree.trees,"seed":p.seed,"boundary_repairs":rf.boundary_repairs()});
+    }
     let mut hash = String::new();
     if fold != 0 {
         let dest = dir.join(&folder);

@@ -1,3 +1,5 @@
+mod forest;
+pub use forest::{RegressionForest, VoteForest};
 mod gbm;
 mod histogram;
 pub(crate) mod poisson;
@@ -16,6 +18,8 @@ pub struct TreeOptions {
     pub gbm_depth: usize,
     pub gbm_cv_folds: usize,
     pub xgb_histogram: bool,
+    pub rf_reference: bool,
+    pub rf_depth_limit: Option<usize>,
     pub gbm_min_leaf: usize,
     pub gbm_subsample: f64,
     pub gbm_shrinkage: f64,
@@ -39,6 +43,8 @@ impl Default for TreeOptions {
             gbm_depth: 1,
             gbm_cv_folds: 0,
             xgb_histogram: false,
+            rf_reference: false,
+            rf_depth_limit: None,
             gbm_min_leaf: 10,
             gbm_subsample: 0.5,
             gbm_shrinkage: 0.1,
@@ -68,6 +74,9 @@ impl TreeOptions {
             || self.gbm_cv_folds > 10
             || !(1..=2500).contains(&self.trees)
             || !(1..=20).contains(&self.depth)
+            || self
+                .rf_depth_limit
+                .is_some_and(|depth| !(1..=64).contains(&depth))
             || self.min_leaf == 0
             || self.mtry.is_some_and(|m| m == 0 || m > p)
             || !(0. < self.shrinkage && self.shrinkage <= 1.)

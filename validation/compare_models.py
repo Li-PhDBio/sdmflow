@@ -8,6 +8,8 @@ import subprocess
 import sys
 import time
 
+if not __debug__:
+    raise RuntimeError("Assertions required")
 exe=Path(sys.argv[1]).resolve(strict=True)
 root=Path(sys.argv[2]).resolve(strict=True)
 refs=Path(sys.argv[3]).resolve(strict=True)
@@ -65,6 +67,14 @@ for seed in seeds:
             print("incomplete reference",key,flush=True)
             continue
         native=[float(row["oof_"+algo]) for row in table]
+        if use_profile and algo in ("RF","RFd"):
+            for subset in ["oof","full"]:
+                scores={int(r["points"]): float(r["pred"])/1000 for r in rows(refs/f"{key}-pred.csv")
+                        if r["run"] == ("allRun" if subset=="full" else "RUN"+obs[int(r["points"])-1]["fold"])}
+                assert len(scores)==len(obs)
+                largest=max(abs(scores[i+1]-float(r[subset+"_"+algo])) for i,r in enumerate(table))
+                print("RF pointwise",algo,seed,subset,largest,flush=True)
+                assert largest==0
         if use_profile and algo=="XGBOOST":
             errors=[abs(a-b) for a,b in zip(ref,native)]
             print("XGBOOST pointwise",seed,len(errors),max(errors),flush=True)

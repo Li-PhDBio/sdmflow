@@ -11,6 +11,15 @@ obs=read.csv(file.path(base,"observations.csv"))
 stopifnot(all(obs$presence==ref$resp),all(obs$fold==ref$fold))
 env=ref[,c("bio3","bio4","bio7","bio11","bio12")]
 xy=obs[,c("longitude","latitude")]
+# A decimal CSV round trip can move observations across an exact split midpoint.
+# Use original TIFF values for forest training on both sides.
+if(any(args[-c(1,2)] %in% c("RF","RFd")) || length(args)==2L){
+  rasters=terra::rast(file.path(base,"current",paste0(names(env),".tif")))
+  names(rasters)=names(env)
+  original=terra::extract(rasters,xy)[,-1]
+  stopifnot(identical(names(original),names(env)),max(abs(as.matrix(original-env)))<1e-8)
+  cat("CSV roundtrip maximum absolute difference",max(abs(as.matrix(original-env))),"\n")
+}
 cal=sapply(1:5,function(k)obs$fold!=k)
 colnames(cal)=paste0("_allData_RUN",1:5)
 cal=cbind(cal,"_allData_allRun"=rep(TRUE,nrow(obs)))
@@ -19,7 +28,7 @@ for (algo in args[-c(1,2)]) {
   work=file.path(root,algo)
   stopifnot(dir.create(work))
   setwd(work)
-  fm=BIOMOD_FormatingData(resp.name="GuloGulo",resp.var=ref$resp,resp.xy=xy,expl.var=env,seed.val=42)
+  fm=BIOMOD_FormatingData(resp.name="GuloGulo",resp.var=ref$resp,resp.xy=xy,expl.var=if(algo%in%c("RF","RFd")) original else env,seed.val=42)
   for(seed in if(algo%in%c("RF","RFd","XGBOOST","GBM")) c(42L,314L,2718L) else 42L) {
     key=paste0("bigboss",seed)
     tryCatch({
