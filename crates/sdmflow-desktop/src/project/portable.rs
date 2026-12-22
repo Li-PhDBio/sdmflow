@@ -77,7 +77,162 @@ pub(super) fn check(dir: &Path, p: &mut Project) -> Result<()> {
     Ok(())
 }
 
+type Picker<'a> = dyn FnMut(&Path) -> Vec<PathBuf> + 'a;
+
+fn input_digest(path: &Path, progress: &Progress) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    if !path.symlink_metadata()?.is_file() {
+        return Err("SDMFLOW_PORTABLE_FILE".into());
+    }
+    let mut reader = File::open(path)?;
+    let mut sha = Sha256::new();
+    let mut buf = vec![0; 256 * 1024];
+    loop {
+        progress.check()?;
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        sha.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", sha.finalize()))
+}
+
+struct Recovery<'a> {
+    picker: &'a mut Picker<'a>,
+    candidates: BTreeMap<String, PathBuf>,
+}
+
+impl Recovery<'_> {
+    fn locate(&mut self, original: &Path, digest: &str, progress: &Progress) -> Result<PathBuf> {
+        if input_digest(original, progress).as_deref().ok() == Some(digest) {
+            return Ok(original.to_owned());
+        }
+        progress.check()?;
+        if !self.candidates.contains_key(digest) {
+            let selected = (self.picker)(original);
+            progress.check()?;
+            if selected.is_empty() {
+                return Err(format!(
+                    "SDMFLOW_RELOCATE_MISSING: 未选择匹配文件 {}",
+                    original.display()
+                )
+                .into());
+            }
+            for file in selected {
+                progress.step(format!("核对备份 {}", file.display()))?;
+                if let Ok(hash) = input_digest(&file, progress) {
+                    self.candidates.entry(hash).or_insert(file);
+                }
+            }
+            progress.check()?;
+        }
+        self.candidates.get(digest).cloned().ok_or_else(|| {
+            format!(
+                "SDMFLOW_RELOCATE_MISMATCH: 文件与原始内容不符 {}，需要 SHA-256 {}",
+                original.display(),
+                digest
+            )
+            .into()
+        })
+    }
+}
+
+// Reconstruct a damaged portable copy against its *original* signed-off
+// checksums. Only input files are replaceable. Never reseal altered outputs.
+fn repair_copy(
+    source: &Path,
+    root: &Path,
+    audit_name: &str,
+    files: &BTreeMap<String, String>,
+    inputs: &BTreeMap<PathBuf, String>,
+    recovery: &mut Recovery,
+    progress: &Progress,
+) -> Result<Summary> {
+    let index = archive::json_file(&source.join("portable.json"))?;
+    if index["inputs"] != json!(inputs)
+        || !files.contains_key("portable.json")
+        || !files.contains_key("project.json")
+    {
+        return Err("SDMFLOW_PORTABLE_INDEX".into());
+    }
+    let mut copies = Vec::new();
+    for (key, digest) in files {
+        progress.check()?;
+        let mut path = source.to_owned();
+        let rel = Path::new(key);
+        let input = inputs.get(rel);
+        if input.is_some()
+            && (!key.starts_with("sdmflow.inputs/")
+                || key.split('/').count() != 3
+                || input != Some(digest))
+        {
+            return Err("SDMFLOW_PORTABLE_INDEX".into());
+        }
+        for part in key.split('/') {
+            if matches!(part, "" | "." | "..")
+                || part.contains(['\\', ':', '\0'])
+                || part.ends_with(['.', ' '])
+            {
+                return Err("SDMFLOW_ARTIFACT_PATH".into());
+            }
+            path.push(part);
+            match path.symlink_metadata() {
+                Ok(m) if m.is_symlink() => return Err("SDMFLOW_ARTIFACT_PATH".into()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && input.is_some() => {}
+                Err(e) => return Err(e.into()),
+                _ => {}
+            }
+        }
+        if input.is_some() {
+            copies.push((path, rel, digest));
+        } else {
+            copy_checked(&path, &root.join(rel), digest, progress)?;
+        }
+    }
+    if copies.len() != inputs.len() {
+        return Err("SDMFLOW_PORTABLE_INDEX".into());
+    }
+    for (src, rel, digest) in copies {
+        progress.step(format!("恢复输入 {}", rel.display()))?;
+        let replacement = recovery.locate(&src, digest, progress)?;
+        copy_checked(&replacement, &root.join(rel), digest, progress)?;
+    }
+    for name in [audit_name, "artifacts.json"] {
+        let path = source.join(name);
+        copy_checked(&path, &root.join(name), &checksum(&path)?, progress)?;
+    }
+    Project::load_for_preparation(&root.join("project.json"))?;
+    restore(root)?.ok_or_else(|| "SDMFLOW_PORTABLE_INCOMPLETE".into())
+}
+
+pub fn recover_portable(
+    source: &Path,
+    out: &Path,
+    progress: &Progress,
+    mut choose: impl FnMut(&Path) -> Vec<PathBuf>,
+) -> Result<Summary> {
+    export(
+        source,
+        out,
+        progress,
+        Some(Recovery {
+            picker: &mut choose,
+            candidates: BTreeMap::new(),
+        }),
+    )
+}
+
 pub fn export_portable(source: &Path, out: &Path, progress: &Progress) -> Result<Summary> {
+    export(source, out, progress, None)
+}
+
+fn export(
+    source: &Path,
+    out: &Path,
+    progress: &Progress,
+    mut recovery: Option<Recovery>,
+) -> Result<Summary> {
     progress.step("检查原始结果与输入摘要")?;
     if out.try_exists()? {
         return Err("SDMFLOW_OUTPUT_EXISTS".into());
@@ -98,7 +253,6 @@ pub fn export_portable(source: &Path, out: &Path, progress: &Progress) -> Result
     let mut project: Project =
         serde_json::from_value(archive::json_file(&source.join("project.json"))?)?;
     let manifest = archive::json_file(&source.join("artifacts.json"))?;
-    let summary = restore(&source)?.ok_or("SDMFLOW_PORTABLE_INCOMPLETE")?;
     if audit["artifacts_sha256"] != checksum(&source.join("artifacts.json"))? {
         return Err("SDMFLOW_PORTABLE_INDEX".into());
     }
@@ -113,6 +267,17 @@ pub fn export_portable(source: &Path, out: &Path, progress: &Progress) -> Result
         .prefix(".partial-portable-")
         .tempdir_in(&parent)?;
     let root = tmp.path();
+    if let Some(finder) = recovery.as_mut() {
+        if files.contains_key("portable.json") {
+            let summary = repair_copy(
+                &source, root, audit_name, &files, &original, finder, progress,
+            )?;
+            progress.check()?;
+            fs::rename(root, out)?;
+            return Ok(summary);
+        }
+    }
+    let summary = restore(&source)?.ok_or("SDMFLOW_PORTABLE_INCOMPLETE")?;
     let mut mapped = BTreeMap::<PathBuf, PathBuf>::new();
     let mut hashes = BTreeMap::new();
     for path in paths(&mut project) {
@@ -131,6 +296,10 @@ pub fn export_portable(source: &Path, out: &Path, progress: &Progress) -> Result
             source.join(&*path)
         };
         progress.step(format!("核对并复制输入 {}", filename.to_string_lossy()))?;
+        let src = match recovery.as_mut() {
+            Some(finder) => finder.locate(&src, digest, progress)?,
+            None => src,
+        };
         copy_checked(&src, &root.join(&rel), digest, progress)?;
         hashes.insert(rel.clone(), digest.clone());
         mapped.insert(path.clone(), rel.clone());

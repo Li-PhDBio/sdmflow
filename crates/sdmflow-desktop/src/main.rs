@@ -4,6 +4,25 @@ use std::path::PathBuf;
 fn main() {
     let mut args = std::env::args_os().skip(1);
     if let Some(flag) = args.next() {
+        if flag == "--recover" {
+            let (Some(dir), Some(out)) = (args.next(), args.next()) else {
+                std::process::exit(2)
+            };
+            let mut candidates = args.map(PathBuf::from).collect::<Vec<_>>();
+            if candidates.is_empty() {
+                std::process::exit(2)
+            }
+            if let Err(e) = sdmflow_desktop::project::recover_portable(
+                dir.as_ref(),
+                out.as_ref(),
+                &Default::default(),
+                |_| std::mem::take(&mut candidates),
+            ) {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+            return;
+        }
         if flag == "--portable" {
             let (Some(dir), Some(out)) = (args.next(), args.next()) else {
                 std::process::exit(2)
@@ -125,8 +144,13 @@ mod native {
 
     use sdmflow_desktop::project::{Progress, Project};
     use std::path::Path;
+    struct LocateRequest {
+        path: PathBuf,
+        reply: std::sync::mpsc::Sender<Vec<PathBuf>>,
+    }
     #[derive(Default)]
     struct Screen {
+        locate: Option<std::sync::mpsc::Receiver<LocateRequest>>,
         form: Project,
         advanced: bool,
         learning: bool,
@@ -260,8 +284,11 @@ mod native {
     ];
 
     unsafe fn choose(hwnd: HWND, id: usize) -> Vec<PathBuf> {
+        choose_named(hwnd, id, None)
+    }
+    unsafe fn choose_named(hwnd: HWND, id: usize, original: Option<&Path>) -> Vec<PathBuf> {
         let mut buf = vec![0u16; 65536];
-        let multi = matches!(id, 2 | 8);
+        let multi = matches!(id, 2 | 8 | 140);
         let (pattern, caption) = match id {
             110 => (
                 "Sdmflow\0layers.json;project.json;runs.json;assembly.json\0",
@@ -276,6 +303,10 @@ mod native {
             1 => ("CSV\0*.csv\0", "选择单一物种的记录表"),
             4 => ("Sdmflow\0*.json\0", "打开已保存的工程"),
             5 => ("Sdmflow\0*.json\0", "保存到新的工程文件"),
+            140 => (
+                "原始输入\0*.csv;*.tif;*.tiff\0所有文件\0*.*\0",
+                "重新定位文件",
+            ),
             139 => ("GeoTIFF\0*.tif;*.tiff\0", "按顺序逐张添加分类抽样优先掩膜"),
             137 => ("GeoTIFF\0*.tif;*.tiff\0", "选择 EPSG:4326 输出网格模板"),
             6 => ("GeoTIFF\0*.tif;*.tiff\0", "正值区域将纳入分析"),
@@ -289,7 +320,15 @@ mod native {
             ),
         };
         let filter = wide(pattern);
-        let title = wide(caption);
+        let title = if let Some(file) = original {
+            wide(&format!(
+                "选择 {} 的原始副本，可多选同目录文件  |  {}",
+                file.file_name().unwrap_or_default().to_string_lossy(),
+                file.display()
+            ))
+        } else {
+            wide(caption)
+        };
         let extension = wide("json");
         let mut q = OPENFILENAMEW::default();
         q.lStructSize = size_of::<OPENFILENAMEW>() as u32;
@@ -1050,20 +1089,12 @@ mod native {
         }
         control(139, "BUTTON", "追加优先掩膜", 750, 368, 185, 31, 0);
         control(133, "BUTTON", "仅核查并导出分折", 44, 515, 247, 42, 0);
-        control(
-            136,
-            "BUTTON",
-            "导出可迁移工程（含原始数据）",
-            548,
-            515,
-            386,
-            42,
-            0,
-        );
+        control(136, "BUTTON", "导出可迁移工程", 536, 515, 188, 42, 0);
+        control(140, "BUTTON", "重新定位原始文件", 739, 515, 195, 42, 0);
         control(134, "BUTTON", "重置采样参数", 309, 515, 202, 42, 0);
         control(137, "BUTTON", "选择输出网格模板", 44, 478, 179, 34, 0);
         control(138, "BUTTON", "清除", 232, 478, 67, 34, 0);
-        for i in (112..=126).chain(128..=139) {
+        for i in (112..=126).chain(128..=140) {
             ShowWindow(GetDlgItem(hwnd, i), SW_HIDE);
         }
         set_form(hwnd, &Project::default());
@@ -1183,7 +1214,7 @@ mod native {
                 14,
                 false,
                 gray,
-                "导出时选择原结果中的 project.json。副本包含原始数据、结果和历史路径，分享前请核对权限。",
+                "选择结果目录中的 project.json。重新定位仅接受内容一致的备份，生成新副本。分享前请检查数据和历史路径。",
             );
             EndPaint(hwnd, &ps);
             return;
@@ -1793,7 +1824,7 @@ mod native {
             APP.with(|s| s.borrow_mut().form.template = file);
             return Ok(());
         }
-        if id == 136 {
+        if matches!(id, 136 | 140) {
             let Some(path) = choose(hwnd, 4).pop() else {
                 return Ok(());
             };
@@ -1808,7 +1839,8 @@ mod native {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_err(|e| e.to_string())?
                 .as_millis();
-            let output = source.with_file_name(format!("Sdmflow-Portable-{stamp}"));
+            let prefix = if id == 140 { "Recovered" } else { "Portable" };
+            let output = source.with_file_name(format!("Sdmflow-{prefix}-{stamp}"));
             if APP.with(|a| a.borrow().advanced) {
                 command(hwnd, 54)?;
             }
@@ -1818,13 +1850,51 @@ mod native {
                 s.result = None;
                 s.output = Some(output.clone());
                 s.progress = progress.clone();
-                s.status = "正在导出可迁移工程".into();
+                s.status = if id == 140 {
+                    "正在核对原始文件，缺少时将提示选择备份"
+                } else {
+                    "正在导出可迁移工程"
+                }
+                .into();
+                let (request, requests) = std::sync::mpsc::channel::<LocateRequest>();
+                s.locate = Some(requests);
                 let (tx, rx) = std::sync::mpsc::channel();
                 s.imported = Some(rx);
                 s.task = Some(std::thread::spawn(move || {
-                    let summary =
+                    let summary = if id == 140 {
+                        sdmflow_desktop::project::recover_portable(
+                            &source,
+                            &output,
+                            &progress,
+                            |missing| {
+                                let (reply, answer) = std::sync::mpsc::channel();
+                                if request
+                                    .send(LocateRequest {
+                                        path: missing.to_owned(),
+                                        reply,
+                                    })
+                                    .is_err()
+                                {
+                                    return vec![];
+                                }
+                                loop {
+                                    match answer.recv_timeout(std::time::Duration::from_millis(200))
+                                    {
+                                        Ok(files) => return files,
+                                        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                                            if !progress.cancelled() =>
+                                        {
+                                            continue
+                                        }
+                                        Err(_) => return vec![],
+                                    }
+                                }
+                            },
+                        )
+                    } else {
                         sdmflow_desktop::project::export_portable(&source, &output, &progress)
-                            .map_err(|e| e.to_string())?;
+                    }
+                    .map_err(|e| e.to_string())?;
                     let project = Project::load_for_preparation(&output.join("project.json"))
                         .map_err(|e| e.to_string())?;
                     tx.send(project).map_err(|_| "工程窗口已关闭".to_owned())?;
@@ -1861,7 +1931,7 @@ mod native {
                 s.assembly = s.advanced && id == 94 && !s.assembly;
                 (s.advanced, s.learning, s.assembly, s.method, s.sampling)
             });
-            for i in (1..=103).chain(112..=116).chain(121..=139) {
+            for i in (1..=103).chain(112..=116).chain(121..=140) {
                 if i == 54 {
                     continue;
                 }
@@ -1870,7 +1940,7 @@ mod native {
                     76 | 94 | 121 => advanced,
                     122..=126 | 137 | 138 => method,
                     127 => !advanced,
-                    128..=136 | 139 => sampling,
+                    128..=136 | 139 | 140 => sampling,
                     55..=75 => advanced && !learning && !assembly && !method && !sampling,
                     77..=93 | 112..=115 => learning,
                     _ => assembly,
@@ -2174,7 +2244,7 @@ mod native {
             let s = app.borrow();
             s.result.is_some() && s.output.is_some()
         });
-        for id in 1..=139 {
+        for id in 1..=140 {
             let c = GetDlgItem(hwnd, id);
             if !c.is_null() {
                 EnableWindow(
@@ -2310,6 +2380,17 @@ mod native {
             }
             WM_COMMAND if w >> 16 == 0 => apply(hwnd, w & 65535),
             WM_TIMER => {
+                let pending = APP.with(|app| {
+                    app.borrow()
+                        .locate
+                        .as_ref()
+                        .and_then(|rx| rx.try_recv().ok())
+                });
+                if let Some(request) = pending {
+                    let files = choose_named(hwnd, 140, Some(&request.path));
+                    let _ = request.reply.send(files);
+                    return 0;
+                }
                 let changed = APP.with(|a| {
                     let mut s = a.borrow_mut();
                     if let Some(browser) = s.atlas.as_mut() {
@@ -2326,6 +2407,7 @@ mod native {
                         return false;
                     }
                     if let Some(job) = s.task.take() {
+                        s.locate = None;
                         match job.join() {
                             Ok(Ok(r)) => {
                                 s.result = Some(r);

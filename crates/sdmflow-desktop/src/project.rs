@@ -8,7 +8,7 @@ mod groups;
 mod partitions;
 mod portable;
 mod prepare;
-pub use portable::export_portable;
+pub use portable::{export_portable, recover_portable};
 pub use prepare::{prepare, Preparation};
 mod splits;
 mod table;

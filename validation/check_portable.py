@@ -74,4 +74,42 @@ assert checked >= 60
 (moved / rel["layers"][0]).write_bytes(b"damaged copy")
 run("--project", saved, root/"rejected", fail=True)
 assert not (root/"rejected").exists()
+replacement = root / "hidden_source"
+renamed = replacement / "更名后.csv"
+(replacement / "observations.csv").rename(renamed)
+backups = [renamed, *sorted(replacement.rglob("*.tif"), reverse=True)]
+assert len(backups) == 11
+# A missing subdirectory and a damaged raster must both be repaired from backups.
+missing_dir = (moved / rel["scenarios"]["future"][-1]).parent
+missing_dir.rename(root / "unavailable")
+before = {p: sha(p) for tree in (fit, moved, replacement) for p in tree.rglob("*") if p.is_file()}
+recovered = root / "恢复的外部数据"
+run("--recover", fit, recovered, *backups[1:], fail=True)
+assert not recovered.exists()
+run("--recover", fit, recovered, *backups)
+run("--recover", fit, recovered, *backups, fail=True)
+assert not (recovered / unrelated.name).exists()
+repaired = root / "修复的迁移副本"
+run("--recover", moved, repaired, renamed, fail=True)
+assert not repaired.exists()
+run("--recover", moved, repaired, *backups)
+assert sha(repaired / "artifacts.json") == sha(moved / "artifacts.json")
+for n, folder in enumerate([recovered, repaired]):
+    config = json.loads((folder / "project.json").read_bytes())
+    assert Path(config["observations"]).name == "observations.csv"
+    fresh = root / f"fresh-{n}"
+    run("--project", folder / "project.json", fresh)
+    assert sha(fit / "samples.csv") == sha(fresh / "samples.csv")
+    for period in ("current", "future", "inputs"):
+        for original in (fit / period).glob("*.tif"):
+            assert sha(original) == sha(fresh / period / original.name)
+    run("--forecast", folder, root / f"future-{n}", *[folder / p for p in config["scenarios"]["future"]])
+    for item in ["GLM", "SRE", "mean", "probability", "binary", "filtered"]:
+        assert sha(fit / "future" / (item+".tif")) == sha(root / f"future-{n}/current" / (item+".tif"))
+assert before == {p: sha(p) for tree in (fit, moved, replacement) for p in tree.rglob("*") if p.is_file()}
+assert not list(root.glob(".partial-portable-*"))
+(moved / "models.json").write_bytes(b"modified model")
+run("--recover", moved, root / "must-fail", *backups, fail=True)
+assert not (root / "must-fail").exists()
+print("RECOVERY VERIFIED", len(before), "files preserved, wrong inputs and model tampering rejected")
 print("PORTABLE VERIFIED", len(input_paths), "inputs", checked, "refitted rasters, 6 forecast checks, corruption rejected")
