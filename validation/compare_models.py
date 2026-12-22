@@ -65,6 +65,11 @@ for seed in seeds:
             print("incomplete reference",key,flush=True)
             continue
         native=[float(row["oof_"+algo]) for row in table]
+        if use_profile and algo=="XGBOOST":
+            errors=[abs(a-b) for a,b in zip(ref,native)]
+            print("XGBOOST pointwise",seed,len(errors),max(errors),flush=True)
+            if not all(err<=0.000501 for err in errors):
+                raise ValueError("Prediction differs from the thousandth-scale reference")
         corr=statistics.correlation(ref,native)
         a,b=auc(labels,ref),auc(labels,native)
         data.append((algo,seed,a,b,abs(a-b),corr))

@@ -179,6 +179,15 @@ pub(super) fn retain(
     let mut other = BTreeMap::new();
     let mut detail = json!({"fold":fold,"n_train":train_y.len(),"n_test":test_y.len(),"training_cutoff":p.binary().then_some(cutoff),
         "n_evaluation":eval_y.len(),"training_optima":optima,"selection":ranking,"tuning":tuning});
+    let mut core = model;
+    while let Fitted::Calibrated { fit, .. } | Fitted::Expanded { fit, .. } = core {
+        core = fit;
+    }
+    if let Fitted::Trees(tree) | Fitted::ContinuousTrees { tree, .. } = core {
+        if let Some((trees, loss)) = tree.gbm_selection() {
+            detail["gbm_selection"] = json!({"selected_trees":trees,"validation_loss":loss,"inner_folds":p.tree.gbm_cv_folds,"tree_limit":p.tree.trees});
+        }
+    }
     if let Fitted::Calibrated { curve, .. } = model {
         detail["scaling"] = serde_json::to_value(curve)?;
     }

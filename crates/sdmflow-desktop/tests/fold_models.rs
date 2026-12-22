@@ -611,3 +611,47 @@ fn cancel_in_progress_preserves_checked_fits_and_restarts_without_partial_result
     }
     assert_eq!(fs::read_to_string(&p.observations).unwrap(), text);
 }
+
+#[test]
+fn bigboss_presets_do_not_modify_manual_settings() {
+    let mut p = Project::default();
+    p.bigboss_options = true;
+    p.tree.trees = 85;
+    p.table_columns = vec!["a".into(), "b".into()];
+    let rf = p.options_for("RF");
+    assert_eq!(
+        (rf.tree.trees, rf.tree.mtry, rf.tree.min_leaf),
+        (500, Some(2), 5)
+    );
+    let x = p.options_for("XGBOOST");
+    assert_eq!((x.tree.trees, x.tree.depth, x.tree.shrinkage), (4, 2, 1.));
+    let c = p.options_for("CTA").tree;
+    assert_eq!(
+        (
+            c.cta_depth,
+            c.cta_min_split,
+            c.cta_min_leaf,
+            c.cta_xval,
+            c.cta_cp
+        ),
+        (10, 5, 5, 5, 0.001)
+    );
+    let g = p.options_for("GBM").tree;
+    assert_eq!(
+        (
+            g.trees,
+            g.gbm_depth,
+            g.gbm_min_leaf,
+            g.gbm_shrinkage,
+            g.gbm_cv_folds
+        ),
+        (2500, 7, 5, 0.001, 3)
+    );
+    assert_eq!(p.options_for("MARS").parameters.mars_penalty, 2.);
+    assert_eq!(p.options_for("GLM").ridge, 0.);
+    assert_eq!(p.options_for("SRE").sre_quantile, 0.025);
+    assert_eq!(p.tree.trees, 85);
+    assert_eq!(p.tree.gbm_cv_folds, 0);
+    p.table_columns.pop();
+    assert_eq!(p.options_for("RFd").tree.mtry, Some(1));
+}

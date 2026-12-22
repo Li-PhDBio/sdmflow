@@ -194,6 +194,9 @@ pub(super) fn write_all(
     if p.scale_models {
         doc.push_str("<p>Probit 校准仅使用对应训练集的预测和观测值。SRE 不作校准。</p>");
     }
+    if p.bigboss_options {
+        doc.push_str("<p>已启用 Bigboss 参数映射。查看 <a href=\"metrics.json\">各模型的参数来源与 GBM 内层选树记录</a>。未映射的算法沿用手动参数。</p>");
+    }
     if p.reference_options {
         doc.push_str("<p>已启用按算法设置的参考参数。查看 <a href=\"metrics.json\">参数与调参记录</a> 了解各模型的设置。</p>");
     }

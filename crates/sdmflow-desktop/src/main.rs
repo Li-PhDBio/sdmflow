@@ -526,6 +526,12 @@ mod native {
             0,
         );
         SendMessageW(
+            GetDlgItem(hwnd, 141),
+            BM_SETCHECK,
+            p.bigboss_options as usize,
+            0,
+        );
+        SendMessageW(
             GetDlgItem(hwnd, 122),
             BM_SETCHECK,
             p.reference_options as usize,
@@ -593,6 +599,7 @@ mod native {
                     .map_err(|_| "目标出现比例应为 0 到 1 之间的数值")?,
             )
         };
+        p.bigboss_options = SendMessageW(GetDlgItem(hwnd, 141), BM_GETCHECK, 0, 0) == 1;
         p.reference_options = SendMessageW(GetDlgItem(hwnd, 122), BM_GETCHECK, 0, 0) == 1;
         p.scale_models = SendMessageW(GetDlgItem(hwnd, 125), BM_GETCHECK, 0, 0) == 1;
         p.parameters.regression_loss = param(113, LOSSES)?;
@@ -1061,6 +1068,16 @@ mod native {
             35,
             BS_AUTOCHECKBOX as u32,
         );
+        control(
+            141,
+            "BUTTON",
+            "Bigboss 参数（8 种算法）",
+            360,
+            154,
+            398,
+            35,
+            BS_AUTOCHECKBOX as u32,
+        );
         control(126, "BUTTON", "恢复本页默认值", 44, 534, 220, 40, 0);
         control(
             128,
@@ -1094,7 +1111,7 @@ mod native {
         control(134, "BUTTON", "重置采样参数", 309, 515, 202, 42, 0);
         control(137, "BUTTON", "选择输出网格模板", 44, 478, 179, 34, 0);
         control(138, "BUTTON", "清除", 232, 478, 67, 34, 0);
-        for i in (112..=126).chain(128..=140) {
+        for i in (112..=126).chain(128..=141) {
             ShowWindow(GetDlgItem(hwnd, i), SW_HIDE);
         }
         set_form(hwnd, &Project::default());
@@ -1222,7 +1239,7 @@ mod native {
         if s.method {
             panel(dc, 16, 81, 956, 541, 0xffffff);
             label(dc, 42, 94, 290, 34, 20, true, teal, "参数预设与校准");
-            label(dc,44,200,875,64,15,false,gray,"参考预设使用二次 GLM、500 棵随机森林、4 轮二阶提升，并调整 CTA、GBM 和 DNN。启用内层调参时仍仅用训练集选择候选。");
+            label(dc,44,200,875,64,15,false,gray,"两种预设互斥。Bigboss 映射 GLM、CTA、GBM、RF、RFd、XGBOOST、MARS 和 SRE，其余算法使用手动值。GBM 在训练集内做三折验证，最多 2500 棵树。");
             label(
                 dc,
                 44,
@@ -1747,8 +1764,19 @@ mod native {
             protocol::select(hwnd, id);
             return Ok(());
         }
+        if matches!(id, 122 | 141) {
+            if SendMessageW(GetDlgItem(hwnd, id as i32), BM_GETCHECK, 0, 0) == 1 {
+                SendMessageW(
+                    GetDlgItem(hwnd, if id == 122 { 141 } else { 122 }),
+                    BM_SETCHECK,
+                    0,
+                    0,
+                );
+            }
+            return Ok(());
+        }
         if id == 126 {
-            for ctrl in [122, 125] {
+            for ctrl in [122, 125, 141] {
                 SendMessageW(GetDlgItem(hwnd, ctrl), BM_SETCHECK, 0, 0);
             }
             SendMessageW(GetDlgItem(hwnd, 123), CB_SETCURSEL, 0, 0);
@@ -1931,14 +1959,14 @@ mod native {
                 s.assembly = s.advanced && id == 94 && !s.assembly;
                 (s.advanced, s.learning, s.assembly, s.method, s.sampling)
             });
-            for i in (1..=103).chain(112..=116).chain(121..=140) {
+            for i in (1..=103).chain(112..=116).chain(121..=141) {
                 if i == 54 {
                     continue;
                 }
                 let show = match i {
                     1..=53 => !advanced,
                     76 | 94 | 121 => advanced,
-                    122..=126 | 137 | 138 => method,
+                    122..=126 | 137 | 138 | 141 => method,
                     127 => !advanced,
                     128..=136 | 139 | 140 => sampling,
                     55..=75 => advanced && !learning && !assembly && !method && !sampling,
@@ -2244,7 +2272,7 @@ mod native {
             let s = app.borrow();
             s.result.is_some() && s.output.is_some()
         });
-        for id in 1..=140 {
+        for id in 1..=141 {
             let c = GetDlgItem(hwnd, id);
             if !c.is_null() {
                 EnableWindow(
@@ -2295,7 +2323,7 @@ mod native {
                 if (w >> 16 == EN_CHANGE as usize
                     || w >> 16 == CBN_SELCHANGE as usize
                     || w >> 16 == 0)
-                    && matches!(w&65535,11..=47|53|55..=75|77..=93|95..=101|103|112..=115|122..=126|128..=132|134|135)
+                    && matches!(w&65535,11..=47|53|55..=75|77..=93|95..=101|103|112..=115|122..=126|128..=132|134|135|141)
                     && w & 65535 != 11 =>
             {
                 invalidate_results(hwnd);

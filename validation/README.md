@@ -133,3 +133,11 @@ check_portable.py 接收主程序路径、real_data.R 输出目录和可写工�
 ## 异常退出后安全重跑
 
 向 large_grid.R 的 prepare 和 check 传入相同放大倍数（本次为 64）。准备完成后运行 `large_grid.py <主程序> <原模型目录> <测试目录> --interrupt`。仅在新的验收目录中使用此选项。脚本在首次写出至少 32 MiB 栅格时终止自己启动的投影进程，检查源文件摘要及最终目录，随后按原参数重跑并核对产物清单。第一次的临时目录保留作验收证据。再运行 large_grid.R 的 check 独立比较各图层。此处测试进程强制退出，不是物理断电试验。
+
+## Bigboss 与二元提升模型
+
+1. 先用 real_data.R 生成 GuloGulo 基准。将这份基准的路径、新的空参考目录、算法名称依次传给 bigboss_reference.R。算法为 GLM、CTA、SRE、MARS、GBM、RF、RFd、XGBOOST，按空格分隔。脚本对 BIOMOD_Modeling 设置 OPT.strategy 为 bigboss，五折和全数据共六次拟合。保留控制台警告、各次预测与选树记录。
+2. 将主程序、基准目录、上一步的参考目录和可写工作目录传给 check_bigboss.py。省略算法名称时会检查全部八种。输入相同、权重均为 1，依据源行和折号收集每条记录的留出及全数据预测。SRE 要求完全一致。GLM、CTA、XGBOOST 针对三位小数的参考输出按最大绝对误差 0.000501 验收。其余四种的每项预测相关系数须至少为 0.90，AUC 绝对差须不超过 0.03。除比较预测外，重载种子 42 的各个单模型并检查 4 张输出图的文件摘要。
+3. 另用 real_models.R 生成普通 XGBOOST 参考，再运行 compare_models.py，末尾传入 `--profile XGBOOST`。三组种子的折外概率须逐行满足同一舍入误差上限。分箱算法参考 [XGBoost 树方法说明](https://xgboost.readthedocs.io/en/stable/treemethod.html) 以及 CRAN 3.2.1.1 源码中对[加权分位数](https://github.com/cran/xgboost/blob/3.2.1.1/src/src/common/quantile.h)和[数值分箱](https://github.com/cran/xgboost/blob/3.2.1.1/src/src/common/quantile.cc)的实现。原生代码使用 Rust 计算加权秩。此处未将 R 包或其动态库加入安装器。
+4. check_legacy_forecast.py 接受当前主程序、上一版 acceptance.py 创建的单次验收目录和可写工作目录。按相反顺序传入相同图层，不重训，比较全部 57 张 GeoTIFF 摘要，并检查旧模型目录的文件清单和内容未变。
+5. check_gbm_isolation.py 接收主程序、GuloGulo 基准目录和可写工作目录。只改变第一折测试标签，重新训练后要求该折 GBM 的内部损失、入选轮数及序列化模型值相同。另要求入选轮数小于上限，且验证结果和全数据拟合确实发生改变。

@@ -10,7 +10,7 @@
 | 背景点 | `bm_PseudoAbsences`、`bm_PseudoAbsences_random`、`bm_PseudoAbsences_disk`、`bm_PseudoAbsences_sre`、`bm_PseudoAbsences_user.defined` | 参考抽样、背景组、优先列、优先掩膜和 pa_table.csv | 真实点与栅格对照见 check_background.py、check_levels.py。不同投影坐标系和全部掩膜组合仍须对照。 |
 | 分类变量和抽样 | `bm_SampleFactorLevels`、`bm_SampleBinaryVector` | 分类水平覆盖、优先列、二元向量抽样 | 覆盖优先列、已采水平和原始候选池。采样页支持按顺序追加多张优先掩膜。对照 3 个种子和 3 种优先设置，18 个代表像元编号全部匹配。 |
 | 划分 | `bm_CrossValidation`、`bm_CrossValidation_block`、`bm_CrossValidation_env`、`bm_CrossValidation_kfold`、`bm_CrossValidation_random`、`bm_CrossValidation_strat`、`bm_CrossValidation_user.defined`、`get_calib_lines` | calibration.csv、partitions.csv、核查报告 | 空间、环境、重复及用户设计有独立输入。另核验五种非二元响应的 245 组空间划分和 135 组随机或 K 折重复。无零值时采用显式高低响应子集，与参考高层接口的单值回收行为有差异。 |
-| 建模配置 | `bm_MakeFormula`、`bm_ModelingOptions`、`BIOMOD.options.dataset`、`BIOMOD.options.default`、`get_options` | 高级参数、参数预设、project.json、metrics.json | 覆盖一次、二次、三次、平滑及交互项。未覆盖所有 bigboss 和用户函数预设。 |
+| 建模配置 | `bm_MakeFormula`、`bm_ModelingOptions`、`BIOMOD.options.dataset`、`BIOMOD.options.default`、`get_options` | 高级参数、参数预设、project.json、metrics.json | 覆盖一次、二次、三次、平滑及交互项。已映射 Bigboss 的 GLM、CTA、GBM、RF、RFd、MARS、SRE 和 XGBOOST 主要参数。尚未覆盖全部控制项和用户函数。 |
 | 调参 | `bm_Tuning` | 训练数据内部的分折搜索和候选日志 | 原生网格和指标已实现。外部调参器、搜索空间和控制参数仍有差异。 |
 | 训练 | `BIOMOD_Modeling`、`bm_RunModel`、`bm_RunModelsLoop`、`bm_SRE`、`get_built_models`、`get_formal_model`、`get_scaling_model` | 按算法指定背景组、分折训练、参数与校准、catalog.json、models.json、fitted_models.csv | 14 个二元模型，38 个非二元组合。预设、默认失败与后端替代分别记录，不能据此认定训练过程完全相同。 |
 | 指标 | `bm_CalculateStatAbun`、`bm_CalculateStatBin`、`bm_FindOptimStat`、`get_optim_value`、`get_evaluations` | evaluations.csv、metrics.json、训练阈值和筛选依据 | 已核验二元、连续和类别的固定案例。最优值方向由筛选和调参使用，尚无逐项的公开查询界面。 |

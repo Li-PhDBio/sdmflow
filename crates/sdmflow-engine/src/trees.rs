@@ -1,3 +1,5 @@
+mod gbm;
+mod histogram;
 pub(crate) mod poisson;
 use crate::model_trait::TrainingData;
 use serde::{Deserialize, Serialize};
@@ -12,6 +14,8 @@ pub struct TreeOptions {
     pub cta_cp: f64,
     pub cta_xval: usize,
     pub gbm_depth: usize,
+    pub gbm_cv_folds: usize,
+    pub xgb_histogram: bool,
     pub gbm_min_leaf: usize,
     pub gbm_subsample: f64,
     pub gbm_shrinkage: f64,
@@ -33,6 +37,8 @@ impl Default for TreeOptions {
             cta_cp: 0.01,
             cta_xval: 10,
             gbm_depth: 1,
+            gbm_cv_folds: 0,
+            xgb_histogram: false,
             gbm_min_leaf: 10,
             gbm_subsample: 0.5,
             gbm_shrinkage: 0.1,
@@ -58,7 +64,9 @@ impl TreeOptions {
             || self.gbm_min_leaf == 0
             || !(self.gbm_subsample > 0. && self.gbm_subsample <= 1.)
             || !(0. < self.gbm_shrinkage && self.gbm_shrinkage <= 1.)
-            || !(1..=2000).contains(&self.trees)
+            || self.gbm_cv_folds == 1
+            || self.gbm_cv_folds > 10
+            || !(1..=2500).contains(&self.trees)
             || !(1..=20).contains(&self.depth)
             || self.min_leaf == 0
             || self.mtry.is_some_and(|m| m == 0 || m > p)
@@ -132,6 +140,7 @@ struct Criterion<'a> {
     log_link: bool,
     capped: bool,
     min_mass: f64,
+    bounds: Option<&'a [Vec<f64>]>,
     lambda: f64,
     gamma: f64,
 }
@@ -140,6 +149,13 @@ fn poisson_deviance(v: f64, mu: f64) -> f64 {
         2. * mu
     } else {
         2. * (v * (v / mu).ln() + mu - v)
+    }
+}
+fn below_min_mass(mass: f64, minimum: f64, histogram: bool) -> bool {
+    if histogram {
+        (mass as f32) < minimum as f32
+    } else {
+        mass < minimum
     }
 }
 fn quality(s: f64, w: f64, lambda: f64) -> f64 {
@@ -212,7 +228,8 @@ impl Criterion<'_> {
                 left_mass += self.mass[pair[0]];
                 if index + 1 < self.min
                     || ids.len() - index - 1 < self.min
-                    || (left_mass < self.min_mass || mass - left_mass < self.min_mass)
+                    || below_min_mass(left_mass, self.min_mass, self.bounds.is_some())
+                    || below_min_mass(mass - left_mass, self.min_mass, self.bounds.is_some())
                     || left_mass <= 1e-12
                     || mass - left_mass <= 1e-12
                 {
@@ -226,10 +243,33 @@ impl Criterion<'_> {
                 let gain = objective(left_sum, left_mass)
                     + objective(sum - left_sum, mass - left_mass)
                     - parent;
+                // Histogram split priorities are single precision. Keep the first
+                // predictor on symmetric splits even when f64 sums round apart.
+                let gain = if self.bounds.is_some() {
+                    (gain as f32) as f64
+                } else {
+                    gain
+                };
                 if gain > improvement {
+                    let cut = if let Some(columns) = self.bounds {
+                        let bounds = &columns[feature];
+                        let Some(&limit) = bounds.get(bounds.partition_point(|&b| b < lo)) else {
+                            continue;
+                        };
+                        if limit >= hi {
+                            continue;
+                        }
+                        limit
+                    } else {
+                        let mid = lo * 0.5 + hi * 0.5;
+                        if mid >= hi {
+                            lo
+                        } else {
+                            mid
+                        }
+                    };
                     improvement = gain;
-                    let mid = lo * 0.5 + hi * 0.5;
-                    best = Some((feature, if mid >= hi { lo } else { mid }));
+                    best = Some((feature, cut));
                 }
             }
         }
@@ -266,12 +306,17 @@ pub struct Trees {
     numeric: bool,
     #[serde(default)]
     log_link: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cv_loss: Option<f64>,
     forest: Vec<Node>,
 }
 fn logistic(x: f64) -> f64 {
     1. / (1. + (-x).exp())
 }
 impl Trees {
+    pub fn gbm_selection(&self) -> Option<(usize, f64)> {
+        self.cv_loss.map(|loss| (self.forest.len(), loss))
+    }
     pub fn train(
         name: &str,
         d: &TrainingData,
@@ -314,6 +359,16 @@ impl Trees {
         if weights.len() != n || weights.iter().any(|&v| !v.is_finite() || v <= 0.) {
             return Err("SDMFLOW_INVALID_WEIGHT".into());
         }
+        if name == "GBM" && opt.gbm_cv_folds > 0 {
+            let (best, loss) = gbm::select(d, opt, seed, numeric, log_link)?;
+            let mut cfg = opt.clone();
+            cfg.trees = best;
+            cfg.gbm_cv_folds = 0;
+            let mut selected = Self::fit(name, d, &cfg, seed, numeric, log_link)?;
+            selected.options = opt.clone();
+            selected.cv_loss = Some(loss);
+            return Ok(selected);
+        }
         let mut rows = (0..n).collect::<Vec<_>>();
         let target: Vec<_> = d.labels.iter().zip(&weights).map(|(y, w)| y * w).collect();
         if matches!(name, "CTA" | "RF" | "RFd") {
@@ -343,6 +398,7 @@ impl Trees {
                 log_link: false,
                 capped: false,
                 min_mass: 0.,
+                bounds: None,
                 mtry,
                 depth: if cta { opt.cta_depth } else { opt.depth },
                 min: if cta { opt.cta_min_leaf } else { opt.min_leaf },
@@ -378,6 +434,7 @@ impl Trees {
                         base: None,
                         numeric,
                         log_link: false,
+                        cv_loss: None,
                         forest: vec![Node::Leaf(0.)],
                     });
                 }
@@ -400,6 +457,24 @@ impl Trees {
                 opt.gbm_shrinkage
             };
             let count = ((fraction * n as f64).round() as usize).clamp(1, n);
+            let cuts = if second && opt.xgb_histogram {
+                Some(histogram::cuts(&d.features, &weights, p)?)
+            } else {
+                None
+            };
+            let mut orders = Vec::new();
+            if !second && opt.gbm_depth > 1 {
+                if n.saturating_mul(p) > 32_000_000 {
+                    return Err("SDMFLOW_GBM_ORDER_LIMIT".into());
+                }
+                for col in 0..p {
+                    let mut order = rows.clone();
+                    order.sort_unstable_by(|&a, &b| {
+                        d.features[a][col].total_cmp(&d.features[b][col])
+                    });
+                    orders.push(order);
+                }
+            }
             for _ in 0..opt.trees {
                 let mut gradient = Vec::with_capacity(n);
                 let mut hessian = Vec::with_capacity(n);
@@ -429,7 +504,12 @@ impl Trees {
                     poisson: false,
                     log_link,
                     capped: log_link && second,
-                    min_mass: if log_link && second { 1. } else { 0. },
+                    bounds: cuts.as_deref(),
+                    min_mass: if (log_link || opt.xgb_histogram) && second {
+                        1.
+                    } else {
+                        0.
+                    },
                     mtry: if second { opt.mtry.unwrap_or(p) } else { p },
                     depth: if second { opt.depth } else { opt.gbm_depth },
                     min: if second {
@@ -441,7 +521,11 @@ impl Trees {
                     lambda: if second { opt.lambda } else { 0. },
                     gamma: if second { 2. * opt.gamma } else { 0. },
                 };
-                let tree = criterion.fit(&mut rng, &mut rows[..count], 0);
+                let tree = if orders.is_empty() {
+                    criterion.fit(&mut rng, &mut rows[..count], 0)
+                } else {
+                    gbm::grow(&criterion, &orders, &rows[..count])
+                };
                 for (i, row) in d.features.iter().enumerate() {
                     eta[i] += shrinkage * tree.value(row);
                     if !eta[i].is_finite() {
@@ -461,6 +545,7 @@ impl Trees {
             numeric,
             log_link,
             forest,
+            cv_loss: None,
         })
     }
     pub fn predict(&self, x: &[f64]) -> f64 {
@@ -562,6 +647,7 @@ impl ClassBoost {
                     log_link: false,
                     capped: false,
                     min_mass: 1.,
+                    bounds: None,
                     lambda: o.lambda,
                     gamma: 2. * o.gamma,
                 };
@@ -597,5 +683,66 @@ impl ClassBoost {
             }
         }
         crate::net::best_class(&logits)
+    }
+}
+
+#[cfg(test)]
+mod gbm_tests {
+    use super::*;
+    fn splits(node: &Node) -> usize {
+        match node {
+            Node::Leaf(_) => 0,
+            Node::Split { low, high, .. } => 1 + splits(low) + splits(high),
+        }
+    }
+    #[test]
+    fn histogram_child_weight_rounds_before_testing_the_threshold() {
+        let probability = 0.5000804352028507;
+        let mass = 4. * probability * (1. - probability);
+        assert!(below_min_mass(mass, 1., false));
+        assert!(!below_min_mass(mass, 1., true));
+        assert!(below_min_mass(0.99999, 1., true));
+    }
+    #[test]
+    fn cv_limits_gbm_splits_and_selects_a_replayable_prefix() {
+        let mut data = TrainingData {
+            features: (0..120).map(|i| vec![i as f64, (i % 9) as f64]).collect(),
+            labels: (0..120).map(|i| f64::from(i % 11 > 4)).collect(),
+            variable_names: vec!["x".into(), "y".into()],
+            weights: None,
+            fold_ids: None,
+        };
+        let mut o = TreeOptions {
+            trees: 60,
+            gbm_cv_folds: 3,
+            gbm_depth: 4,
+            gbm_min_leaf: 2,
+            ..Default::default()
+        };
+        for family in ["binary", "count", "relative"] {
+            let train = |d: &TrainingData, o: &TreeOptions| {
+                Trees::fit("GBM", d, o, 42, family != "binary", family == "count").unwrap()
+            };
+            let model = train(&data, &o);
+            let (n, loss) = model.gbm_selection().unwrap();
+            assert!(n >= 1 && n <= o.trees && loss.is_finite());
+            assert_eq!(n, model.forest.len());
+            assert!(model.forest.iter().all(|node| splits(node) <= 4));
+            let replay = train(
+                &data,
+                &TreeOptions {
+                    gbm_cv_folds: 0,
+                    trees: n,
+                    ..o.clone()
+                },
+            );
+            for row in &data.features {
+                assert_eq!(model.predict(row), replay.predict(row));
+            }
+        }
+        data.labels.fill(0.);
+        assert!(Trees::train("GBM", &data, &o, 42).is_err());
+        o.gbm_cv_folds = 1;
+        assert!(o.validate(2).is_err());
     }
 }

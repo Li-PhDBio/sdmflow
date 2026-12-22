@@ -193,8 +193,8 @@ pub(super) fn protocol(
     set(
         61,
         format!(
-            "seed={}, weights={}, inner_cv={}, reference_options={}, scale_models={}, project.json, fitted_models.csv",
-            p.seed, p.weights, p.tune,p.reference_options,p.scale_models
+            "seed={}, weights={}, inner_cv={}, reference_options={}, bigboss_options={}, scale_models={}, project.json, fitted_models.csv",
+            p.seed, p.weights, p.tune,p.reference_options,p.bigboss_options,p.scale_models
         ),
     );
     set(

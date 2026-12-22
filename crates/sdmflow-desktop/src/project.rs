@@ -82,6 +82,8 @@ pub struct Project {
     pub prevalence: Option<f64>,
     pub scale_models: bool,
     pub reference_options: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bigboss_options: bool,
     pub cutoff: f64,
     pub auto_threshold: bool,
     pub ensemble: String,
@@ -153,6 +155,7 @@ impl Default for Project {
             prevalence: None,
             scale_models: false,
             reference_options: false,
+            bigboss_options: false,
             cutoff: 0.5,
             auto_threshold: false,
             ensemble: "EMmean".into(),
@@ -173,9 +176,17 @@ impl Default for Project {
     }
 }
 impl Project {
+    fn uses_bigboss(&self, algo: &str) -> bool {
+        self.bigboss_options
+            && matches!(
+                algo,
+                "CTA" | "GBM" | "GLM" | "MARS" | "RF" | "RFd" | "SRE" | "XGBOOST"
+            )
+    }
     pub fn options_for(&self, algo: &str) -> Self {
         let mut q = self.clone();
-        if self.reference_options {
+        let boss = self.uses_bigboss(algo);
+        if self.reference_options || boss {
             match algo {
                 "GLM" => {
                     q.formula = "quadratic".into();
@@ -206,6 +217,7 @@ impl Project {
                     q.tree.mtry = Some(1);
                 }
                 "XGBOOST" => {
+                    q.tree.xgb_histogram = q.binary();
                     q.tree.trees = 4;
                     q.tree.depth = 6;
                     q.tree.min_leaf = 1;
@@ -217,6 +229,7 @@ impl Project {
                 }
                 "GBM" => {
                     q.tree.trees = 100;
+                    q.tree.gbm_cv_folds = 0;
                     q.tree.gbm_depth = 1;
                     q.tree.gbm_min_leaf = 10;
                     q.tree.gbm_subsample = 0.5;
@@ -230,6 +243,35 @@ impl Project {
                     q.tree.cta_cp = 0.01;
                 }
                 _ => {}
+            }
+            if boss {
+                match algo {
+                    "RF" | "RFd" => {
+                        q.tree.mtry = Some(2.min((q.table_columns.len() + q.layers.len()).max(1)));
+                        q.tree.min_leaf = 5;
+                    }
+                    "CTA" => {
+                        q.tree.cta_depth = 10;
+                        q.tree.cta_min_leaf = 5;
+                        q.tree.cta_min_split = 5;
+                        q.tree.cta_xval = 5;
+                        q.tree.cta_cp = 0.001;
+                    }
+                    "GBM" => {
+                        q.tree.trees = 2500;
+                        q.tree.gbm_depth = 7;
+                        q.tree.gbm_min_leaf = 5;
+                        q.tree.gbm_shrinkage = 0.001;
+                        q.tree.gbm_cv_folds = 3;
+                    }
+                    "XGBOOST" => {
+                        q.tree.depth = 2;
+                        q.tree.shrinkage = 1.;
+                    }
+                    "MARS" => q.parameters.mars_penalty = 2.,
+                    "SRE" => q.sre_quantile = 0.025,
+                    _ => {}
+                }
             }
             if q.response == "ordinal" && matches!(algo, "GLM" | "GAM") {
                 q.parameters.ordinal_method = "link".into();
@@ -336,6 +378,9 @@ impl Project {
         self.validate_for(false)
     }
     fn validate_for(&self, preparing: bool) -> Result<()> {
+        if self.reference_options && self.bigboss_options {
+            return Err("SDMFLOW_OPTION_STRATEGY: 参考参数和 Bigboss 只能选一项".into());
+        }
         self.parameters.validate()?;
         diagnostics::validate(self)?;
         background::validate(self)?;
@@ -1391,7 +1436,7 @@ fn build(
         let calibration = &details["calibration"];
         report.insert(
             algo.clone(),
-            json!({"class_weights":details["class_weights"],"effective_settings":{"tree":p.tree,"formula":p.formula,"ridge":p.ridge,"parameters":p.parameters,"prevalence":p.prevalence},"scaling":details["scaling"],"tuning":tuning,"folds":validation,"out_of_fold":pooled,"calibration":calibration,"evaluation":details["evaluation"],"selection":details["selection"],"training_optima":details["training_optima"]}),
+            json!({"class_weights":details["class_weights"],"effective_settings":{"strategy":if p.uses_bigboss(algo){"bigboss"}else if p.reference_options{"reference"}else{"manual"},"sre_quantile":p.sre_quantile,"tree":p.tree,"formula":p.formula,"ridge":p.ridge,"parameters":p.parameters,"prevalence":p.prevalence},"gbm_selection":details["gbm_selection"],"scaling":details["scaling"],"tuning":tuning,"folds":validation,"out_of_fold":pooled,"calibration":calibration,"evaluation":details["evaluation"],"selection":details["selection"],"training_optima":details["training_optima"]}),
         );
         fits.push(fit);
         oof.push(held);
