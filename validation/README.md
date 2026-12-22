@@ -45,3 +45,9 @@
 4. abundance_reference.R 接收新的丰度参考目录和算法名列表。先运行 GLM CTA MARS GAM RF GBM XGBOOST。check_abundance.py 接收应用程序、丰度参考目录、新的本地工作目录和相同算法列表。DataSTOC 保持每个样点的两期记录同折。GLM 和 CTA 逐值比较，其余算法比较全数据与留出数据的相关系数及 RMSE 相对差。缺失结果直接报错。
 5. 默认 DNN 参考应与受控验证分开。abundance_network.R 接收含 stoc.csv 的丰度参考目录和新的网络参考目录，使用训练折标准化、显式损失及固定结构，核查参考后端实际参数。成功完成 18 个拟合后生成 controlled.txt。使用 check_abundance.py 指定网络参考目录并单列 DNN。所有模型的阈值见 docs/compatibility.md。
 6. windows_offline.ps1 在不需要开发工具的 PowerShell 会话中接收 Application、Data 和 Output 三个路径，分别指向已安装程序、GuloGulo 基准目录和不存在的输出目录。仅向子进程提供 Windows 基本环境及本地临时目录。清空 PATH 后检查 14 个算法、逐折模型目录、输出摘要、逆序图层重载、重组及源文件摘要。脚本不修改主机的网络或持久环境设置，执行本脚本不能等同于独立干净系统或物理断网验证。
+
+## 0.8.1 二元抽样复现
+
+用 biomod2 4.3-4-9 和 dismo 1.3-16 在空目录运行 sampling_reference.R，单个参数为该空目录。输出 sampling.csv 包含 216 组 K 折、216 组随机留出和 72 组二元向量抽样的预期行归属。引擎测试逐行比较整个向量。bm_CrossValidation 的随机留出按类别取整，bm_SampleBinaryVector 的训练总数另行确定，不能互换。
+
+real_sampling.R 接收 real_data.R 生成的目录及空的结果目录。check_sampling.py 接收主程序、同一基准目录、抽样参考目录及工作目录。使用三组种子、三次重复和三种方法。每次按 source_row 逐条检查 2,488 条记录，任何不匹配都使测试失败。二元向量抽样每次必须显式传入 seedval。仅在函数外调用 set.seed 无法固定参考函数内部的自动设种行为。

@@ -1,0 +1,167 @@
+pub(crate) struct Sampler {
+    mt: [u32; 624],
+    pos: usize,
+}
+impl Sampler {
+    pub(crate) fn new(seed: u64) -> Self {
+        let mut x = (seed ^ (seed >> 32)) as u32;
+        let mut step = || {
+            x = x.wrapping_mul(69069).wrapping_add(1);
+            x
+        };
+        for _ in 0..51 {
+            step();
+        }
+        Self {
+            mt: std::array::from_fn(|_| step()),
+            pos: 624,
+        }
+    }
+    fn next_u32(&mut self) -> u32 {
+        if self.pos == 624 {
+            for i in 0..624 {
+                let z = (self.mt[i] & 0x80000000) | (self.mt[(i + 1) % 624] & 0x7fffffff);
+                self.mt[i] =
+                    self.mt[(i + 397) % 624] ^ (z >> 1) ^ if z & 1 != 0 { 0x9908b0df } else { 0 };
+            }
+            self.pos = 0;
+        }
+        let mut v = self.mt[self.pos];
+        self.pos += 1;
+        v ^= v >> 11;
+        v ^= (v << 7) & 0x9d2c5680;
+        v ^= (v << 15) & 0xefc60000;
+        v ^= v >> 18;
+        v
+    }
+    pub(crate) fn folds(&mut self, n: usize, k: usize) -> Vec<usize> {
+        self.draw((0..n).map(|i| i % k + 1).collect(), n)
+    }
+    fn draw(&mut self, mut population: Vec<usize>, count: usize) -> Vec<usize> {
+        (0..count)
+            .map(|_| {
+                let len = population.len();
+                let bits = usize::BITS - (len - 1).leading_zeros();
+                let mask = usize::MAX.checked_shr(usize::BITS - bits).unwrap_or(0);
+                loop {
+                    let mut index = 0;
+                    for _ in 0..=bits / 16 {
+                        index = (index << 16) | ((self.next_u32() >> 16) as usize);
+                    }
+                    index &= mask;
+                    if index < len {
+                        break population.swap_remove(index);
+                    }
+                }
+            })
+            .collect()
+    }
+    fn partition(&mut self, indices: &[usize], k: usize, out: &mut [usize]) {
+        let n = indices.len();
+        let mut order = (0..n).map(|i| (self.next_u32(), i)).collect::<Vec<_>>();
+        order.sort_unstable();
+        let cuts = (1..k)
+            .map(|j| (j as f64 * n as f64 / k as f64).round_ties_even() as usize)
+            .collect::<Vec<_>>();
+        for (&row, (_, index)) in indices.iter().zip(order) {
+            out[row] = 1 + cuts.partition_point(|&end| end <= index);
+        }
+    }
+}
+
+// Match the public binary holdout and K-fold interfaces separately. The binary
+// vector helper allocates a fixed total, while random CV rounds each class.
+pub fn binary_folds(
+    y: &[u8],
+    method: &str,
+    k: usize,
+    fraction: f64,
+    seed: u64,
+    run: usize,
+) -> Result<Vec<usize>, String> {
+    if y.is_empty()
+        || y.iter().any(|&v| v > 1)
+        || seed > i32::MAX as u64
+        || !(1..=50).contains(&run)
+        || !(0. < fraction && fraction < 1.)
+        || !(2..=30).contains(&k)
+        || !matches!(method, "random" | "sample" | "kfold")
+    {
+        return Err("SDMFLOW_REFERENCE_SPLIT_OPTIONS".into());
+    }
+    let mut classes = [Vec::new(), Vec::new()];
+    for (i, &v) in y.iter().enumerate() {
+        classes[v as usize].push(i);
+    }
+    if classes
+        .iter()
+        .any(|c| c.len() < 2 || method == "kfold" && c.len() < k)
+    {
+        return Err("SDMFLOW_SPLIT_CLASS_SIZE".into());
+    }
+    let (seed, run) = if method == "sample" {
+        let effective = seed + (run - 1) as u64;
+        if effective > i32::MAX as u64 {
+            return Err("SDMFLOW_REFERENCE_SPLIT_OPTIONS".into());
+        }
+        (effective, 1)
+    } else {
+        (seed, run)
+    };
+    let mut rng = Sampler::new(seed);
+    let mut out = vec![1; y.len()];
+    if method == "kfold" {
+        let first = y[0] as usize;
+        for _ in 0..run {
+            for category in [first, 1 - first] {
+                rng.partition(&classes[category], k, &mut out);
+            }
+        }
+    } else {
+        let [neg, pos] = &classes;
+        let (a, b) = if method == "sample" {
+            let total = (fraction * y.len() as f64).ceil() as usize;
+            let yes = (fraction * pos.len() as f64).ceil() as usize;
+            (yes, total - yes)
+        } else {
+            (
+                (fraction * pos.len() as f64).round_ties_even() as usize,
+                (fraction * neg.len() as f64).round_ties_even() as usize,
+            )
+        };
+        if a == 0 || b == 0 || a >= pos.len() || b >= neg.len() {
+            return Err("SDMFLOW_SPLIT_EMPTY_CLASS".into());
+        }
+        for _ in 0..run {
+            out.fill(1);
+            for i in rng
+                .draw(pos.clone(), a)
+                .into_iter()
+                .chain(rng.draw(neg.clone(), b))
+            {
+                out[i] = 0;
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn internal_folds_match_r_sample_without_replacement() {
+        assert_eq!(
+            Sampler::new(42).folds(20, 10),
+            [7, 5, 1, 10, 4, 2, 10, 8, 8, 7, 6, 9, 9, 6, 4, 5, 2, 3, 3, 1]
+        );
+        assert_eq!(
+            Sampler::new(314).folds(12, 3),
+            [3, 3, 1, 2, 1, 2, 3, 1, 2, 1, 2, 3]
+        );
+        assert_eq!(
+            Sampler::new(42).folds(2006, 10)[..16],
+            [1, 1, 7, 8, 2, 10, 4, 9, 2, 7, 4, 3, 6, 5, 5, 2]
+        );
+    }
+}

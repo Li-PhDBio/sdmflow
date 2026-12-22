@@ -505,3 +505,52 @@ fn numerical_network_supports_mse_and_replays_linear_output() {
     assert!((replay.predict(&[0.5]) - 4.).abs() < 0.15);
     assert!((replay.predict(&[0.5]) - fit.predict(&[0.5])).abs() < 1e-10);
 }
+
+#[test]
+fn reference_sample_binary_and_cv_use_distinct_rounding_rules() {
+    let mut mismatches = BTreeMap::<String, Vec<_>>::new();
+    let mut n = 0;
+    for line in fixture!("sampling").lines().skip(1) {
+        let cols = line
+            .split(',')
+            .map(|t| t.trim_matches('"'))
+            .collect::<Vec<_>>();
+        assert_eq!(cols.len(), 9);
+        let y = cols[7].bytes().map(|b| b - b'0').collect::<Vec<_>>();
+        let expected = cols[8]
+            .bytes()
+            .map(|b| (b - b'0') as usize)
+            .collect::<Vec<_>>();
+        let actual = sdmflow_engine::sampling::binary_folds(
+            &y,
+            cols[2],
+            cols[3].parse().unwrap(),
+            cols[4].parse().unwrap(),
+            cols[5].parse().unwrap(),
+            cols[6].parse().unwrap(),
+        )
+        .unwrap();
+        if actual != expected {
+            mismatches
+                .entry(cols[2].to_string())
+                .or_default()
+                .push((line, actual));
+        }
+        n += 1;
+    }
+    assert_eq!(n, 504);
+    for (kind, bad) in &mismatches {
+        eprintln!("{kind} {} failures, first {:?}", bad.len(), bad[0]);
+    }
+    assert!(mismatches.is_empty());
+}
+
+#[test]
+fn binary_vector_helper_repeats_use_a_separate_explicit_seed() {
+    use sdmflow_engine::sampling::binary_folds;
+    let y = (0..200).map(|i| (i % 2) as u8).collect::<Vec<_>>();
+    let run = |seed, index| binary_folds(&y, "sample", 5, 0.7, seed, index);
+    assert_eq!(run(42, 2).unwrap(), run(43, 1).unwrap());
+    assert_eq!(run(42, 3).unwrap(), run(44, 1).unwrap());
+    assert!(run(i32::MAX as u64, 2).is_err());
+}

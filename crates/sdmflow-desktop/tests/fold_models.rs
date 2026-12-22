@@ -422,3 +422,40 @@ fn scoring_keeps_values_for_rejected_candidates_and_cleans_failed_output() {
         .to_string_lossy()
         .starts_with(".partial-")));
 }
+
+#[test]
+fn reference_splits_are_reproducible_after_reopening_a_repeated_job() {
+    for strategy in ["biomod_random", "biomod_kfold", "biomod_sample"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut cfg = job(root);
+        cfg.cv = strategy.into();
+        cfg.cv_repetitions = 3;
+        cfg.folds = 3;
+        cfg.training_fraction = 0.7;
+        cfg.models = vec!["GLM".into()];
+        let out = root.join("repeated");
+        execute(&cfg, &out).unwrap();
+        let mask = |file: &Path| {
+            let mut reader = csv::Reader::from_path(file).unwrap();
+            let f = reader
+                .headers()
+                .unwrap()
+                .iter()
+                .position(|s| s == "fold")
+                .unwrap();
+            reader
+                .records()
+                .map(|r| r.unwrap()[f].to_string())
+                .collect::<Vec<_>>()
+        };
+        let first = mask(&out.join("PA1_RUN1/samples.csv"));
+        let second = out.join("PA1_RUN2");
+        let split = mask(&second.join("samples.csv"));
+        assert_ne!(first, split);
+        let saved = Project::load(&second.join("project.json")).unwrap();
+        let replay = root.join("again");
+        execute(&saved, &replay).unwrap();
+        assert_eq!(split, mask(&replay.join("samples.csv")));
+    }
+}

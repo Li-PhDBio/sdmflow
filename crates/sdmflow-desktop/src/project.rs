@@ -213,6 +213,9 @@ impl Project {
     fn validate(&self) -> Result<()> {
         self.parameters.validate()?;
         diagnostics::validate(self)?;
+        if self.cv.starts_with("biomod_") && (!self.binary() || self.seed > i32::MAX as u64) {
+            return Err("SDMFLOW_REFERENCE_SPLIT_OPTIONS: 参考分折要求二元数据，随机种子应在 1 到 2147483647 之间".into());
+        }
         if !matches!(self.member_source.as_str(), "full" | "folds" | "both")
             || !matches!(
                 self.selection_dataset.as_str(),
@@ -283,7 +286,15 @@ impl Project {
             || (self.cv_repetitions > 1
                 && !matches!(
                     self.cv.as_str(),
-                    "random" | "kfold" | "user" | "calibration" | "env_all" | "strat_both"
+                    "random"
+                        | "kfold"
+                        | "biomod_kfold"
+                        | "biomod_random"
+                        | "biomod_sample"
+                        | "user"
+                        | "calibration"
+                        | "env_all"
+                        | "strat_both"
                 ))
             || self.pa_repetitions * self.cv_repetitions > 100
             || self.background > 100000
@@ -785,6 +796,25 @@ fn folds(p: &Project, rows: &mut [Record]) -> Result<usize> {
     let mut seed = p.seed;
     if p.cv == "calibration" {
         return splits::check_mask(rows, groups, stratified, p.binary());
+    }
+    if let Some(method) = p.cv.strip_prefix("biomod_") {
+        if !p.binary() || rows.iter().any(|r| r.y != 0. && r.y != 1.) {
+            return Err("SDMFLOW_INVALID_BINARY".into());
+        }
+        let y = rows.iter().map(|r| r.y as u8).collect::<Vec<_>>();
+        let split = sdmflow_engine::sampling::binary_folds(
+            &y,
+            method,
+            p.folds,
+            p.training_fraction,
+            p.seed,
+            p.cv_column,
+        )
+        .map_err(|code| format!("{code}: 当前比例或折数不能保证每个训练集和验证集均有两类样本"))?;
+        for (r, f) in rows.iter_mut().zip(split) {
+            r.fold = f
+        }
+        return Ok(if method == "kfold" { p.folds } else { 1 });
     }
     if p.cv == "random" {
         for group in 0..groups {
@@ -1760,6 +1790,7 @@ impl Cache {
             include_bytes!("../../sdmflow-engine/src/model_glm.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/trees.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/trees/poisson.rs").as_slice(),
+            include_bytes!("../../sdmflow-engine/src/sampling.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/design.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/outcomes.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/options.rs").as_slice(),
@@ -2093,7 +2124,9 @@ fn repeats(p: &Project, out: &Path, progress: &Progress) -> Result<Summary> {
                     .wrapping_add(pa as u64 * 1009)
                     .max(1),
             );
-            job.seed = p.seed.wrapping_add(cv as u64 * 10007).max(1);
+            if !p.cv.starts_with("biomod_") {
+                job.seed = p.seed.wrapping_add(cv as u64 * 10007).max(1);
+            }
             let name = stage.join(&directory);
             let job_summary = run_one(&job, &name, out, progress)?;
             let item = json!({"directory":directory,"pa":pa+1,"cv":cv+1,"metrics":job_summary.metrics,"seed":job.seed,"background_seed":job.pa_seed});

@@ -9,6 +9,7 @@ pub mod models;
 mod net;
 pub mod options;
 mod outcomes;
+pub mod sampling;
 pub mod selection;
 mod splines;
 pub mod trees;

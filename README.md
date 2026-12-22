@@ -1,13 +1,13 @@
 # Sdmflow
 
-Windows x64 独立物种分布建模工作台，当前为 0.8.0 桌面开发版。可离线安装，启动 Sdmflow.exe 即可。开发计划见 [docs/development-plan.md](docs/development-plan.md)。
+Windows x64 独立物种分布建模工作台，当前为 0.8.1 桌面开发版。可离线安装，启动 Sdmflow.exe 即可。开发计划见 [docs/development-plan.md](docs/development-plan.md)。
 
 ## 当前可用
 
 - 桌面选择单物种出现、实测有无、计数、丰度、相对丰度、多分类或有序分类 CSV，可选表内环境变量或 1 至 24 个环境栅格。
 - 纯 Rust 读取 GeoTIFF，按条带或瓦片获取共同有效像元。支持 GLM、SRE、CTA、RF、RFd、GBM、二阶梯度提升、GAM、MARS、FDA、MAXNET、ANN 和 DNN。MAXENT 由单独组件提供。可选权重、分折、掩膜、情景、集成和范围变化。
 - 输出相对适生性 GeoTIFF、逐样本折外分数与含来源摘要的 JSON 模型，无需安装额外语言环境。
-- 桌面可重开工程、检查输出摘要、浏览地图及像元、设置训练掩码、重组已拟合模型和填写 ODMAP 研究信息。
+- 桌面可重开工程、检查输出摘要、浏览地图及像元、设置训练掩码、复现二元分折、重组已拟合模型和填写 ODMAP 研究信息。
 
 本项目以 biomod2 4.3-4-9 的功能与输出验证为目标。当前覆盖范围及实现差异详见 [兼容性记录](docs/compatibility.md)。旧版 README 和 TODO 已归为历史记录。旧版本模拟输出不得用于科研分析。仓库内 install.bat 只查找本地 artifacts 目录中已构建的离线安装包。用户直接运行随附的安装程序即可。
 

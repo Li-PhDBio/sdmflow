@@ -184,6 +184,9 @@ mod native {
         ("strat_both", "经纬双向分层"),
         ("env_all", "逐变量环境分层"),
         ("env:1", "第一变量分层"),
+        ("biomod_kfold", "参考 K 折（二元）"),
+        ("biomod_random", "参考留出（二元）"),
+        ("biomod_sample", "二元向量抽样"),
     ];
     const WEIGHT: &[(&str, &str)] = &[
         ("balanced", "类别平衡"),
@@ -1985,6 +1988,7 @@ mod native {
             chosen.selection_dataset = "validation".into();
             chosen.member_source = "folds".into();
             chosen.score_threshold = Some(0.7);
+            chosen.cv = "biomod_kfold".into();
             chosen.tree.cta_xval = 5;
             chosen.parameters.regression_loss = "mse".into();
             chosen.curve_points = 33;
@@ -1996,6 +2000,7 @@ mod native {
             let read = read_form(hwnd).unwrap();
             assert_eq!(read.member_source, "folds");
             assert_eq!(read.score_threshold, Some(0.7));
+            assert_eq!(read.cv, "biomod_kfold");
             assert_eq!(read.tree.cta_xval, 5);
             assert_eq!(read.parameters.regression_loss, "mse");
             assert_eq!((read.curve_points, read.surface_points), (33, 17));
