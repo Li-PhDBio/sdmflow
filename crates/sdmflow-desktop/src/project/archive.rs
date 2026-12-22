@@ -212,6 +212,7 @@ pub(super) fn retain(
         let dest = dir.join(&folder);
         let mut cfg = p.clone();
         cfg.models = vec![algo.into()];
+        cfg.models_pa.clear();
         cfg.grid.retain(|k, _| k == algo);
         cfg.chosen_members.clear();
         cfg.member_source = "full".into();
@@ -307,6 +308,30 @@ fn json_file(path: &Path) -> Result<serde_json::Value> {
 }
 
 pub fn restore(dir: &Path) -> Result<Option<Summary>> {
+    let prep = dir.join("preparation.json");
+    if prep.is_file() {
+        let audit = json_file(&prep)?;
+        if audit["status"] != "prepared" || !audit["artifacts_sha256"].is_string() {
+            return Err("SDMFLOW_BAD_PREPARATION".into());
+        }
+        verify_outputs(dir, &audit)?;
+        let job = audit["jobs"]
+            .as_array()
+            .and_then(|jobs| jobs.last())
+            .ok_or("SDMFLOW_BAD_PREPARATION")?;
+        let presences = job["presences"].as_u64().unwrap_or(0) as usize;
+        let total = job["n"].as_u64().ok_or("SDMFLOW_BAD_PREPARATION")? as usize;
+        return Ok(Some(Summary {
+            presences,
+            background: total
+                .checked_sub(presences)
+                .ok_or("SDMFLOW_BAD_PREPARATION")?,
+            metrics: BTreeMap::new(),
+            width: 0,
+            height: 0,
+            preview: Vec::new(),
+        }));
+    }
     let batch = dir.join("batch-audit.json");
     if batch.is_file() {
         let audit = json_file(&batch)?;

@@ -221,7 +221,7 @@ pub fn binary(y: &[f64], p: &[f64], cutoff: f64) -> Result<Scores> {
     })
 }
 
-fn milli(value: f64) -> f64 {
+pub(crate) fn milli(value: f64) -> f64 {
     let scaled = value * 1000.;
     let a = scaled.floor() / 1000.;
     let b = scaled.ceil() / 1000.;

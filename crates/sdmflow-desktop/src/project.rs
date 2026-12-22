@@ -1,10 +1,13 @@
 mod diagnostics;
 pub use archive::restore;
 mod archive;
+mod background;
 mod blends;
 mod figures;
 mod groups;
 mod partitions;
+mod prepare;
+pub use prepare::{prepare, Preparation};
 mod splits;
 mod table;
 use super::{
@@ -58,6 +61,13 @@ pub struct Project {
     pub folds: usize,
     pub seed: u64,
     pub background: usize,
+    pub background_sizes: Vec<usize>,
+    pub models_pa: BTreeMap<String, Vec<usize>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cv_series_length: Option<usize>,
+    pub reference_sampling: bool,
+    pub aggregation: usize,
+    pub factor_priority: Vec<String>,
     pub pseudo_absence: String,
     pub min_km: f64,
     pub max_km: Option<f64>,
@@ -121,6 +131,12 @@ impl Default for Project {
             folds: 5,
             seed: 42,
             background: 10000,
+            background_sizes: vec![],
+            models_pa: BTreeMap::new(),
+            cv_series_length: None,
+            reference_sampling: false,
+            aggregation: 1,
+            factor_priority: vec![],
             pseudo_absence: "random".into(),
             min_km: 0.,
             max_km: None,
@@ -277,6 +293,12 @@ impl Project {
     }
 
     pub fn load(file: &Path) -> Result<Self> {
+        Self::parse(file, false)
+    }
+    pub fn load_for_preparation(file: &Path) -> Result<Self> {
+        Self::parse(file, true)
+    }
+    fn parse(file: &Path, preparing: bool) -> Result<Self> {
         if file.metadata()?.len() > 1024 * 1024 {
             return Err("工程文件超过 1 MiB".into());
         }
@@ -292,12 +314,41 @@ impl Project {
                 *path = base.join(&*path)
             }
         }
-        p.validate()?;
+        p.validate_for(preparing)?;
         Ok(p)
     }
     fn validate(&self) -> Result<()> {
+        self.validate_for(false)
+    }
+    fn validate_for(&self, preparing: bool) -> Result<()> {
         self.parameters.validate()?;
         diagnostics::validate(self)?;
+        background::validate(self)?;
+        if self
+            .cv_series_length
+            .is_some_and(|v| !(1..=50).contains(&v))
+            || self.models_pa.iter().any(|(name, groups)| {
+                self.response != "presence"
+                    || !self.models.contains(name)
+                    || groups.is_empty()
+                    || groups.iter().any(|&g| g == 0 || g > self.pa_repetitions)
+                    || groups.iter().collect::<HashSet<_>>().len() != groups.len()
+            })
+        {
+            return Err("SDMFLOW_MODELS_PA: 请核对所选算法与背景组的编号".into());
+        }
+        if !preparing
+            && !self.models_pa.is_empty()
+            && (1..=self.pa_repetitions).any(|g| {
+                !self.models.iter().any(|a| {
+                    self.models_pa
+                        .get(a)
+                        .is_none_or(|groups| groups.contains(&g))
+                })
+            })
+        {
+            return Err("SDMFLOW_EMPTY_PA_MODELS: 至少一组背景没有安排训练模型".into());
+        }
         if self
             .prevalence
             .is_some_and(|v| self.weights != "balanced" || !self.binary() || !(0. < v && v < 1.))
@@ -346,7 +397,7 @@ impl Project {
                     || self.table_columns[..i].contains(v)
             })
             || self.layers.len() > 24
-            || self.models.is_empty()
+            || (!preparing && self.models.is_empty())
             || self.seed == 0
             || !(2..=30).contains(&self.folds)
             || !(0. ..0.5).contains(&self.sre_quantile)
@@ -671,7 +722,11 @@ fn input(
         } else {
             match resp.map(|i| r[i].to_ascii_lowercase()).as_deref() {
                 Some("na" | "" | "0" | "0.0" | "false") if pa.is_some() => 0.,
-                Some("na" | "") if grid.is_none() && p.response == "presence" => 0.,
+                Some("na" | "")
+                    if (grid.is_none() || p.reference_sampling) && p.response == "presence" =>
+                {
+                    0.
+                }
                 None if p.response == "presence" && pa.is_none() => 1.,
                 Some("true" | "1" | "1.0" | "present" | "presence" | "有" | "出现") => 1.,
                 Some("false" | "0" | "0.0" | "absent" | "absence" | "无")
@@ -807,6 +862,21 @@ fn sample(
         rows.push(item.clone());
     }
     if p.response == "presence" && p.pseudo_absence != "user" {
+        if p.reference_sampling {
+            if rows.iter().any(|r| r.y == 0.) {
+                if p.aggregation > 1 {
+                    return Err("SDMFLOW_PA_CANDIDATE_AGGREGATION".into());
+                }
+                return background::points(p, &data.names, rows, progress);
+            }
+            let unavailable = input
+                .keys()
+                .copied()
+                .chain(reserved.iter().copied())
+                .collect();
+            background::raster(p, data, &mut rows, mask, &unavailable, dropped, progress)?;
+            return Ok(rows);
+        }
         let mut seed = p.pa_seed.unwrap_or(p.seed);
         let mut num = 0u64;
         let mut selected = vec![];
@@ -881,6 +951,11 @@ fn sample(
 }
 
 fn folds(p: &Project, rows: &mut [Record]) -> Result<usize> {
+    let k = assign_folds(p, rows)?;
+    validation_check(p, rows, k)?;
+    Ok(k)
+}
+fn assign_folds(p: &Project, rows: &mut [Record]) -> Result<usize> {
     let stratified = p.binary() || p.factor();
     let groups = if stratified {
         1 + rows.iter().map(|r| r.y as usize).max().unwrap_or(0)
@@ -892,20 +967,22 @@ fn folds(p: &Project, rows: &mut [Record]) -> Result<usize> {
     }
     let mut seed = p.seed;
     if p.cv == "calibration" {
-        return splits::check_mask(rows, groups, stratified, p.binary());
+        return Ok(1);
     }
     if let Some(method) = p.cv.strip_prefix("biomod_") {
         if !p.binary() || rows.iter().any(|r| r.y != 0. && r.y != 1.) {
             return Err("SDMFLOW_INVALID_BINARY".into());
         }
         let y = rows.iter().map(|r| r.y as u8).collect::<Vec<_>>();
-        let split = sdmflow_engine::sampling::binary_folds(
+        let history = background::previous_sizes(p);
+        let split = sdmflow_engine::sampling::binary_folds_after(
             &y,
             method,
             p.folds,
             p.training_fraction,
             p.seed,
             p.cv_column,
+            &history,
         )
         .map_err(|code| format!("{code}: 当前比例或折数不能保证每个训练集和验证集均有两类样本"))?;
         for (r, f) in rows.iter_mut().zip(split) {
@@ -983,6 +1060,21 @@ fn folds(p: &Project, rows: &mut [Record]) -> Result<usize> {
         };
         partitions::strata(rows, k, value, balance, col.is_some())?;
     }
+    Ok(k)
+}
+
+fn validation_check(p: &Project, rows: &[Record], k: usize) -> Result<()> {
+    let stratified = p.binary() || p.factor();
+    let groups = if p.binary() {
+        2
+    } else if p.factor() {
+        1 + rows.iter().map(|r| r.y as usize).max().unwrap_or(0)
+    } else {
+        1
+    };
+    if p.cv == "calibration" {
+        return splits::check_mask(rows, groups, stratified, p.binary()).map(|_| ());
+    }
     for fold in 1..=k {
         for label in 0..groups {
             let group = |r: &&Record| !stratified || r.y == label as f64;
@@ -995,7 +1087,7 @@ fn folds(p: &Project, rows: &mut [Record]) -> Result<usize> {
             }
         }
     }
-    Ok(k)
+    Ok(())
 }
 fn train(p: &Project, names: &[String], rows: &[Record], holdout: usize) -> Result<TrainingData> {
     let part = rows
@@ -1680,6 +1772,7 @@ pub fn run_with(p: &Project, out: &Path, progress: &Progress) -> Result<Summary>
     let mut job = p.clone();
     splits::check_input(&job)?;
     job.cv_repetitions = splits::count(&job)?;
+    background::resolve(&mut job);
     job.validate()?;
     if job.pa_repetitions > 1 || job.cv_repetitions > 1 {
         return repeats(&job, out, progress);
@@ -1688,12 +1781,16 @@ pub fn run_with(p: &Project, out: &Path, progress: &Progress) -> Result<Summary>
     splits::resolve(&mut job, column);
     run_one(&job, out, out, progress)
 }
-fn run_one(p: &Project, out: &Path, cache_location: &Path, progress: &Progress) -> Result<Summary> {
-    progress.reused.store(0, Ordering::Relaxed);
-    progress.reused_full.store(0, Ordering::Relaxed);
-    let species = splits::check_input(p)?;
-    let hashes = sources(p)?;
-    let cache = Cache::new(cache_location, p, &hashes)?;
+struct PreparedData {
+    rows: Vec<Record>,
+    external: Vec<Record>,
+    names: Vec<String>,
+    n_pres: usize,
+    dropped: Vec<(usize, &'static str)>,
+    k: usize,
+    protected: Vec<u32>,
+}
+fn collect_samples(p: &Project, progress: &Progress) -> Result<PreparedData> {
     progress.step("提取环境变量与采样")?;
     let mut data = if p.layers.is_empty() {
         None
@@ -1717,7 +1814,7 @@ fn run_one(p: &Project, out: &Path, cache_location: &Path, progress: &Progress) 
         if let Some(d) = data.as_mut() {
             sample(&ev, d, &mut vec![], progress, &HashSet::new())?
         } else {
-            table::observations(&ev, &mut vec![])?
+            table::observations(&ev, &mut vec![], progress)?
         }
     } else {
         Vec::new()
@@ -1726,7 +1823,7 @@ fn run_one(p: &Project, out: &Path, cache_location: &Path, progress: &Progress) 
     let mut rows = if let Some(d) = data.as_mut() {
         sample(p, d, &mut dropped, progress, &occupied)?
     } else {
-        let rows = table::observations(p, &mut dropped)?;
+        let rows = table::observations(p, &mut dropped, progress)?;
         if !external.is_empty() {
             let key = |r: &Record| {
                 if r.lon.is_finite() {
@@ -1742,15 +1839,62 @@ fn run_one(p: &Project, out: &Path, cache_location: &Path, progress: &Progress) 
         }
         rows
     };
+    if p.reference_sampling
+        && p.response == "presence"
+        && p.background_sizes
+            .iter()
+            .any(|&n| n != p.background_sizes[0])
+        && rows.iter().all(|r| r.lon.is_finite() && r.lat.is_finite())
+    {
+        rows.sort_by(|a, b| {
+            b.y.total_cmp(&a.y).then_with(|| {
+                if a.y == 1. {
+                    a.source.cmp(&b.source)
+                } else {
+                    a.lon
+                        .total_cmp(&b.lon)
+                        .then_with(|| a.lat.total_cmp(&b.lat))
+                }
+            })
+        });
+    }
     let n_pres = if p.binary() {
         rows.iter().filter(|r| r.y == 1.).count()
     } else {
         0
     };
-    let k = folds(p, &mut rows)?;
+    let k = assign_folds(p, &mut rows)?;
     let names = data.as_ref().map_or(&p.table_columns, |d| &d.names);
     let names = names.clone();
+    let protected = background::protect_levels(p, &names, &mut rows)?;
     drop(data);
+    Ok(PreparedData {
+        rows,
+        external,
+        names,
+        n_pres,
+        dropped,
+        k,
+        protected,
+    })
+}
+fn run_one(p: &Project, out: &Path, cache_location: &Path, progress: &Progress) -> Result<Summary> {
+    progress.reused.store(0, Ordering::Relaxed);
+    progress.reused_full.store(0, Ordering::Relaxed);
+    let species = splits::check_input(p)?;
+    let hashes = sources(p)?;
+    let cache = Cache::new(cache_location, p, &hashes)?;
+    let PreparedData {
+        rows,
+        external,
+        names,
+        n_pres,
+        dropped,
+        k,
+        protected,
+    } = collect_samples(p, progress)?;
+    validation_check(p, &rows, k)?;
+    background::check_levels(p, &names, &rows, &external)?;
     let transaction = tempfile::Builder::new()
         .prefix(".partial-")
         .tempdir_in(out.parent().ok_or("SDMFLOW_OUTPUT_PATH")?)?;
@@ -1776,6 +1920,8 @@ fn run_one(p: &Project, out: &Path, cache_location: &Path, progress: &Progress) 
     }
     trained.bundle = bundle;
     write_samples(&stage, &rows, &trained)?;
+    prepare::masks(&stage.join("calibration.csv"), p, &rows, k)?;
+    background::write_rows(&stage, &rows, p, &protected)?;
     groups::independent(p, &stage, &external, &rows, &trained.bundle)?;
     analysis(p, &stage, &rows, &trained, progress)?;
     let current = stage.join("current");
@@ -1813,7 +1959,7 @@ fn run_one(p: &Project, out: &Path, cache_location: &Path, progress: &Progress) 
         stage.join("audit.json"),
         serde_json::to_vec_pretty(
             &json!({"summary_sha256":outputs,"species":species,"catalog_sha256":checksum(&stage.join("catalog.json"))?,"model_sha256":model_sha,"project_sha256":project_sha,"reused_folds":progress.reused.load(Ordering::Relaxed),"reused_full":progress.reused_full.load(Ordering::Relaxed),"input_sha256":hashes,"excluded":dropped,"n_observations":rows.len(),"n_presences":p.binary().then_some(n_pres),
-        "n_negative":p.binary().then_some(rows.len()-n_pres),"requested_background":if p.response=="presence"{Some(p.background)}else{None},"folds":k,"status":"complete"}),
+        "n_negative":p.binary().then_some(rows.len()-n_pres),"training_only_for_levels":protected,"aggregation":p.aggregation,"reference_sampling":p.reference_sampling,"requested_background":if p.response=="presence"{Some(p.background)}else{None},"folds":k,"status":"complete"}),
         )?,
     )?;
     if cache_location == out && p.wants_blends() {
@@ -1900,6 +2046,9 @@ impl Cache {
             include_bytes!("../../sdmflow-engine/src/selection.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/calibration.rs").as_slice(),
             include_bytes!("project/table.rs").as_slice(),
+            include_bytes!("project/background.rs").as_slice(),
+            include_bytes!("project/prepare.rs").as_slice(),
+            include_bytes!("../../sdmflow-engine/src/background.rs").as_slice(),
             include_bytes!("project/partitions.rs").as_slice(),
             include_bytes!("lib.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/models.rs").as_slice(),
@@ -2223,6 +2372,42 @@ fn calibrate(
     ))
 }
 
+fn replicate(p: &Project, pa: usize, cv: usize) -> Project {
+    let mut job = p.clone();
+    job.cv_repetitions = 1;
+    job.cv_column = cv + 1;
+    job.pa_column = pa + 1;
+    if !job.models_pa.is_empty() {
+        job.models.retain(|algo| {
+            p.models_pa
+                .get(algo)
+                .is_none_or(|assigned| assigned.contains(&(pa + 1)))
+        });
+        job.models_pa.clear();
+        job.grid.retain(|algo, _| job.models.contains(algo));
+    }
+    if p.response == "presence" && (p.reference_sampling || !p.background_sizes.is_empty()) {
+        job.cv_series_length = Some(p.cv_repetitions);
+    }
+    background::resolve(&mut job);
+    splits::resolve(&mut job, cv + 1);
+    job.pa_repetitions = 1;
+    job.pa_seed = Some(
+        p.pa_seed
+            .unwrap_or(p.seed)
+            .wrapping_add(if p.reference_sampling {
+                0
+            } else {
+                pa as u64 * 1009
+            })
+            .max(1),
+    );
+    if !p.cv.starts_with("biomod_") {
+        job.seed = p.seed.wrapping_add(cv as u64 * 10007).max(1);
+    }
+    job
+}
+
 fn repeats(p: &Project, out: &Path, progress: &Progress) -> Result<Summary> {
     let transaction = tempfile::Builder::new()
         .prefix(".partial-batch-")
@@ -2235,24 +2420,10 @@ fn repeats(p: &Project, out: &Path, progress: &Progress) -> Result<Summary> {
         for cv in 0..p.cv_repetitions {
             progress.check()?;
             let directory = format!("PA{}_RUN{}", pa + 1, cv + 1);
-            let mut job = p.clone();
-            job.cv_repetitions = 1;
-            job.cv_column = cv + 1;
-            job.pa_column = pa + 1;
-            splits::resolve(&mut job, cv + 1);
-            job.pa_repetitions = 1;
-            job.pa_seed = Some(
-                p.pa_seed
-                    .unwrap_or(p.seed)
-                    .wrapping_add(pa as u64 * 1009)
-                    .max(1),
-            );
-            if !p.cv.starts_with("biomod_") {
-                job.seed = p.seed.wrapping_add(cv as u64 * 10007).max(1);
-            }
+            let job = replicate(p, pa, cv);
             let name = stage.join(&directory);
             let job_summary = run_one(&job, &name, out, progress)?;
-            let item = json!({"directory":directory,"pa":pa+1,"cv":cv+1,"metrics":job_summary.metrics,"seed":job.seed,"background_seed":job.pa_seed});
+            let item = json!({"directory":directory,"pa":pa+1,"cv":cv+1,"models":job.models,"metrics":job_summary.metrics,"seed":job.seed,"background_seed":job.pa_seed});
             index.push(item);
 
             summary = Some(job_summary);
@@ -2263,6 +2434,9 @@ fn repeats(p: &Project, out: &Path, progress: &Progress) -> Result<Summary> {
     } else {
         groups::grouped(&stage, p, &index, progress)?;
     }
+    background::join(&stage, p)?;
+    prepare::joined_masks(&stage, p, progress)?;
+    prepare::batch_report(&stage, p, &index)?;
     fs::write(stage.join("runs.json"), serde_json::to_vec_pretty(&index)?)?;
     fs::write(stage.join("project.json"), serde_json::to_vec_pretty(p)?)?;
     fs::write(

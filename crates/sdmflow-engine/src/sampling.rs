@@ -43,7 +43,7 @@ impl Sampler {
             indices.swap(i, j);
         }
     }
-    fn next_u32(&mut self) -> u32 {
+    pub(crate) fn next_u32(&mut self) -> u32 {
         if self.pos == 624 {
             for i in 0..624 {
                 let z = (self.mt[i] & 0x80000000) | (self.mt[(i + 1) % 624] & 0x7fffffff);
@@ -63,7 +63,7 @@ impl Sampler {
     pub(crate) fn folds(&mut self, n: usize, k: usize) -> Vec<usize> {
         self.draw((0..n).map(|i| i % k + 1).collect(), n)
     }
-    fn draw(&mut self, mut population: Vec<usize>, count: usize) -> Vec<usize> {
+    pub(crate) fn draw(&mut self, mut population: Vec<usize>, count: usize) -> Vec<usize> {
         (0..count)
             .map(|_| {
                 let len = population.len();
@@ -105,7 +105,21 @@ pub fn binary_folds(
     seed: u64,
     run: usize,
 ) -> Result<Vec<usize>, String> {
-    if y.is_empty()
+    binary_folds_after(y, method, k, fraction, seed, run, &[])
+}
+
+pub fn binary_folds_after(
+    y: &[u8],
+    method: &str,
+    k: usize,
+    fraction: f64,
+    seed: u64,
+    run: usize,
+    prior: &[usize],
+) -> Result<Vec<usize>, String> {
+    if prior.len() > 100
+        || prior.iter().any(|&n| n > 150000)
+        || y.is_empty()
         || y.iter().any(|&v| v > 1)
         || seed > i32::MAX as u64
         || !(1..=50).contains(&run)
@@ -136,6 +150,33 @@ pub fn binary_folds(
     };
     let mut rng = Sampler::new(seed);
     let mut out = vec![1; y.len()];
+    // A formatted PA object consumes a single random stream across successive
+    // background sets and repetitions. Reproduce that prefix from saved sizes.
+    for &neg in prior {
+        let pos = classes[1].len();
+        if method == "kfold" {
+            for _ in 0..pos + neg {
+                rng.next_u32();
+            }
+        } else if method == "random" {
+            for n in [pos, neg] {
+                let draws = (fraction * n as f64).round_ties_even() as usize;
+                for len in (n - draws + 1..=n).rev() {
+                    let bits = usize::BITS - (len - 1).leading_zeros();
+                    let mask = usize::MAX.checked_shr(usize::BITS - bits).unwrap_or(0);
+                    loop {
+                        let mut value = 0;
+                        for _ in 0..=bits / 16 {
+                            value = (value << 16) | ((rng.next_u32() >> 16) as usize);
+                        }
+                        if (value & mask) < len {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
     if method == "kfold" {
         let first = y[0] as usize;
         for _ in 0..run {

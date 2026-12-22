@@ -1,0 +1,38 @@
+# biomod2 对照接口清单
+
+基于锁定提交的 [NAMESPACE](https://github.com/biomodhub/biomod2/blob/47ce9f2d88b6c392a34381ed2dbed3cec79f86a6/NAMESPACE) 和 [弃用接口清单](https://github.com/biomodhub/biomod2/blob/47ce9f2d88b6c392a34381ed2dbed3cec79f86a6/man/biomod2-deprecated.Rd) 逐项归类。共有 60 个函数导出、37 个方法导出和 34 个类导出。去重后共 114 个名称。这里只检查名称覆盖，功能能否验收以[实际证据与边界](compatibility.md)为准。
+
+## 功能及方法
+
+| 功能 | 参考名称 | 软件入口及结果 | 已核验范围与缺口 |
+|---|---|---|---|
+| 数据准备 | `BIOMOD_FormatingData`、`BIOMOD.formated.data`、`BIOMOD.formated.data.PA`、`get_species_data`、`get_formal_data`、`get_eval_data` | 采样与数据核查、samples.csv、evaluation.csv、background.csv | 已核验基准表和 WGS84 栅格。其他投影、任意矢量数据源与部分缺失值策略尚未覆盖。 |
+| 背景点 | `bm_PseudoAbsences`、`bm_PseudoAbsences_random`、`bm_PseudoAbsences_disk`、`bm_PseudoAbsences_sre`、`bm_PseudoAbsences_user.defined` | 参考抽样、背景组、优先列和 pa_table.csv | 真实点与栅格对照见 check_background.py、check_levels.py。不同投影坐标系和全部掩膜组合仍须对照。 |
+| 分类变量和抽样 | `bm_SampleFactorLevels`、`bm_SampleBinaryVector` | 分类水平覆盖、优先列、二元向量抽样 | 覆盖优先列、已采水平和原始候选池。未提供多层优先栅格掩膜编辑器。 |
+| 划分 | `bm_CrossValidation`、`bm_CrossValidation_block`、`bm_CrossValidation_env`、`bm_CrossValidation_kfold`、`bm_CrossValidation_random`、`bm_CrossValidation_strat`、`bm_CrossValidation_user.defined`、`get_calib_lines` | calibration.csv、partitions.csv、核查报告 | 空间、环境、重复及用户设计有独立输入。空间验证以二元数据为主，单类别验证折允许核查，禁止训练。 |
+| 建模配置 | `bm_MakeFormula`、`bm_ModelingOptions`、`BIOMOD.options.dataset`、`BIOMOD.options.default`、`get_options` | 高级参数、参数预设、project.json、metrics.json | 覆盖一次、二次、三次、平滑及交互项。未覆盖所有 bigboss 和用户函数预设。 |
+| 调参 | `bm_Tuning` | 训练数据内部的分折搜索和候选日志 | 原生网格和指标已实现。外部调参器、搜索空间和控制参数仍有差异。 |
+| 训练 | `BIOMOD_Modeling`、`bm_RunModel`、`bm_RunModelsLoop`、`bm_SRE`、`get_built_models`、`get_formal_model`、`get_scaling_model` | 按算法指定背景组、分折训练、参数与校准、catalog.json、models.json、fitted_models.csv | 14 个二元模型，38 个非二元组合。预设、默认失败与后端替代分别记录，不能据此认定训练过程完全相同。 |
+| 指标 | `bm_CalculateStatAbun`、`bm_CalculateStatBin`、`bm_FindOptimStat`、`get_optim_value`、`get_evaluations` | evaluations.csv、metrics.json、训练阈值和筛选依据 | 已核验二元、连续和类别的固定案例。最优值方向由筛选和调参使用，尚无逐项的公开查询界面。 |
+| 模型分析 | `bm_ModelAnalysis`、`bm_VariablesImportance`、`get_variables_importance` | model_analysis.csv、fit_statistics.csv、importance.csv | 有曲线、残差和置换对照。标签冲突保留输入表的原始标签。 |
+| 模型重载 | `BIOMOD_LoadModels`、`load_stored_object`、`get_kept_models`、`get_predictions`、`predict`、`get_projected_models` | 模型重载、训练与预测导出、成员清单、图层列表 | 使用 Sdmflow 原生模型格式。未支持加载任意 RData 或第三方自定义对象。 |
+| 集合预测 | `BIOMOD_EnsembleModeling`、`BIOMOD_EnsembleForecasting` | 集合模型配置、筛选和重组、members.json | 多种统计量和多期投影已核验。还有自定义函数、筛选例外和不确定性表达方式待对照。 |
+| 栅格与范围 | `BIOMOD_Projection`、`bm_BinaryTransformation`、`BIOMOD_RangeSize`、`bm_RangeSize` | 情景、二值和过滤、差异图、范围与面积统计 | 已核验同投影重采样及两期变化。跨坐标系转换和全部分类变化策略未完成。 |
+| 诊断图 | `bm_PlotEvalBoxplot`、`bm_PlotEvalMean`、`bm_PlotRangeSize`、`bm_PlotResponseCurves`、`bm_PlotVarImpBoxplot`、`plot` | 离线报告及交互式地图 | 部分图形是原生表达。分组维度任选、样式控制和逐图数值证据仍需扩展。 |
+| 复现与归档 | `BIOMOD_Report`、`.transform_model.as.col`、`print`、`show`、`summary` | report.html、report.md、ODMAP.csv、reproduce.md、批次索引 | 工作流字段和报告核验已开展。独立复现说明使用 Sdmflow 项目，未支持所有 RMarkdown 模板及格式转换。 |
+| 工程路径与内存 | `free`、`set_new_dirname` | 相对路径解析、结果目录复核、按需读取、自动资源释放 | 工程整体迁移后的缺失路径重绑定及批量迁移界面仍待实现。 |
+| 维护函数 | `zzz_bm` | 独立测试目录和未完成输出清理 | 上游包检查后的清理函数，未在用户工作区执行上游清理行为。 |
+
+## 模型与数据结构
+
+下列类型按用途对应 Rust 训练数据、结果目录或 JSON 对象。并不提供 R 的 S4 二进制序列化。对应类型的训练和预测验收按具体算法、数据和参数分别记录。
+
+- 单模型包括 `ANN_biomod2_model`、`CTA_biomod2_model`、`DNN_biomod2_model`、`FDA_biomod2_model`、`GAM_biomod2_model`、`GBM_biomod2_model`、`GLM_biomod2_model`、`MARS_biomod2_model`、`MAXENT_biomod2_model`、`MAXNET_biomod2_model`、`RF_biomod2_model`、`RFd_biomod2_model`、`SRE_biomod2_model`、`XGBOOST_biomod2_model`。
+- 集合模型包括 `EMca_biomod2_model`、`EMci_biomod2_model`、`EMcv_biomod2_model`、`EMfreq_biomod2_model`、`EMmean_biomod2_model`、`EMmedian_biomod2_model`、`EMmode_biomod2_model`、`EMwmean_biomod2_model`。
+- 输出与基础对象包括 `BIOMOD.ensemble.models.out`、`BIOMOD.models.options`、`BIOMOD.models.out`、`BIOMOD.projection.out`、`BIOMOD.rangesize.out`、`BIOMOD.stored.data`、`biomod2_ensemble_model`、`biomod2_model`。
+
+## 上游标记为弃用的入口
+
+`.transform.outputs.list`、`BIOMOD_CrossValidation`、`BIOMOD_ModelingOptions`、`BIOMOD_PresenceOnly`、`BIOMOD_Tuning`、`BinaryTransformation`、`Find.Optim.Stat`、`ProbDensFunc`、`calculate.stat`、`getStatOptimValue`、`makeFormula`、`models_scores_graph`、`response.plot2`、`sample.factor.levels`、`sre`、`variables_importance`。
+
+旧函数名保留在核查清单中。软件通过当前工作流承接其适用功能，不提供兼容 R 调用签名的解释器。旧名的特殊行为未单独逐个复现。

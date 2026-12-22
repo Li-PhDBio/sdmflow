@@ -38,7 +38,7 @@ try {
     } finally {
         $child.Dispose()
     }
-    'PASS installed GUI navigation, validation list, calibration settings, reset, 41 ODMAP fields and clean exit'
+    'PASS installed GUI navigation, validation list, calibration controls, sampling, reset, 41 ODMAP fields and clean exit'
 } finally {
     $env:TEMP=$oldTemp
     $env:TMP=$oldTmp

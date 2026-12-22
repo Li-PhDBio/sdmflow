@@ -76,7 +76,7 @@ mod tests {
         strata(&mut r, 2, |s| s.x[0], Some(1.), true).unwrap();
         assert_eq!(
             r.iter().map(|v| v.fold).collect::<Vec<_>>(),
-            [0, 0, 1, 1, 1, 2, 2, 2, 0, 0]
+            [0, 0, 1, 1, 1, 2, 2, 2, 2, 0]
         );
     }
 }
@@ -90,14 +90,23 @@ pub(super) fn block(rows: &mut [Record], binary: bool) -> Result<()> {
     if locations.len() < 4 {
         return Err("空间分块至少需要四个有效出现点".into());
     }
-    locations.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    locations.sort_by(|a, b| a.0.total_cmp(&b.0));
     let halfway = locations.len().div_ceil(2);
     let mid = (locations[halfway - 1].0 + locations[halfway].0) * 0.5;
     let (down, up) = locations.split_at_mut(halfway);
     let mut assignment = HashMap::new();
     let mut cut = [0.; 2];
     for (side, group) in [down, up].into_iter().enumerate() {
-        group.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.total_cmp(&b.0)));
+        // Equal longitudes are visited from the outer latitude towards the split.
+        group.sort_by(|a, b| {
+            a.1.total_cmp(&b.1).then_with(|| {
+                if side == 0 {
+                    a.0.total_cmp(&b.0)
+                } else {
+                    b.0.total_cmp(&a.0)
+                }
+            })
+        });
         let split = group.len().div_ceil(2);
         cut[side] = (group[split - 1].1 + group[split].1) * 0.5;
         for (i, point) in group.iter().enumerate() {
@@ -140,7 +149,7 @@ pub(super) fn strata(
         .collect::<Vec<_>>();
     for row in rows {
         let x = value(row);
-        row.fold = if env && (x < cuts[0] || x > cuts[k]) {
+        row.fold = if env && (x <= cuts[0] - 1. || x > cuts[k] + 1.) {
             0
         } else {
             1 + cuts[1..k].partition_point(|&v| if env { v < x } else { v <= x })

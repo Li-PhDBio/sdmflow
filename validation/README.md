@@ -69,3 +69,20 @@ real_sampling.R 接收 real_data.R 生成的目录及空的结果目录。check_
 - compare_models.py 在算法列表中支持 `--profile`。预设和手动模式分别验收，不覆盖既有输出。
 - windows_gui.ps1 接收 Application、ExpectedHash 和 Output 三个参数。脚本仅检查本次启动进程所拥有的隐藏 Sdmflow 窗口，测试导航、选项切换、重置、ODMAP 字段和关闭。验证端的 window_probe.cs 由 PowerShell 载入，安装包无需 C# 开发工具。
 - large_grid.R 先以 `prepare <GuloGulo 基准目录> <空的测试目录> 48` 生成放大输入。large_grid.py 接收主程序、compare_real.py 生成的模型目录和测试目录。使用 `check <同一模型目录> <测试目录> 48` 再运行 large_grid.R，逐条带核对所有图层、空间范围、有效掩膜和缺失值。建议预留至少 2 GiB 工作空间。
+
+## 0.10.0 采样、空间分区与分组建模
+
+以下参照脚本均使用固定版本 biomod2 和 terra。第一个参数为 real_data.R 生成的 GuloGulo 输入目录，第二个参数为该项验证专用的新空目录。核验端使用安装后的 Sdmflow.exe，并保持 Python 断言启用。
+
+| 参考脚本 | 核验脚本与位置参数 | 核验对象 |
+|---|---|---|
+| background_reference.R | check_background.py 程序、基准目录、抽样参考目录、工作目录 | 28 组背景点，含距离上下限、SRE、掩膜、2 倍和 3 倍聚合 |
+| level_reference.R | check_levels.py 程序、分类参考目录、工作目录 | 分类水平代表点、优先列、手工选择及无可用负样本的处理 |
+| spatial_reference.R | check_spatial.py 程序、空间参考目录、工作目录 | 58 个空间和环境设计，包含逆序、切点并列、梯度边缘和单一类别验证折 |
+| pa_workflows.R | check_pa_workflows.py 程序、基准目录、分组参考目录、工作目录 | 伪缺失点与交叉验证联动、掩码合并、指定各算法的背景组、模型预测和评分 |
+
+large_background.R 接收基准目录、large_grid.R 生成的扩展网格目录和新参考目录。check_large_background.py 接收程序、基准目录、扩展网格目录、参考目录和工作目录，检查每组 5,000 个像元编号及输入摘要。
+
+重复组编号顺序按原始请求保存。与 R 对照时，先对同规模的背景组建立列映射。赋值表在所有组的联合像元维度上比对，预测表按组内局部行号和实际像元关联。引用所有记录的验证掩码时不把 NA 转换成训练或留出。空间分区核验既比较掩码，也分别计算每折的类别构成并检查能否训练。训练资格不合格的分区以仅核查模式保留。
+
+新增 [rstar 0.14.0](https://github.com/georust/rstar/tree/8094985a951e62ba6a5e9db4ee2efde2a674f11a) 的来源归档由 Cargo.lock 固定。该 crate 归档不含仓库根目录的 MIT 文本，打包脚本另外检查并附入 packaging/third-party/rstar-0.14.0-LICENSE-MIT。对照文件为同提交的 [LICENSE-MIT](https://github.com/georust/rstar/blob/8094985a951e62ba6a5e9db4ee2efde2a674f11a/LICENSE-MIT)。

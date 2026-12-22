@@ -22,6 +22,12 @@ for k,v in sorted(deps):
  manifest=tomllib.loads((src/'Cargo.toml').read_text())
  pkg=manifest['package']
  files=[p for p in src.iterdir() if p.is_file() and re.match(r'^(COPYING|LICENSE|NOTICE|COPYRIGHT|UNLICENSE)',p.name,re.I)]
+ # The rstar crate tarball omits the workspace-level license notice.
+ if (k,v)==("rstar","0.14.0"):
+  notice=app/"packaging"/"third-party"/"rstar-0.14.0-LICENSE-MIT"
+  data=notice.read_bytes().replace(b"\r\n",b"\n")
+  assert hashlib.sha256(data).hexdigest()=="9b3a76c27bac8f3e0ff2d1f64f65941c50310ae3ff69318cea230bd4a36822c5"
+  files.append(notice)
  assert files,k
  review.append([k,v,pkg.get('repository',''),pkg.get('license',''),pkgs[(k,v)]['checksum'],str((src/'build.rs').exists())])
  license_text.append('\n\n'.join([f"{k} {v}   {pkg.get('license','')}   {pkg.get('repository','')}"]+[p.name+'\n'+p.read_text(encoding='utf8',errors='replace') for p in sorted(files)]))

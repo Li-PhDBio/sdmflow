@@ -12,7 +12,8 @@ pub(super) fn grouped(
     let mut assignments = BTreeMap::<String, Vec<(String, usize)>>::new();
     for item in index {
         let directory = item["directory"].as_str().ok_or("缺少任务目录")?;
-        for (j, name) in p.models.iter().enumerate() {
+        let models: Vec<String> = serde_json::from_value(item["models"].clone())?;
+        for (j, name) in models.iter().enumerate() {
             let group = match p.em_by.as_str() {
                 "all" => "all".into(),
                 "algo" => name.to_string(),

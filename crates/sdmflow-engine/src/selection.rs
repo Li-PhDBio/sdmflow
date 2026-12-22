@@ -21,7 +21,7 @@ fn quantized(values: &[f64]) -> Vec<f64> {
         .collect()
 }
 fn rounded(v: f64) -> f64 {
-    (v * 1000.).round_ties_even() / 1000.
+    evaluation::milli(v)
 }
 
 pub fn roc_cutoff(y: &[f64], p: &[f64]) -> Result<f64, String> {
@@ -159,6 +159,13 @@ mod tests {
         assert_eq!(first.validation, Some(1.));
         assert_eq!(second.validation, Some(0.));
         assert!(roc_cutoff(&[1.], &[0.]).is_err());
+    }
+    #[test]
+    fn half_thousandths_keep_the_reference_representation() {
+        assert_eq!(
+            [0.8625, 0.8615, 0.8545, 0.7555, 0.1125, 0.9995, 0.0035, -0.8625].map(rounded),
+            [0.863, 0.862, 0.855, 0.755, 0.112, 1., 0.004, -0.863]
+        );
     }
     #[test]
     fn proportional_weights_follow_published_projection_precision() {

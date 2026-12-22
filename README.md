@@ -1,8 +1,10 @@
 # Sdmflow
 
-Windows x64 独立物种分布建模工作台，当前为 0.9.0 桌面开发版。可离线安装，启动 Sdmflow.exe 即可。开发计划见 [docs/development-plan.md](docs/development-plan.md)。
+Windows x64 独立物种分布建模工作台，当前为 0.10.0 桌面开发版。可离线安装，启动 Sdmflow.exe 即可。开发计划见 [docs/development-plan.md](docs/development-plan.md)。
 
 ## 当前可用
+
+- 点击“采样与数据核查”可在拟合前检查采样点、环境值和每一折的构成。支持独立样本核查、不同规模的背景组、按算法指定背景组以及合并训练掩码。
 
 - 桌面选择单物种出现、实测有无、计数、丰度、相对丰度、多分类或有序分类 CSV，可选表内环境变量或 1 至 24 个环境栅格。
 - 纯 Rust 读取 GeoTIFF，按条带或瓦片获取共同有效像元。支持 GLM、SRE、CTA、RF、RFd、GBM、二阶梯度提升、GAM、MARS、FDA、MAXNET、ANN 和 DNN。MAXENT 由单独组件提供。可选权重、分折、掩膜、情景、集成和范围变化。
@@ -17,4 +19,4 @@ Windows x64 独立物种分布建模工作台，当前为 0.9.0 桌面开发版�
 
 Windows 下执行 `cargo test --workspace --locked` 和 `cargo build --release --locked -p sdmflow-desktop`。桌面版只链接 sdmflow-engine 和桌面版自身的依赖。sdmflow-cli 为旧版迁移和回归验证保留。旧版插件的 Python 测试单独执行。在 Windows 中显式设置工作区内的 CARGO_HOME 和 CARGO_TARGET_DIR。发布构建后，用 Python 3.11 及以上版本运行 packaging/stage.py，传入新的空白目标路径。该脚本核对依赖摘要、收集第三方许可证并打包。用 packaging/compile-installer.ps1 指定 Package、Compiler 和 Output，调用 NSIS 生成离线安装器。离线参考数据生成脚本见 [验证说明](validation/README.md)。
 
-[桌面版使用说明](docs/desktop.md)
+[桌面版使用说明](docs/desktop.md) · [参考接口逐项清单](docs/biomod2-interfaces.md)

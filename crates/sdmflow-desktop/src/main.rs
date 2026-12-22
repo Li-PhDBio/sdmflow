@@ -42,6 +42,20 @@ fn main() {
             }
             return;
         }
+        if flag == "--prepare" {
+            let (Some(file), Some(out)) = (args.next(), args.next()) else {
+                std::process::exit(2)
+            };
+            let result = sdmflow_desktop::project::Project::load_for_preparation(file.as_ref())
+                .and_then(|p| {
+                    sdmflow_desktop::project::prepare(&p, out.as_ref(), &Default::default())
+                });
+            if let Err(e) = result {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+            return;
+        }
         if flag == "--project" {
             let (Some(file), Some(out)) = (args.next(), args.next()) else {
                 std::process::exit(2)
@@ -105,6 +119,7 @@ mod native {
         assembly: bool,
         reporting: bool,
         method: bool,
+        sampling: bool,
         loading_field: bool,
         atlas: Option<maps::Browser>,
         output: Option<PathBuf>,
@@ -343,6 +358,25 @@ mod native {
             ),
             (124, p.prevalence.map(|v| v.to_string()).unwrap_or_default()),
             (112, p.tree.cta_xval.to_string()),
+            (
+                129,
+                p.background_sizes
+                    .iter()
+                    .map(|v| v.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ),
+            (130, p.aggregation.to_string()),
+            (131, p.factor_priority.join(", ")),
+            (
+                135,
+                if p.models_pa.is_empty() {
+                    String::new()
+                } else {
+                    serde_json::to_string(&p.models_pa).unwrap_or_default()
+                },
+            ),
+            (132, p.pa_seed.map(|v| v.to_string()).unwrap_or_default()),
             (114, p.curve_points.to_string()),
             (115, p.surface_points.to_string()),
             (44, p.pa_repetitions.to_string()),
@@ -433,6 +467,12 @@ mod native {
             p.scale_models as usize,
             0,
         );
+        SendMessageW(
+            GetDlgItem(hwnd, 128),
+            BM_SETCHECK,
+            p.reference_sampling as usize,
+            0,
+        );
         SendMessageW(GetDlgItem(hwnd, 58), BM_SETCHECK, p.bivariate as usize, 0);
         SendMessageW(GetDlgItem(hwnd, 47), BM_SETCHECK, p.tune as usize, 0);
         SendMessageW(GetDlgItem(hwnd, 24), BM_SETCHECK, p.deduplicate as usize, 0);
@@ -486,6 +526,36 @@ mod native {
         p.reference_options = SendMessageW(GetDlgItem(hwnd, 122), BM_GETCHECK, 0, 0) == 1;
         p.scale_models = SendMessageW(GetDlgItem(hwnd, 125), BM_GETCHECK, 0, 0) == 1;
         p.parameters.regression_loss = param(113, LOSSES)?;
+        p.reference_sampling = SendMessageW(GetDlgItem(hwnd, 128), BM_GETCHECK, 0, 0) == 1;
+        p.aggregation = text(130).parse().map_err(|_| "聚合倍数需为正整数")?;
+        p.pa_seed = if text(132).is_empty() {
+            None
+        } else {
+            Some(text(132).parse().map_err(|_| "背景随机种子需为正整数")?)
+        };
+        p.background_sizes = if text(129).is_empty() {
+            vec![]
+        } else {
+            text(129)
+                .split([',', '，'])
+                .map(|s| {
+                    s.trim()
+                        .parse::<usize>()
+                        .map_err(|_| "各组数量需要逗号分隔的正整数".to_string())
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        p.models_pa = if text(135).is_empty() {
+            Default::default()
+        } else {
+            serde_json::from_str(&text(135)).map_err(|_| "算法与背景组需使用 JSON 格式")?
+        };
+        p.factor_priority = text(131)
+            .split([',', '，'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
         p.curve_points = text(114).parse().map_err(|_| err)?;
         p.surface_points = text(115).parse().map_err(|_| err)?;
         p.member_source = param(95, SOURCES)?;
@@ -645,7 +715,8 @@ mod native {
             (52, 339, 17, 67, "清除"),
             (48, 417, 17, 126, "加载模型投影"),
             (49, 554, 17, 126, "结果目录"),
-            (50, 751, 558, 210, "查看评估与响应曲线"),
+            (50, 751, 558, 210, "查看报告与图表"),
+            (127, 558, 558, 182, "采样与数据核查"),
             (4, 694, 17, 124, "打开工程"),
             (5, 830, 17, 127, "另存工程"),
             (6, 305, 119, 124, "研究区掩膜"),
@@ -909,7 +980,34 @@ mod native {
             BS_AUTOCHECKBOX as u32,
         );
         control(126, "BUTTON", "恢复本页默认值", 44, 534, 220, 40, 0);
-        for i in 112..=126 {
+        control(
+            128,
+            "BUTTON",
+            "使用参考抽样规则",
+            44,
+            155,
+            303,
+            33,
+            BS_AUTOCHECKBOX as u32,
+        );
+        for (id, x, y, w) in [
+            (129, 44, 264, 466),
+            (130, 550, 264, 162),
+            (132, 748, 264, 188),
+            (131, 44, 369, 891),
+            (135, 44, 462, 891),
+        ] {
+            let c = control(id, "EDIT", "", x, y, w, 29, ES_AUTOHSCROLL as u32);
+            SendMessageW(
+                c,
+                windows_sys::Win32::UI::Controls::EM_SETLIMITTEXT,
+                2048,
+                0,
+            );
+        }
+        control(133, "BUTTON", "仅核查并导出分折", 44, 515, 247, 42, 0);
+        control(134, "BUTTON", "重置采样参数", 309, 515, 202, 42, 0);
+        for i in (112..=126).chain(128..=135) {
             ShowWindow(GetDlgItem(hwnd, i), SW_HIDE);
         }
         set_form(hwnd, &Project::default());
@@ -987,6 +1085,61 @@ mod native {
         label(dc, 28, 15, 98, 46, 21, true, 0xffffff, "Sdmflow");
         if let Some(browser) = &s.atlas {
             browser.paint(dc);
+            EndPaint(hwnd, &ps);
+            return;
+        }
+        if s.sampling {
+            panel(dc, 16, 81, 956, 541, 0xffffff);
+            label(dc, 42, 95, 295, 30, 19, true, teal, "采样与数据核查");
+            label(dc,354,145,586,66,14,false,gray,"表格候选点按行抽取。经纬度栅格按纬度加权。先在主页选择背景方法、重复次数、距离和交叉验证方式。");
+            for (x, y, w, title) in [
+                (44, 233, 469, "各组背景数量，留空时沿用主页设置"),
+                (550, 233, 185, "聚合倍数"),
+                (748, 233, 197, "独立背景随机种子"),
+                (
+                    44,
+                    339,
+                    846,
+                    "分类水平优先列，按优先次序输入 CSV 列名，用逗号分隔",
+                ),
+            ] {
+                label(dc, x, y, w, 24, 14, true, ink, title);
+            }
+            label(dc,44,301,879,40,14,false,gray,"示例  120, 80, 120。重复次数需设为 3。聚合 1 表示保持原栅格，按块聚合只适用于参考随机与距离抽样。");
+            label(dc,44,400,886,24,14,false,gray,"优先列仅用于分类数据的候选点。1 或 TRUE 表示优先。为保留稀有水平而仅用于训练的记录会单列。");
+            label(
+                dc,
+                44,
+                430,
+                886,
+                26,
+                14,
+                false,
+                ink,
+                r#"指定算法使用的背景组，未列出的算法使用全部组。示例  {"GLM":[1,3],"SRE":[1,2]}"#,
+            );
+            label(
+                dc,
+                548,
+                506,
+                394,
+                61,
+                14,
+                false,
+                teal,
+                "核查不拟合模型。完成后可打开报告查看每一折的训练、留出和独立评估样本数。",
+            );
+            label(
+                dc,
+                44,
+                578,
+                870,
+                30,
+                14,
+                false,
+                gray,
+                "核查结果会写入单独目录，不会改写源数据。可返回主页继续建模。",
+            );
             EndPaint(hwnd, &ps);
             return;
         }
@@ -1241,6 +1394,10 @@ mod native {
             "当前环境    /    预测结果",
         );
         if let Some(r) = &s.result {
+            let prepared = s
+                .output
+                .as_ref()
+                .is_some_and(|path| path.join("preparation.json").is_file());
             if r.width == 0 || r.height == 0 {
                 label(
                     dc,
@@ -1251,7 +1408,11 @@ mod native {
                     18,
                     true,
                     teal,
-                    "结果已生成。请打开结果目录查看逐行预测或各组投影。",
+                    if prepared {
+                        "数据核查已完成。打开报告查看分折状态和样本明细。"
+                    } else {
+                        "结果已生成。请打开结果目录查看逐行预测或各组投影。"
+                    },
                 );
             } else {
                 let mut bmp = BITMAPINFO::default();
@@ -1333,7 +1494,9 @@ mod native {
                 15,
                 false,
                 gray,
-                &if r.metrics.is_empty() {
+                &if prepared {
+                    "已导出训练与验证掩码。未训练模型。".into()
+                } else if r.metrics.is_empty() {
                     "由已保存模型投影".to_string()
                 } else if r.metrics.contains_key("AUCroc") {
                     format!(
@@ -1532,21 +1695,35 @@ mod native {
             }
             return Ok(());
         }
-        if matches!(id, 54 | 76 | 94 | 121) {
+        if id == 134 {
+            SendMessageW(GetDlgItem(hwnd, 128), BM_SETCHECK, 0, 0);
+            for ctrl in [129, 130, 131, 132, 135] {
+                SetWindowTextW(
+                    GetDlgItem(hwnd, ctrl),
+                    wide(if ctrl == 130 { "1" } else { "" }).as_ptr(),
+                );
+            }
+            return Ok(());
+        }
+        if matches!(id, 54 | 76 | 94 | 121 | 127) {
             if APP.with(|a| a.borrow().reporting) {
                 command(hwnd, 116)?;
             }
-            let (advanced, learning, assembly, method) = APP.with(|a| {
+            let (advanced, learning, assembly, method, sampling) = APP.with(|a| {
                 let mut s = a.borrow_mut();
                 if id == 54 {
                     s.advanced = !s.advanced
                 }
+                if id == 127 {
+                    s.advanced = true;
+                }
+                s.sampling = id == 127;
                 s.method = s.advanced && id == 121 && !s.method;
                 s.learning = s.advanced && id == 76 && !s.learning;
                 s.assembly = s.advanced && id == 94 && !s.assembly;
-                (s.advanced, s.learning, s.assembly, s.method)
+                (s.advanced, s.learning, s.assembly, s.method, s.sampling)
             });
-            for i in (1..=103).chain(112..=116).chain(121..=126) {
+            for i in (1..=103).chain(112..=116).chain(121..=135) {
                 if i == 54 {
                     continue;
                 }
@@ -1554,7 +1731,9 @@ mod native {
                     1..=53 => !advanced,
                     76 | 94 | 121 => advanced,
                     122..=126 => method,
-                    55..=75 => advanced && !learning && !assembly && !method,
+                    127 => !advanced,
+                    128..=135 => sampling,
+                    55..=75 => advanced && !learning && !assembly && !method && !sampling,
                     77..=93 | 112..=115 => learning,
                     _ => assembly,
                 };
@@ -1681,8 +1860,13 @@ mod native {
                 return Err("请在记录 CSV 使用 var_ 前缀列；当前环境层选择 GeoTIFF。".into());
             }
             if id == 4 {
-                let p = Project::load(&files[0]).map_err(|e| e.to_string())?;
                 let dir = files[0].parent().ok_or("无效工程位置")?.to_owned();
+                let p = if dir.join("preparation.json").is_file() {
+                    Project::load_for_preparation(&files[0])
+                } else {
+                    Project::load(&files[0])
+                }
+                .map_err(|e| e.to_string())?;
                 let saved = if files[0]
                     .file_name()
                     .is_some_and(|n| n.eq_ignore_ascii_case("project.json"))
@@ -1777,8 +1961,12 @@ mod native {
                     s.form.scenarios.clear()
                 }
             })
-        } else if id == 3 {
+        } else if id == 3 || id == 133 {
             let form = read_form(hwnd)?;
+            let preparing = id == 133;
+            if preparing && APP.with(|a| a.borrow().advanced) {
+                command(hwnd, 54)?;
+            }
             if form.observations.as_os_str().is_empty()
                 || (form.layers.is_empty() && form.table_columns.is_empty())
             {
@@ -1788,7 +1976,11 @@ mod native {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_err(|e| e.to_string())?
                 .as_millis();
-            let output = form.observations.with_file_name(format!("Sdmflow-{time}"));
+            let output = form.observations.with_file_name(if preparing {
+                format!("Sdmflow-Check-{time}")
+            } else {
+                format!("Sdmflow-{time}")
+            });
             let progress = Progress::default();
             APP.with(|a| {
                 let mut s = a.borrow_mut();
@@ -1798,8 +1990,17 @@ mod native {
                 s.progress = progress.clone();
                 s.status = "准备计算…".into();
                 s.task = Some(std::thread::spawn(move || {
-                    sdmflow_desktop::project::run_with(&form, &output, &progress)
-                        .map_err(|e| e.to_string())
+                    if preparing {
+                        sdmflow_desktop::project::prepare(&form, &output, &progress)
+                            .and_then(|_| {
+                                sdmflow_desktop::project::restore(&output)?
+                                    .ok_or_else(|| "SDMFLOW_PREPARATION_MISSING".into())
+                            })
+                            .map_err(|e| e.to_string())
+                    } else {
+                        sdmflow_desktop::project::run_with(&form, &output, &progress)
+                            .map_err(|e| e.to_string())
+                    }
                 }));
             })
         }
@@ -1834,7 +2035,7 @@ mod native {
             let s = app.borrow();
             s.result.is_some() && s.output.is_some()
         });
-        for id in 1..=126 {
+        for id in 1..=135 {
             let c = GetDlgItem(hwnd, id);
             if !c.is_null() {
                 EnableWindow(
@@ -1885,7 +2086,7 @@ mod native {
                 if (w >> 16 == EN_CHANGE as usize
                     || w >> 16 == CBN_SELCHANGE as usize
                     || w >> 16 == 0)
-                    && matches!(w&65535,11..=47|53|55..=75|77..=93|95..=101|103|112..=115|122..=126)
+                    && matches!(w&65535,11..=47|53|55..=75|77..=93|95..=101|103|112..=115|122..=126|128..=132|134|135)
                     && w & 65535 != 11 =>
             {
                 invalidate_results(hwnd);
@@ -1897,6 +2098,15 @@ mod native {
                 invalidate_results(hwnd);
                 let idx = SendMessageW(GetDlgItem(hwnd, 11), CB_GETCURSEL, 0, 0) as usize;
                 let binary = idx < 2;
+                if idx != 0 {
+                    SendMessageW(GetDlgItem(hwnd, 128), BM_SETCHECK, 0, 0);
+                    for ctrl in [129, 130, 131, 132, 135] {
+                        SetWindowTextW(
+                            GetDlgItem(hwnd, ctrl),
+                            wide(if ctrl == 130 { "1" } else { "" }).as_ptr(),
+                        );
+                    }
+                }
                 if !binary {
                     SetWindowTextW(GetDlgItem(hwnd, 124), wide("").as_ptr());
                     SendMessageW(GetDlgItem(hwnd, 125), BM_SETCHECK, 0, 0);
@@ -2092,6 +2302,12 @@ mod native {
             chosen.cv = "biomod_kfold".into();
             chosen.tree.cta_xval = 5;
             chosen.prevalence = Some(0.42);
+            chosen.reference_sampling = true;
+            chosen.aggregation = 2;
+            chosen.background_sizes = vec![25, 70];
+            chosen.factor_priority = vec!["优先".into(), "补充".into()];
+            chosen.pa_seed = Some(314);
+            chosen.models_pa.insert("GLM".into(), vec![1, 3]);
             chosen.scale_models = true;
             chosen.reference_options = true;
             chosen.parameters.ordinal_method = "link".into();
@@ -2108,6 +2324,12 @@ mod native {
             assert_eq!(read.cv, "biomod_kfold");
             assert_eq!(read.tree.cta_xval, 5);
             assert_eq!(read.prevalence, Some(0.42));
+            assert_eq!(read.background_sizes, vec![25, 70]);
+            assert!(read.reference_sampling);
+            assert_eq!(read.aggregation, 2);
+            assert_eq!(read.factor_priority, chosen.factor_priority);
+            assert_eq!(read.pa_seed, Some(314));
+            assert_eq!(read.models_pa, chosen.models_pa);
             assert!(read.reference_options && read.scale_models);
             assert_eq!(read.parameters.ordinal_method, "link");
             assert_eq!(read.parameters.regression_loss, "mse");
@@ -2209,6 +2431,25 @@ mod native {
             };
             APP.with(|s| s.borrow_mut().form = prepared.clone());
             set_form(hwnd, &prepared);
+            SendMessageW(hwnd, WM_COMMAND, 127, 0);
+            assert!(APP.with(|a| a.borrow().sampling));
+            for id in 127..=135 {
+                assert!(!GetDlgItem(hwnd, id).is_null());
+            }
+            SendMessageW(hwnd, WM_COMMAND, 133, 0);
+            let precheck = std::time::Instant::now();
+            while APP.with(|a| a.borrow().task.is_some()) && precheck.elapsed().as_secs() < 15 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                SendMessageW(hwnd, WM_TIMER, 1, 0);
+            }
+            APP.with(|app| {
+                let s = app.borrow();
+                let dir = s.output.as_ref().unwrap();
+                assert!(dir.join("preparation.json").is_file(), "{}", s.status);
+                assert!(!dir.join("models.json").exists());
+                assert!(s.result.is_some());
+                assert!(!s.advanced);
+            });
             SendMessageW(hwnd, WM_COMMAND, 3, 0);
             let start = std::time::Instant::now();
             while APP.with(|a| a.borrow().task.is_some()) && start.elapsed().as_secs() < 15 {

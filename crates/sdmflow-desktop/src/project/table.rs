@@ -38,6 +38,7 @@ pub(super) fn read(row: &csv::StringRecord, indices: &[usize]) -> Result<Vec<f64
 pub(super) fn observations(
     p: &Project,
     dropped: &mut Vec<(usize, &'static str)>,
+    progress: &Progress,
 ) -> Result<Vec<Record>> {
     let data = input(p, None, dropped)?;
     let mut rows = Vec::new();
@@ -53,6 +54,9 @@ pub(super) fn observations(
         rows.push(r);
     }
     if p.response == "presence" && p.pseudo_absence != "user" {
+        if p.reference_sampling {
+            return background::points(p, &p.table_columns, rows, progress);
+        }
         let (mut obs, mut candidates): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| r.y == 1.);
         if candidates.is_empty() {
             return Err("无栅格时必须提供 response 为空或 NA 的候选背景行".into());
