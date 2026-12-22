@@ -1,10 +1,10 @@
 # Sdmflow
 
-Windows x64 独立物种分布建模工作台，当前为 0.4.0 便携预览版。直接运行 Sdmflow.exe 即可。开发计划见 [docs/development-plan.md](docs/development-plan.md)。
+Windows x64 独立物种分布建模工作台，当前为 0.5.0 便携预览版。直接运行 Sdmflow.exe 即可。开发计划见 [docs/development-plan.md](docs/development-plan.md)。
 
 ## 当前可用
 
-- 桌面选择单物种出现点或实测有无 CSV 和 1 至 24 个同网格环境层。
+- 桌面选择单物种出现、实测有无、计数、丰度、相对丰度、多分类或有序分类 CSV 和 1 至 24 个同网格环境层。
 - 纯 Rust 读取 GeoTIFF，按条带或瓦片获取共同有效像元。支持 GLM、SRE、CTA、RF、RFd、GBM、二阶梯度提升、GAM、MARS、FDA、MAXNET、ANN 和 DNN。MAXENT 由单独组件提供。可选权重、分折、掩膜、情景、集成和范围变化。
 - 输出相对适生性 GeoTIFF、逐样本折外分数与含来源摘要的 JSON 模型，无需安装额外语言环境。
 

@@ -232,3 +232,65 @@ fn maxent_lambda_prediction() {
     assert!(Maxent::parse(&spec.replace("v1", "v55"), 2).is_err());
     assert!(Maxent::parse(&spec.replace("v0^2", "bad_feature"), 2).is_err());
 }
+
+#[test]
+fn response_family_checks() {
+    use sdmflow_engine::{model_trait::TrainingData, models::Fitted, trees::TreeOptions};
+    let mut d = TrainingData {
+        features: (0..60).map(|i| vec![i as f64 / 30. - 1.]).collect(),
+        labels: vec![],
+        weights: None,
+        variable_names: vec!["x".into()],
+        fold_ids: None,
+    };
+    for family in ["count", "relative", "abundance"] {
+        let expected = |v: f64| match family {
+            "count" => {
+                if v >= 0. {
+                    3.
+                } else {
+                    1.
+                }
+            }
+            "relative" => 1. / (1. + (-v).exp()),
+            _ => 2. + v,
+        };
+        d.labels = d.features.iter().map(|x| expected(x[0])).collect();
+        for algo in ["GLM", "MARS", "GAM", "CTA", "RF", "GBM", "XGBOOST", "DNN"] {
+            let model = Fitted::outcome(algo, &d, family, 0., &TreeOptions::default(), 7).unwrap();
+            let a = model.predict(&[-0.7]);
+            let b = model.predict(&[0.7]);
+            assert!(
+                a.is_finite() && b.is_finite() && b > a,
+                "{family} {algo} {a} {b}"
+            );
+            if algo == "GLM" && family != "count" {
+                assert!((a - expected(-0.7)).abs() < 1e-7)
+            }
+        }
+    }
+    d.labels = (0..60).map(|i| (i / 20) as f64).collect();
+    for family in ["ordinal", "multiclass"] {
+        let fit = Fitted::outcome("CTA", &d, family, 0., &TreeOptions::default(), 1).unwrap();
+        assert_eq!(fit.predict(&[-0.8]), 0.);
+        assert_eq!(fit.predict(&[0.]), 1.);
+        assert_eq!(fit.predict(&[0.8]), 2.);
+    }
+}
+
+#[test]
+fn midpoint_of_classification_split_goes_to_upper_interval() {
+    use sdmflow_engine::{model_trait::TrainingData, models::Fitted, trees::TreeOptions};
+    let t = TrainingData {
+        features: (0..24)
+            .map(|i| vec![if i < 12 { -1. } else { 1. }])
+            .collect(),
+        labels: (0..24).map(|i| f64::from(i >= 12)).collect(),
+        weights: None,
+        variable_names: vec!["x".into()],
+        fold_ids: None,
+    };
+    let m = Fitted::outcome("CTA", &t, "multiclass", 0., &TreeOptions::default(), 1).unwrap();
+    assert_eq!(m.predict(&[-1e-6]), 0.);
+    assert_eq!(m.predict(&[0.]), 1.);
+}

@@ -50,7 +50,7 @@ fn desktop_workflow() {
     let out = p.join("result");
     let r = run(&csv, &layers, &out).unwrap();
     assert_eq!((r.presences, r.background), (5, 10));
-    assert!(r.auc > 0.7);
+    assert!(r.metrics["AUCroc"].unwrap() > 0.7);
     let mut d = Decoder::new(File::open(out.join("probability.tif")).unwrap()).unwrap();
     assert_eq!(d.dimensions().unwrap(), (4, 4));
     assert_eq!(d.get_tag_f64_vec(Tag::ModelTiepointTag).unwrap()[3], 100.);
@@ -262,10 +262,161 @@ fn configured_real_absences_and_scenarios() {
     assert!(out.join("importance.csv").exists());
     assert!(out.join("curves.csv").exists());
     assert!(out.join("report.md").exists());
+    let html = fs::read_to_string(out.join("report.html")).unwrap();
+    for word in ["<svg", "GLM", "SRE", "future", "AUCroc", "TSS"] {
+        assert!(html.contains(word), "{word}")
+    }
+    assert!(!html.contains("<script"));
+    assert!(out.join("residuals.csv").exists());
+    let reload = root.join("reload");
+    let progress = sdmflow_desktop::project::Progress::default();
+    sdmflow_desktop::project::forecast(&out, &[a.clone()], &reload, &progress).unwrap();
+    assert_eq!(
+        fs::read(out.join("current/mean.tif")).unwrap(),
+        fs::read(reload.join("current/mean.tif")).unwrap()
+    );
+    let saved_bytes = fs::read(out.join("models.json")).unwrap();
+    fs::write(out.join("models.json"), "{}").unwrap();
+    assert!(sdmflow_desktop::project::forecast(
+        &out,
+        &[a.clone()],
+        &root.join("corrupt"),
+        &progress
+    )
+    .is_err());
+    assert!(!root.join("corrupt").exists());
+    fs::write(out.join("models.json"), saved_bytes).unwrap();
     config.scenarios.insert("../unsafe".into(), vec![b.clone()]);
     assert!(execute(&config, &root.join("bad")).is_err());
     assert!(!root.join("unsafe").exists());
     config.scenarios.clear();
     fs::write(&csv, raw.replace(",0,", ",1,")).unwrap();
     assert!(execute(&config, &root.join("bad")).is_err());
+}
+
+#[test]
+fn numeric_and_factor_projects() {
+    use sdmflow_desktop::project::{execute, Project};
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    let csv = r.join("obs.csv");
+    let env = r.join("bio.tif");
+    layer(
+        &env,
+        100.,
+        &[
+            1., 2., 3., 4., 1., 2., 3., 4., 1., 2., 3., 4., 1., 2., 3., 4.,
+        ],
+    );
+    for family in ["abundance", "count", "relative", "multiclass", "ordinal"] {
+        let categorical = matches!(family, "multiclass" | "ordinal");
+        let mut text = "species,longitude,latitude,response,fold\n".to_owned();
+        for i in 0..16 {
+            let x = i % 4;
+            let y = match family {
+                "relative" => format!("{}", (x + 1) as f64 / 5.),
+                "ordinal" | "multiclass" => (x % 3).to_string(),
+                _ => (x + 1).to_string(),
+            };
+            text.push_str(&format!(
+                "sp,{},{},{},{}\n",
+                100.5 + x as f64,
+                3.5 - (i / 4) as f64,
+                y,
+                1 + i / 4
+            ));
+        }
+        fs::write(&csv, text).unwrap();
+        let cfg = Project {
+            observations: csv.clone(),
+            layers: vec![env.clone()],
+            response: family.to_owned(),
+            cv: "user".into(),
+            weights: "uniform".into(),
+            models: if categorical {
+                vec!["CTA".into()]
+            } else {
+                vec!["GLM".into()]
+            },
+            ensemble: if categorical {
+                "EMmode".into()
+            } else {
+                "EMmean".into()
+            },
+            ..Project::default()
+        };
+        let out = r.join(family);
+        execute(&cfg, &out).unwrap();
+        let m = fs::read_to_string(out.join("metrics.json")).unwrap();
+        assert!(m.contains(if categorical { "Accuracy" } else { "RMSE" }));
+        assert!(!m.contains("AUCroc"));
+        assert!(out.join("current/prediction.tif").is_file());
+        assert!(!out.join("current/binary.tif").exists());
+    }
+}
+
+#[test]
+fn repeated_holdout_and_nested_tuning_leave_no_in_sample_predictions() {
+    use sdmflow_desktop::project::{execute, Project};
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    let csv = r.join("obs.csv");
+    let env = r.join("temp.tif");
+    let second = r.join("humid.tif");
+    let mut x = [0.; 16];
+    let mut y = [0.; 16];
+    let mut text = "species,longitude,latitude\n".to_string();
+    for i in 0..16 {
+        x[i] = i as f32;
+        y[i] = ((i * 11) % 17) as f32;
+        if i % 2 == 0 {
+            text.push_str(&format!(
+                "sp,{},{}\n",
+                100.5 + (i % 4) as f64,
+                3.5 - (i / 4) as f64
+            ));
+        }
+    }
+    fs::write(&csv, text).unwrap();
+    layer(&env, 100., &x);
+    layer(&second, 100., &y);
+    let cfg: Project = serde_json::from_value(
+        serde_json::json!({"observations":csv,"layers":[env,second],"models":["GLM"],"cv":"random",
+        "training_fraction":0.75,"pa_repetitions":2,"cv_repetitions":2,"tune":true,"background":6}),
+    )
+    .unwrap();
+    let out = r.join("batch");
+    execute(&cfg, &out).unwrap();
+    let index: serde_json::Value =
+        serde_json::from_slice(&fs::read(out.join("runs.json")).unwrap()).unwrap();
+    assert_eq!(index.as_array().unwrap().len(), 4);
+    let mut holdouts = Vec::new();
+    for record in index.as_array().unwrap() {
+        let d = out.join(record["directory"].as_str().unwrap());
+        let mut reader = csv::Reader::from_path(d.join("samples.csv")).unwrap();
+        let h = reader.headers().unwrap().clone();
+        let col = h.iter().position(|x| x == "oof_GLM").unwrap();
+        let mut ids = vec![];
+        for row in reader.records() {
+            let row = row.unwrap();
+            if &row[5] == "0" {
+                assert!(row[col].is_empty())
+            } else {
+                assert!(row[col].parse::<f64>().unwrap().is_finite());
+                ids.push(row[0].to_string())
+            }
+        }
+        assert!(ids.len() >= 2 && ids.len() < 14);
+        holdouts.push(ids);
+        let report: serde_json::Value =
+            serde_json::from_slice(&fs::read(d.join("metrics.json")).unwrap()).unwrap();
+        assert!(
+            report["GLM"]["tuning"][0]["candidates"]
+                .as_array()
+                .unwrap()
+                .len()
+                >= 2
+        );
+    }
+    assert_ne!(holdouts[0], holdouts[1]);
 }

@@ -1,3 +1,4 @@
+mod figures;
 use super::{
     cells, checksum, fs, random, BTreeMap, BufWriter, File, Gray32Float, Grid, Layer, Path,
     PathBuf, Result, Summary, Tag, TiffEncoder, Write,
@@ -39,6 +40,11 @@ pub struct Project {
     pub thin_km: f64,
     pub deduplicate: bool,
     pub importance_reps: usize,
+    pub pa_repetitions: usize,
+    pub cv_repetitions: usize,
+    pub pa_seed: Option<u64>,
+    pub training_fraction: f64,
+    pub tune: bool,
 }
 impl Default for Project {
     fn default() -> Self {
@@ -67,10 +73,53 @@ impl Default for Project {
             thin_km: 0.,
             deduplicate: false,
             importance_reps: 1,
+            pa_repetitions: 1,
+            cv_repetitions: 1,
+            pa_seed: None,
+            training_fraction: 0.8,
+            tune: false,
         }
     }
 }
 impl Project {
+    fn binary(&self) -> bool {
+        matches!(self.response.as_str(), "binary" | "presence")
+    }
+    fn factor(&self) -> bool {
+        matches!(self.response.as_str(), "multiclass" | "ordinal")
+    }
+    fn measure(&self, y: &[f64], pred: &[f64], k: usize) -> Result<serde_json::Value> {
+        if self.binary() {
+            return Ok(json!(evaluation::binary(y, pred, self.cutoff)?));
+        }
+        let raw = if self.factor() {
+            let classes = |v: &[f64]| v.iter().map(|&x| x as usize).collect::<Vec<_>>();
+            evaluation::classes(&classes(y), &classes(pred), k)?
+        } else {
+            evaluation::numeric(y, pred, self.layers.len())?
+        };
+        Ok(json!({"raw":raw}))
+    }
+    fn aggregate(&self, v: &[f64], weights: &[f64], cuts: &[f64]) -> Result<f64> {
+        if self.factor() {
+            return Ok(
+                ensemble::vote(&v.iter().map(|&x| x as usize).collect::<Vec<_>>())?.0 as f64,
+            );
+        }
+        Ok(ensemble::statistics(v, weights, cuts, None)?
+            .pick(&self.ensemble)
+            .ok_or("无法计算集成")?)
+    }
+    fn keys(&self) -> (&'static str, &'static str) {
+        if self.binary() {
+            ("AUCroc", "TSS")
+        } else if self.factor() {
+            ("Accuracy", "F1")
+        } else {
+            ("RMSE", "MAE")
+        }
+    }
+
     pub fn load(file: &Path) -> Result<Self> {
         if file.metadata()?.len() > 1024 * 1024 {
             return Err("工程文件超过 1 MiB".into());
@@ -107,14 +156,37 @@ impl Project {
                 .max_km
                 .is_some_and(|x| !(self.min_km..=20040.).contains(&x))
             || self.importance_reps > 100
+            || !(1..=50).contains(&self.pa_repetitions)
+            || !(1..=50).contains(&self.cv_repetitions)
+            || self.pa_seed == Some(0)
+            || !(0. < self.training_fraction && self.training_fraction < 1.)
+            || (self.pa_repetitions > 1 && self.response != "presence")
+            || (self.cv_repetitions > 1 && !matches!(self.cv.as_str(), "random" | "kfold"))
+            || self.pa_repetitions * self.cv_repetitions > 100
             || self.background > 100000
             || self.scenarios.len() > 64
             || !matches!(self.weights.as_str(), "balanced" | "uniform" | "user")
             || !matches!(
                 self.ensemble.as_str(),
-                "EMmean" | "EMmedian" | "EMwmean" | "EMca"
+                "EMmean" | "EMmedian" | "EMwmean" | "EMca" | "EMmode" | "EMfreq"
             )
-            || !matches!(self.response.as_str(), "presence" | "binary")
+            || !matches!(
+                self.response.as_str(),
+                "presence"
+                    | "binary"
+                    | "count"
+                    | "relative"
+                    | "abundance"
+                    | "multiclass"
+                    | "ordinal"
+            )
+            || (!self.binary()
+                && (self.min_auc.is_some()
+                    || self.pseudo_absence != "random"
+                    || self.ensemble == "EMca"
+                    || self.weights == "balanced"))
+            || (self.factor() && !matches!(self.ensemble.as_str(), "EMmode" | "EMfreq"))
+            || (!self.factor() && matches!(self.ensemble.as_str(), "EMmode" | "EMfreq"))
             || !matches!(self.pseudo_absence.as_str(), "random" | "disk" | "sre")
             || (self.response == "presence"
                 && (self.background == 0 || self.cv == "user" || self.weights == "user"))
@@ -124,6 +196,22 @@ impl Project {
         }
         let mut names = HashSet::new();
         for n in &self.models {
+            let allowed = if self.binary() {
+                true
+            } else if self.factor() {
+                matches!(
+                    n.as_str(),
+                    "CTA" | "DNN" | "FDA" | "MARS" | "RF" | "XGBOOST"
+                ) || (self.response == "ordinal" && matches!(n.as_str(), "GLM" | "GAM"))
+            } else {
+                matches!(
+                    n.as_str(),
+                    "CTA" | "DNN" | "GAM" | "GBM" | "GLM" | "MARS" | "RF" | "XGBOOST"
+                )
+            };
+            if !allowed {
+                return Err(format!("模型 {n} 不适用于响应类型 {}", self.response).into());
+            }
             if !matches!(
                 n.as_str(),
                 "GLM"
@@ -291,13 +379,31 @@ fn input(
         if species.is_empty() {
             species = r[sp].to_string()
         }
-        let y = match resp.map(|i| r[i].to_ascii_lowercase()).as_deref() {
-            None if p.response == "presence" => 1.,
-            Some("true" | "1" | "1.0" | "present" | "presence" | "有" | "出现") => 1.,
-            Some("false" | "0" | "0.0" | "absent" | "absence" | "无") if p.response == "binary" => {
-                0.
+        let y = if !p.binary() {
+            let v = r[resp.ok_or("缺少 response 列")?].parse::<f64>()?;
+            if !v.is_finite()
+                || v < 0.
+                || match p.response.as_str() {
+                    "count" => v.fract() != 0.,
+                    "relative" => v > 1.,
+                    "multiclass" | "ordinal" => v.fract() != 0. || v >= 64.,
+                    _ => false,
+                }
+            {
+                return Err(format!("第 {line} 行响应值不符合数据类型").into());
             }
-            _ => return Err(format!("第 {line} 行响应值与所选数据类型不一致").into()),
+            v
+        } else {
+            match resp.map(|i| r[i].to_ascii_lowercase()).as_deref() {
+                None if p.response == "presence" => 1.,
+                Some("true" | "1" | "1.0" | "present" | "presence" | "有" | "出现") => 1.,
+                Some("false" | "0" | "0.0" | "absent" | "absence" | "无")
+                    if p.response == "binary" =>
+                {
+                    0.
+                }
+                _ => return Err(format!("第 {line} 行响应值与所选数据类型不一致").into()),
+            }
         };
         let fold = if p.cv == "user" {
             r[fold.ok_or("缺少 fold 列")?].parse::<usize>()?
@@ -391,7 +497,7 @@ fn sample(
         rows.push(item.clone());
     }
     if p.response == "presence" {
-        let mut seed = p.seed;
+        let mut seed = p.pa_seed.unwrap_or(p.seed);
         let mut num = 0u64;
         let mut selected = vec![];
         let envelope = if p.pseudo_absence == "sre" {
@@ -464,7 +570,37 @@ fn sample(
 }
 
 fn folds(p: &Project, rows: &mut [Record]) -> Result<usize> {
+    let stratified = p.binary() || p.factor();
+    let groups = if stratified {
+        1 + rows.iter().map(|r| r.y as usize).max().unwrap_or(0)
+    } else {
+        1
+    };
+    if stratified && !(2..=64).contains(&groups) {
+        return Err("响应列至少需要两个类别".into());
+    }
     let mut seed = p.seed;
+    if p.cv == "random" {
+        for group in 0..groups {
+            let mut ix = rows
+                .iter()
+                .enumerate()
+                .filter_map(|(i, r)| (!stratified || r.y == group as f64).then_some(i))
+                .collect::<Vec<_>>();
+            if ix.len() < 2 {
+                return Err("随机留出需要每类至少两个记录".into());
+            }
+            for i in (1..ix.len()).rev() {
+                ix.swap(i, random(&mut seed) as usize % (i + 1))
+            }
+            let n_keep =
+                ((ix.len() as f64 * p.training_fraction).round() as usize).clamp(1, ix.len() - 1);
+            for (i, id) in ix.into_iter().enumerate() {
+                rows[id].fold = usize::from(i >= n_keep);
+            }
+        }
+        return Ok(1);
+    }
     let k = match p.cv.as_str() {
         "user" => rows.iter().map(|r| r.fold).max().unwrap_or(0),
         "block" => 4,
@@ -495,11 +631,11 @@ fn folds(p: &Project, rows: &mut [Record]) -> Result<usize> {
             }
         }
     } else if p.cv == "kfold" {
-        for y in [0., 1.] {
+        for y in 0..groups {
             let mut indices = rows
                 .iter()
                 .enumerate()
-                .filter_map(|(i, r)| (r.y == y).then_some(i))
+                .filter_map(|(i, r)| (!stratified || r.y == y as f64).then_some(i))
                 .collect::<Vec<_>>();
             for i in (1..indices.len()).rev() {
                 let j = random(&mut seed) as usize % (i + 1);
@@ -531,9 +667,14 @@ fn folds(p: &Project, rows: &mut [Record]) -> Result<usize> {
         }
     }
     for fold in 1..=k {
-        for label in [0., 1.] {
-            if !rows.iter().any(|r| r.fold == fold && r.y == label) {
-                return Err(format!("第 {fold} 折缺少一类样本，请调整折表").into());
+        for label in 0..groups {
+            let group = |r: &&Record| !stratified || r.y == label as f64;
+            if !rows.iter().filter(group).any(|r| r.fold != fold)
+                || !rows
+                    .iter()
+                    .any(|r| r.fold == fold && (!p.binary() || r.y == label as f64))
+            {
+                return Err(format!("第 {fold} 折为空或缺少必要类别，请核查折表").into());
             }
         }
     }
@@ -542,7 +683,7 @@ fn folds(p: &Project, rows: &mut [Record]) -> Result<usize> {
 fn train(p: &Project, names: &[String], rows: &[Record], holdout: usize) -> TrainingData {
     let part = rows
         .iter()
-        .filter(|r| r.fold != holdout)
+        .filter(|r| holdout == 0 || r.fold != holdout)
         .collect::<Vec<_>>();
     let n = part.len() as f64;
     let positives = part.iter().map(|r| r.y).sum::<f64>();
@@ -580,8 +721,7 @@ struct Trained {
     report: serde_json::Value,
     oof: Vec<Vec<f64>>,
     full: Vec<Vec<f64>>,
-    auc: f64,
-    tss: f64,
+    metrics: evaluation::Measures,
 }
 fn build(
     p: &Project,
@@ -592,20 +732,45 @@ fn build(
     cache: &Cache,
 ) -> Result<Trained> {
     let ys = rows.iter().map(|r| r.y).collect::<Vec<_>>();
+    let classes = if p.factor() {
+        ys.iter().copied().fold(0., f64::max) as usize + 1
+    } else {
+        2
+    };
     let mut report = serde_json::Map::new();
     let mut oof = vec![];
     let mut full = vec![];
     let (mut fits, mut weights, mut selected) = (vec![], vec![], vec![]);
     for (id, algo) in p.models.iter().enumerate() {
-        let learner = |fold: usize| -> Result<Fitted> {
+        let mut tuning = Vec::new();
+        let mut learner = |fold: usize| -> Result<Fitted> {
+            let chosen;
+            let p = if p.tune {
+                let (params, record) = calibrate(p, algo, features, rows, fold, progress)?;
+                chosen = params;
+                tuning.push(record);
+                &chosen
+            } else {
+                p
+            };
             let data = train(p, features, rows, fold);
+            if !p.binary() {
+                return Ok(Fitted::outcome(
+                    algo,
+                    &data,
+                    &p.response,
+                    p.ridge,
+                    &p.tree,
+                    p.seed.wrapping_add(fold as u64),
+                )?);
+            }
             if algo == "MAXENT" {
                 if p.weights == "user" {
                     return Err("MAXENT 不支持用户指定样本权重".into());
                 }
                 let coords = rows
                     .iter()
-                    .filter(|r| r.fold != fold)
+                    .filter(|r| fold == 0 || r.fold != fold)
                     .map(|r| (r.lon, r.lat))
                     .collect::<Vec<_>>();
                 crate::maxent_runner::train(&data, &coords, &cache.path, progress)
@@ -630,28 +795,47 @@ fn build(
                 .filter(|(_, r)| r.fold == fold)
                 .collect::<Vec<_>>();
             let actual = test.iter().map(|(_, r)| r.y).collect::<Vec<_>>();
-            let predicted = if let Some(values) = cache.read(algo, fold, test.len()) {
-                progress.reused.fetch_add(1, Ordering::Relaxed);
-                values
-            } else {
-                let model = learner(fold)?;
-                let values = test
-                    .iter()
-                    .map(|(_, r)| model.predict(&r.x))
-                    .collect::<Vec<_>>();
-                if values.iter().any(|v| !(0. ..=1.).contains(v)) {
-                    return Err("模型预测无效".into());
-                }
-                cache.store(algo, fold, &values)?;
-                values
-            };
+            let predicted =
+                if let Some(values) = cache.read(algo, fold, test.len()).filter(|_| !p.tune) {
+                    progress.reused.fetch_add(1, Ordering::Relaxed);
+                    values
+                } else {
+                    let model = learner(fold)?;
+                    let values = test
+                        .iter()
+                        .map(|(_, r)| model.predict(&r.x))
+                        .collect::<Vec<_>>();
+                    if values
+                        .iter()
+                        .any(|v| !v.is_finite() || p.binary() && !(0. ..=1.).contains(v))
+                    {
+                        return Err("模型预测无效".into());
+                    }
+                    cache.store(algo, fold, &values)?;
+                    values
+                };
             for ((i, _), value) in test.iter().zip(&predicted) {
                 held[*i] = *value;
             }
-            validation.push(json!({"fold":fold,"n_train":rows.len()-test.len(),"n_test":actual.len(),"validation":evaluation::binary(&actual,&predicted,p.cutoff)?}));
+            validation.push(json!({"fold":fold,"n_train":rows.len()-test.len(),"n_test":actual.len(),"validation":p.measure(&actual,&predicted,classes)?}));
         }
-        let pooled = evaluation::binary(&ys, &held, p.cutoff)?;
-        let auc = pooled.raw["AUCroc"].ok_or("AUC 无效")?;
+        let test_y = rows
+            .iter()
+            .filter(|r| r.fold > 0)
+            .map(|r| r.y)
+            .collect::<Vec<_>>();
+        let test_scores = held
+            .iter()
+            .copied()
+            .filter(|x| x.is_finite())
+            .collect::<Vec<_>>();
+        let pooled = p.measure(&test_y, &test_scores, classes)?;
+        let measure = pooled["raw"][p.keys().0].as_f64().ok_or("评估分数无效")?;
+        let auc = if p.binary() || p.factor() {
+            measure
+        } else {
+            1. / (measure + 1e-12)
+        };
         if p.min_auc.is_none_or(|threshold| auc >= threshold) {
             selected.push(id);
             weights.push(auc)
@@ -659,10 +843,10 @@ fn build(
         progress.step(format!("{algo} 全数据拟合"))?;
         let fit = learner(0)?;
         let pred = rows.iter().map(|r| fit.predict(&r.x)).collect::<Vec<_>>();
-        let calibration = evaluation::binary(&ys, &pred, p.cutoff)?;
+        let calibration = p.measure(&ys, &pred, classes)?;
         report.insert(
             algo.clone(),
-            json!({"folds":validation,"out_of_fold":pooled,"calibration":calibration}),
+            json!({"tuning":tuning,"folds":validation,"out_of_fold":pooled,"calibration":calibration}),
         );
         fits.push(fit);
         oof.push(held);
@@ -680,16 +864,25 @@ fn build(
     let cuts = vec![p.cutoff; selected.len()];
     let mut ensemble_oof = vec![];
     for i in 0..rows.len() {
+        if rows[i].fold == 0 {
+            ensemble_oof.push(f64::NAN);
+            continue;
+        }
         let vals = selected.iter().map(|&j| oof[j][i]).collect::<Vec<_>>();
-        ensemble_oof.push(
-            ensemble::summarize(&vals, &weights, &cuts, None)?
-                .pick(&p.ensemble)
-                .ok_or("集成方法无效")?,
-        );
+        ensemble_oof.push(p.aggregate(&vals, &weights, &cuts)?);
     }
-    let scores = evaluation::binary(&ys, &ensemble_oof, p.cutoff)?;
-    let auc = scores.raw["AUCroc"].ok_or("AUC 无效")?;
-    let tss = scores.raw["TSS"].ok_or("TSS 无效")?;
+    let test_y = rows
+        .iter()
+        .filter(|r| r.fold > 0)
+        .map(|r| r.y)
+        .collect::<Vec<_>>();
+    let tested = ensemble_oof
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .collect::<Vec<_>>();
+    let scores = p.measure(&test_y, &tested, classes)?;
+    let metrics: evaluation::Measures = serde_json::from_value(scores["raw"].clone())?;
     report.insert("ensemble".into(),json!({"method":p.ensemble,"descriptive_pooled_scores":scores,"selection_uses_oof":p.min_auc.is_some()||p.ensemble=="EMwmean","included":selected.iter().map(|&i|p.models[i].as_str()).collect::<Vec<_>>()}));
     oof.push(ensemble_oof);
     let ranges = (0..features.len())
@@ -713,8 +906,7 @@ fn build(
         report: serde_json::Value::Object(report),
         oof,
         full,
-        auc,
-        tss,
+        metrics,
     })
 }
 
@@ -746,13 +938,13 @@ fn write_samples(dir: &Path, rows: &[Record], trained: &Trained) -> Result<()> {
             r.fold.to_string(),
         ];
         line.extend(r.x.iter().map(f64::to_string));
-        line.extend(
-            trained
-                .oof
-                .iter()
-                .chain(&trained.full)
-                .map(|pred| pred[i].to_string()),
-        );
+        line.extend(trained.oof.iter().chain(&trained.full).map(|pred| {
+            if pred[i].is_finite() {
+                pred[i].to_string()
+            } else {
+                String::new()
+            }
+        }));
         w.write_record(line)?;
     }
     w.flush()?;
@@ -778,6 +970,7 @@ fn project(
     }
     let g = &stack.grid;
     let mut baseline = now
+        .filter(|_| p.binary())
         .map(|d| Layer::open(&d.join("binary.tif")))
         .transpose()?;
     let mut mask = p.mask.as_deref().map(Layer::open).transpose()?;
@@ -786,22 +979,40 @@ fn project(
     }
     let compare = baseline.as_ref().is_some_and(|l| l.grid == *g);
     let mut products = model.names.clone();
-    products.extend(
-        [
-            "mean",
-            "median",
-            "weighted",
-            "committee",
-            "cv",
-            "lower",
-            "upper",
-            "probability",
-            "binary",
-            "filtered",
-            "clamping",
-        ]
-        .map(str::to_string),
-    );
+    if p.factor() {
+        products.extend(["mode", "frequency", "prediction", "clamping"].map(str::to_string))
+    } else if !p.binary() {
+        products.extend(
+            [
+                "mean",
+                "median",
+                "weighted",
+                "cv",
+                "lower",
+                "upper",
+                "prediction",
+                "clamping",
+            ]
+            .map(str::to_string),
+        )
+    } else {
+        products.extend(
+            [
+                "mean",
+                "median",
+                "weighted",
+                "committee",
+                "cv",
+                "lower",
+                "upper",
+                "probability",
+                "binary",
+                "filtered",
+                "clamping",
+            ]
+            .map(str::to_string),
+        );
+    }
     if compare {
         products.push("change".to_string())
     }
@@ -874,39 +1085,61 @@ fn project(
             for &i in &model.selected {
                 kept.push(scores[i])
             }
-            let e = ensemble::summarize(&kept, &model.weights, &cuts, ci)?;
-            let probability = e.pick(&p.ensemble).ok_or("集成方法无效")?;
-            let binary = evaluation::threshold(probability, p.cutoff, false);
+
             let clamped = x
                 .iter()
                 .zip(&model.ranges)
                 .filter(|(v, (a, b))| *v < a || *v > b)
                 .count() as f64;
-            scores.extend([
-                e.mean,
-                e.median,
-                e.weighted,
-                e.committee,
-                e.cv.unwrap_or(-9999.),
-                e.lower.unwrap_or(-9999.),
-                e.upper.unwrap_or(-9999.),
-                probability,
-                binary,
-                evaluation::threshold(probability, p.cutoff, true),
-                clamped,
-            ]);
-            if compare {
-                let v = baseline.as_mut().ok_or("基准栅格缺失")?.row(y)?[col];
-                if v.is_finite() {
-                    let delta = change.observe(v >= 0.5, binary >= 0.5);
-                    scores.push(delta as f64);
-                    let north = (g.y - y as f64 * g.dy).to_radians();
-                    let south = north - g.dy.to_radians();
-                    areas[(delta + 2) as usize] += 6371.0088f64.powi(2)
-                        * g.dx.to_radians()
-                        * (north.sin() - south.sin()).abs();
+            let probability = if p.factor() {
+                let (cls, frequency) =
+                    ensemble::vote(&kept.iter().map(|v| *v as usize).collect::<Vec<_>>())?;
+                scores.extend([cls as f64, frequency, cls as f64, clamped]);
+                cls as f64
+            } else {
+                let e = ensemble::statistics(&kept, &model.weights, &cuts, ci)?;
+                let probability = e.pick(&p.ensemble).ok_or("集成方法无效")?;
+                if !p.binary() {
+                    scores.extend([
+                        e.mean,
+                        e.median,
+                        e.weighted,
+                        e.cv.unwrap_or(-9999.),
+                        e.lower.unwrap_or(-9999.),
+                        e.upper.unwrap_or(-9999.),
+                        probability,
+                        clamped,
+                    ]);
+                } else {
+                    let binary = evaluation::threshold(probability, p.cutoff, false);
+                    scores.extend([
+                        e.mean,
+                        e.median,
+                        e.weighted,
+                        e.committee,
+                        e.cv.unwrap_or(-9999.),
+                        e.lower.unwrap_or(-9999.),
+                        e.upper.unwrap_or(-9999.),
+                        probability,
+                        binary,
+                        evaluation::threshold(probability, p.cutoff, true),
+                        clamped,
+                    ]);
+                    if compare {
+                        let v = baseline.as_mut().ok_or("基准栅格缺失")?.row(y)?[col];
+                        if v.is_finite() {
+                            let delta = change.observe(v >= 0.5, binary >= 0.5);
+                            scores.push(delta as f64);
+                            let north = (g.y - y as f64 * g.dy).to_radians();
+                            let south = north - g.dy.to_radians();
+                            areas[(delta + 2) as usize] += 6371.0088f64.powi(2)
+                                * g.dx.to_radians()
+                                * (north.sin() - south.sin()).abs();
+                        }
+                    }
                 }
-            }
+                probability
+            };
             for (i, &s) in scores.iter().enumerate() {
                 if !(s as f32).is_finite() {
                     return Err("SDMFLOW_NONFINITE_PROJECTION".into());
@@ -914,6 +1147,13 @@ fn project(
                 rows[i][col] = s as f32
             }
             if y % stride == 0 && col % stride as usize == 0 {
+                let probability = if p.binary() {
+                    probability
+                } else if p.factor() {
+                    (probability + 1.) / (probability + 2.)
+                } else {
+                    probability.max(0.) / (1. + probability.max(0.))
+                };
                 let tone = |a: f64, b: f64| (a + probability * (b - a)).round() as u32;
                 colors[(y / stride) as usize * width + col / stride as usize] =
                     tone(247., 6.) << 16 | tone(239., 102.) << 8 | tone(197., 94.);
@@ -965,13 +1205,24 @@ pub fn run_with(p: &Project, out: &Path, progress: &Progress) -> Result<Summary>
     if out.try_exists()? {
         return Err("结果目录已存在，请选择新位置".into());
     }
+    if p.pa_repetitions > 1 || p.cv_repetitions > 1 {
+        return repeats(p, out, progress);
+    }
+    run_one(p, out, out, progress)
+}
+fn run_one(p: &Project, out: &Path, cache_location: &Path, progress: &Progress) -> Result<Summary> {
+    progress.reused.store(0, Ordering::Relaxed);
     let hashes = sources(p)?;
-    let cache = Cache::new(out, p, &hashes)?;
+    let cache = Cache::new(cache_location, p, &hashes)?;
     progress.step("提取环境变量与采样")?;
     let mut data = Data::open(&p.layers)?;
     let mut dropped = Vec::new();
     let mut rows = sample(p, &mut data, &mut dropped, progress)?;
-    let n_pres = rows.iter().filter(|r| r.y == 1.).count();
+    let n_pres = if p.binary() {
+        rows.iter().filter(|r| r.y == 1.).count()
+    } else {
+        0
+    };
     let k = folds(p, &mut rows)?;
     let mut trained = build(p, &rows, &data.names, k, progress, &cache)?;
     drop(data);
@@ -1016,6 +1267,10 @@ pub fn run_with(p: &Project, out: &Path, progress: &Progress) -> Result<Summary>
             progress,
         )?;
     }
+    progress.step("生成模型诊断与图表")?;
+    figures::write_all(p, &stage, &rows, &trained)?;
+    let model_sha = checksum(&stage.join("models.json"))?;
+    let project_sha = checksum(&stage.join("project.json"))?;
     progress.step("复核输入与产物")?;
     if hashes != sources(p)? {
         return Err("SDMFLOW_SOURCE_CHANGED".into());
@@ -1023,16 +1278,15 @@ pub fn run_with(p: &Project, out: &Path, progress: &Progress) -> Result<Summary>
     fs::write(
         stage.join("audit.json"),
         serde_json::to_vec_pretty(
-            &json!({"reused_folds":progress.reused.load(Ordering::Relaxed),"input_sha256":hashes,"excluded":dropped,"n_presences":n_pres,
-        "n_negative":rows.len()-n_pres,"requested_background":if p.response=="presence"{Some(p.background)}else{None},"folds":k,"status":"complete"}),
+            &json!({"model_sha256":model_sha,"project_sha256":project_sha,"reused_folds":progress.reused.load(Ordering::Relaxed),"input_sha256":hashes,"excluded":dropped,"n_observations":rows.len(),"n_presences":p.binary().then_some(n_pres),
+        "n_negative":p.binary().then_some(rows.len()-n_pres),"requested_background":if p.response=="presence"{Some(p.background)}else{None},"folds":k,"status":"complete"}),
         )?,
     )?;
     fs::rename(&stage, out)?;
     Ok(Summary {
         presences: n_pres,
         background: rows.len() - n_pres,
-        auc: trained.auc,
-        tss: trained.tss,
+        metrics: trained.metrics,
         width: preview.width,
         height: preview.height,
         preview: preview.colors,
@@ -1102,6 +1356,7 @@ impl Cache {
             include_bytes!("../../sdmflow-engine/src/models.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/model_glm.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/trees.rs").as_slice(),
+            include_bytes!("../../sdmflow-engine/src/outcomes.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/splines.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/entropy.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/net.rs").as_slice(),
@@ -1147,7 +1402,7 @@ impl Cache {
             .chunks_exact(8)
             .map(|v| f64::from_le_bytes(v.try_into().expect("8 bytes")))
             .collect::<Vec<_>>();
-        (values.len() == count && values.iter().all(|x| (0. ..=1.).contains(x))).then_some(values)
+        (values.len() == count && values.iter().all(|x| x.is_finite())).then_some(values)
     }
     fn store(&self, algo: &str, fold: usize, values: &[f64]) -> Result<()> {
         let path = self.path.join(format!("{algo}-{fold}.bin"));
@@ -1194,18 +1449,27 @@ fn analysis(
     let mut curve = csv::Writer::from_path(stage.join("curves.csv"))?;
     curve.write_record(["model", "variable", "value", "prediction"])?;
     let mut report = String::from("# Sdmflow 建模记录\n\n");
-    report.push_str(&format!("{} 个有效样本，{} 个环境变量。交叉验证使用 {}。集成方法为 {}。分值表示模型相对适生性。\n\n",samples.len(),model.variables.len(),p.cv,p.ensemble));
-    report.push_str("| 模型 | 折外 AUC | 折外 TSS | 纳入集成 |\n|---|---:|---:|---|\n");
+    report.push_str(&format!("{} 个有效样本，{} 个环境变量。交叉验证使用 {}。集成方法为 {}。请按响应类型解释预测结果。\n\n",samples.len(),model.variables.len(),p.cv,p.ensemble));
+    let (key1, key2) = p.keys();
+    report.push_str(&format!(
+        "| 模型 | 折外 {key1} | 折外 {key2} | 纳入集成 |\n|---|---:|---:|---|\n"
+    ));
     let means = (0..model.variables.len())
         .map(|j| samples.iter().map(|r| r.x[j]).sum::<f64>() / samples.len() as f64)
         .collect::<Vec<_>>();
     for (idx, fit) in model.fits.iter().enumerate() {
         let name = &model.names[idx];
         let metrics = &trained.report[name]["out_of_fold"]["raw"];
+        let display = |key: &str| {
+            metrics[key]
+                .as_f64()
+                .map(|v| format!("{v:.5}"))
+                .unwrap_or_else(|| "NA".to_string())
+        };
         report.push_str(&format!(
-            "| {name} | {:.5} | {:.5} | {} |\n",
-            metrics["AUCroc"].as_f64().ok_or("缺少 AUC")?,
-            metrics["TSS"].as_f64().ok_or("缺少 TSS")?,
+            "| {name} | {} | {} | {} |\n",
+            display(key1),
+            display(key2),
             if model.selected.contains(&idx) {
                 "是"
             } else {
@@ -1246,8 +1510,287 @@ fn analysis(
     }
     imp.flush()?;
     curve.flush()?;
-    report.push_str(&format!("\n二值阈值为 {}。置换重要性重复 {} 次，计算原始预测与置换后预测的相关系数并用 1 减去该值。其他变量固定在全样本均值时生成响应曲线。\n\n",p.cutoff,p.importance_reps));
-    report.push_str("该评估使用折外预测。若使用折外指标筛选模型或加权，集成指标仅供描述，独立验证仍需另设测试集。范围变化基于两期共同有效区域，面积按球面近似计算。\n");
+    report.push_str(&format!(
+        "\n响应类型为 {}，置换重复 {} 次。曲线将其他变量固定在训练样本均值。\n",
+        p.response, p.importance_reps
+    ));
+    if p.binary() {
+        report.push_str(&format!("\n二值阈值为 {}。若使用折外指标筛选模型或加权，集成指标仅供描述。范围变化基于两期共同有效区域，面积按球面近似计算。\n",p.cutoff));
+    } else if p.factor() {
+        report.push_str("\n类别编号从 0 开始。折外评价为宏平均，未定义的指标保留 NA。频率栅格为获选类别的模型票数占比。\n");
+    }
     fs::write(stage.join("report.md"), report)?;
     Ok(())
+}
+
+fn calibrate(
+    p: &Project,
+    algo: &str,
+    features: &[String],
+    rows: &[Record],
+    excluded: usize,
+    progress: &Progress,
+) -> Result<(Project, serde_json::Value)> {
+    let values = match algo {
+        "GLM" => vec![0.01, 0.1, 1., 10.],
+        "SRE" => vec![0., 0.025, 0.05, 0.1],
+        "CTA" => vec![0.001, 0.01, 0.05],
+        "GBM" => vec![1., 2., 4.],
+        "RF" | "RFd" | "XGBOOST" => vec![3., 6., 10.],
+        _ => return Ok((p.clone(), json!({"holdout":excluded,"strategy":"fixed"}))),
+    };
+    let mut inner = rows
+        .iter()
+        .filter(|r| excluded == 0 || r.fold != excluded)
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut cfg = p.clone();
+    let groups = if p.factor() || p.binary() {
+        1 + inner.iter().map(|r| r.y as usize).max().unwrap_or(0)
+    } else {
+        1
+    };
+    let smallest = (0..groups)
+        .map(|i| {
+            inner
+                .iter()
+                .filter(|r| groups == 1 || r.y as usize == i)
+                .count()
+        })
+        .min()
+        .unwrap_or(0);
+    if smallest < 2 {
+        return Err("无法在训练折内形成至少两组样本，请关闭调参或补充数据".into());
+    }
+    cfg.folds = 3.min(smallest);
+    cfg.cv = "kfold".into();
+    cfg.seed = p.seed.wrapping_add(31 * excluded as u64).max(1);
+    let k = folds(&cfg, &mut inner)?;
+    let mut candidates = Vec::new();
+    let mut best = None;
+    let mut quality = f64::NEG_INFINITY;
+    for value in values {
+        progress.step(format!("内层调参 {algo}  外折 {excluded}  参数值 {value}"))?;
+        let mut candidate = cfg.clone();
+        match algo {
+            "GLM" => candidate.ridge = value,
+            "SRE" => candidate.sre_quantile = value,
+            "CTA" => candidate.tree.cta_cp = value,
+            "GBM" => candidate.tree.gbm_depth = value as usize,
+            _ => candidate.tree.depth = value as usize,
+        }
+        let mut held = vec![0.; inner.len()];
+        let mut failure = None;
+        for fold in 1..=k {
+            progress.check()?;
+            let training = train(&candidate, features, &inner, fold);
+            let model = if candidate.binary() {
+                Fitted::configured(
+                    algo,
+                    &training,
+                    candidate.ridge,
+                    candidate.sre_quantile,
+                    &candidate.tree,
+                    cfg.seed.wrapping_add(fold as u64),
+                )
+            } else {
+                Fitted::outcome(
+                    algo,
+                    &training,
+                    &candidate.response,
+                    candidate.ridge,
+                    &candidate.tree,
+                    cfg.seed.wrapping_add(fold as u64),
+                )
+            };
+            match model {
+                Ok(model) => {
+                    for (i, r) in inner.iter().enumerate().filter(|(_, r)| r.fold == fold) {
+                        held[i] = model.predict(&r.x);
+                    }
+                }
+                Err(e) => {
+                    failure = Some(e);
+                    break;
+                }
+            }
+        }
+        if let Some(error) = failure {
+            candidates.push(json!({"value":value,"error":error}));
+            continue;
+        }
+        let actual = inner.iter().map(|v| v.y).collect::<Vec<_>>();
+        let key = p.keys().0;
+        let score = p.measure(&actual, &held, groups)?["raw"][key]
+            .as_f64()
+            .ok_or("调参指标缺失")?;
+        candidates.push(json!({"value":value,"score":score}));
+        let utility = if key == "RMSE" { -score } else { score };
+        if utility > quality + 1e-12 {
+            best = Some((value, candidate));
+            quality = utility;
+        }
+    }
+    let (chosen, mut config) = best.ok_or("内层候选模型全部失败")?;
+    config.seed = p.seed;
+    Ok((
+        config,
+        json!({"holdout":excluded,"n_train":inner.len(),"folds":k,"metric":p.keys().0,"candidates":candidates,"chosen":chosen}),
+    ))
+}
+
+fn repeats(p: &Project, out: &Path, progress: &Progress) -> Result<Summary> {
+    let stage = out.with_file_name(format!(
+        ".partial-batch-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    fs::create_dir(&stage)?;
+    let mut index = Vec::new();
+    let mut summary = None;
+
+    for pa in 0..p.pa_repetitions {
+        for cv in 0..p.cv_repetitions {
+            progress.check()?;
+            let directory = format!("PA{}_RUN{}", pa + 1, cv + 1);
+            let mut job = p.clone();
+            job.cv_repetitions = 1;
+            job.pa_repetitions = 1;
+            job.pa_seed = Some(
+                p.pa_seed
+                    .unwrap_or(p.seed)
+                    .wrapping_add(pa as u64 * 1009)
+                    .max(1),
+            );
+            job.seed = p.seed.wrapping_add(cv as u64 * 10007).max(1);
+            let name = stage.join(&directory);
+            let job_summary = run_one(&job, &name, out, progress)?;
+            let item = json!({"directory":directory,"pa":pa+1,"cv":cv+1,"metrics":job_summary.metrics,"seed":job.seed,"background_seed":job.pa_seed});
+            index.push(item);
+
+            summary = Some(job_summary);
+        }
+    }
+    fs::write(stage.join("runs.json"), serde_json::to_vec_pretty(&index)?)?;
+    fs::write(stage.join("project.json"), serde_json::to_vec_pretty(p)?)?;
+    let mut s = summary.ok_or("空的重复任务")?;
+    for (name, value) in &mut s.metrics {
+        let v = index
+            .iter()
+            .filter_map(|item| item["metrics"][name].as_f64())
+            .collect::<Vec<_>>();
+        *value = (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64);
+    }
+    let mut w = csv::Writer::from_path(stage.join("summary.csv"))?;
+    w.write_record(["pa", "cv", "metric", "value"])?;
+    for row in &index {
+        for metric in s.metrics.keys() {
+            w.serialize((
+                row["pa"].as_u64(),
+                row["cv"].as_u64(),
+                metric,
+                row["metrics"][metric].as_f64(),
+            ))?;
+        }
+    }
+    w.flush()?;
+    drop(w);
+    fs::write(stage.join("report.md"),format!("# 重复任务\n\n已运行 {} 个伪缺失样本集，每组 {} 次交叉验证。每次任务目录均保存独立结果。summary.csv 是逐次评分，窗口显示跨任务平均指标和最后一次的栅格缩略图。\n",p.pa_repetitions,p.cv_repetitions))?;
+    progress.check()?;
+    fs::rename(stage, out)?;
+    Ok(s)
+}
+
+pub fn forecast(
+    previous: &Path,
+    layers: &[PathBuf],
+    out: &Path,
+    progress: &Progress,
+) -> Result<Summary> {
+    progress.step("检查已保存的模型和变量顺序")?;
+    if out.try_exists()? {
+        return Err("输出文件夹已存在".into());
+    }
+    let audit_file = previous.join("audit.json");
+    let model_file = previous.join("models.json");
+    let project_file = previous.join("project.json");
+    if fs::metadata(&audit_file)?.len() > 64 * 1024 * 1024
+        || fs::metadata(&model_file)?.len() > 512 * 1024 * 1024
+    {
+        return Err("模型文件过大".into());
+    }
+    let audit: serde_json::Value = serde_json::from_slice(&fs::read(audit_file)?)?;
+    if audit["status"] != "complete"
+        || audit["model_sha256"] != checksum(&model_file)?
+        || audit["project_sha256"] != checksum(&project_file)?
+    {
+        return Err("SDMFLOW_CHECKSUM: 模型或工程文件发生改变".into());
+    }
+    let mut p = Project::load(&project_file)?;
+    let model: Bundle = serde_json::from_slice(&fs::read(model_file)?)?;
+    if model.version != 1
+        || model.names != p.models
+        || model.names.len() != model.fits.len()
+        || model.variables.len() != model.ranges.len()
+        || model.selected.is_empty()
+        || model.selected.len() != model.weights.len()
+        || model.selected.iter().any(|&i| i >= model.fits.len())
+    {
+        return Err("SDMFLOW_MODEL_FORMAT".into());
+    }
+    let path = out.with_file_name(format!(
+        ".partial-forecast-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    let mut sorted = vec![];
+    for name in &model.variables {
+        let file = layers
+            .iter()
+            .find(|file| file.file_stem().and_then(|s| s.to_str()) == Some(name))
+            .ok_or_else(|| format!("缺少变量 {name}"))?;
+        sorted.push(file.clone());
+    }
+    if sorted.len() != layers.len() {
+        return Err("变量个数不匹配".into());
+    }
+    fs::create_dir(&path)?;
+    p.mask = None;
+    let base = previous.join("current");
+    let view = project(
+        &p,
+        &model,
+        &sorted,
+        &path.join("current"),
+        if base.join("binary.tif").is_file() {
+            Some(base.as_path())
+        } else {
+            None
+        },
+        progress,
+    )?;
+    let digests = sorted
+        .iter()
+        .map(|p| checksum(p))
+        .collect::<Result<Vec<_>>>()?;
+    fs::write(
+        path.join("forecast.json"),
+        serde_json::to_vec_pretty(
+            &json!({"layers":sorted,"sha256":digests,"trained_model":audit["model_sha256"],"status":"complete"}),
+        )?,
+    )?;
+    progress.check()?;
+    fs::rename(path, out)?;
+    Ok(Summary {
+        presences: 0,
+        background: 0,
+        metrics: BTreeMap::new(),
+        width: view.width,
+        height: view.height,
+        preview: view.colors,
+    })
 }

@@ -51,10 +51,22 @@ pub fn summarize(
     cuts: &[f64],
     ci: Option<f64>,
 ) -> Result<Estimates, String> {
+    if p.iter().any(|v| !(0. ..=1.).contains(v)) {
+        return Err("SDMFLOW_INVALID_PROBABILITY".into());
+    }
+    statistics(p, weights, cuts, ci)
+}
+pub fn statistics(
+    p: &[f64],
+    weights: &[f64],
+    cuts: &[f64],
+    ci: Option<f64>,
+) -> Result<Estimates, String> {
     if p.is_empty()
         || p.len() != weights.len()
         || p.len() != cuts.len()
-        || p.iter().chain(cuts).any(|v| !(0. ..=1.).contains(v))
+        || p.iter().any(|v| !v.is_finite())
+        || cuts.iter().any(|v| !(0. ..=1.).contains(v))
         || weights.iter().any(|&v| !v.is_finite() || v < 0.)
     {
         return Err("SDMFLOW_INVALID_ENSEMBLE".into());

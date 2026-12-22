@@ -39,6 +39,7 @@ pub struct Spline {
     bounds: Vec<(f64, f64)>,
     #[serde(rename = "spline_type")]
     kind: String,
+    family: String,
 }
 
 fn dot(a: &[f64], b: &[f64]) -> f64 {
@@ -191,6 +192,9 @@ fn mars(x: &[Vec<f64>], y: &[f64], weight: &[f64], discriminant: bool) -> Result
 
 impl Spline {
     pub fn fit(data: &TrainingData, kind: &str, smooth: f64) -> Result<Self> {
+        Self::family(data, kind, smooth, "binary")
+    }
+    pub fn family(data: &TrainingData, kind: &str, smooth: f64, family: &str) -> Result<Self> {
         let scale = Standard::learn(&data.features)?;
         let n = data.n_samples();
         let p = data.n_features();
@@ -220,6 +224,8 @@ impl Spline {
                 }
                 blocks.push(offset);
             }
+        } else if kind == "GLM" {
+            basis.extend((0..p).map(Term::Linear));
         } else {
             basis = mars(&x, y, &weights, kind == "FDA")?;
         }
@@ -228,7 +234,11 @@ impl Spline {
             return Err("SDMFLOW_SPLINE_MEMORY".into());
         }
         let a = design(&x, &basis);
-        let mut penalty = DMatrix::<f64>::identity(m, m) * 1e-6;
+        let mut penalty =
+            DMatrix::<f64>::identity(m, m) * if kind == "GLM" { smooth } else { 1e-6 };
+        if kind == "GLM" {
+            penalty[(0, 0)] = 0.;
+        }
         if gam {
             for index in blocks {
                 for k in index..index + 8 {
@@ -240,7 +250,9 @@ impl Spline {
                 }
             }
         }
-        let coef = if kind == "FDA" {
+        let coef = if family == "abundance" {
+            solve(&a, y, &weights, &penalty)?
+        } else if kind == "FDA" {
             let b = solve(&a, y, &weights, &penalty)?;
             let scores = &a * &b;
             let mut size = [0.; 2];
@@ -263,14 +275,25 @@ impl Spline {
             b
         } else {
             let mut b = DVector::<f64>::zeros(m);
+            if family == "count" {
+                b[0] = (y.iter().sum::<f64>() / n as f64).max(1e-8).ln()
+            }
             let mut converged = false;
             for _ in 0..120 {
                 let eta = &a * &b;
                 let mut z = vec![0.; n];
                 let mut w = vec![0.; n];
                 for i in 0..n {
-                    let mu = logistic(eta[i]).clamp(1e-10, 1. - 1e-10);
-                    let var = mu * (1. - mu);
+                    let mu = if family == "count" {
+                        eta[i].clamp(-30., 30.).exp()
+                    } else {
+                        logistic(eta[i]).clamp(1e-10, 1. - 1e-10)
+                    };
+                    let var = if family == "count" {
+                        mu
+                    } else {
+                        mu * (1. - mu)
+                    };
                     z[i] = eta[i] + (y[i] - mu) / var;
                     w[i] = var * weights[i];
                 }
@@ -293,6 +316,7 @@ impl Spline {
             coefficients: coef.as_slice().to_vec(),
             bounds,
             kind: kind.into(),
+            family: family.into(),
         })
     }
     pub fn predict(&self, values: &[f64]) -> f64 {
@@ -305,12 +329,16 @@ impl Spline {
                 *x = x.clamp(a, b)
             }
         }
-        logistic(
-            self.terms
-                .iter()
-                .zip(&self.coefficients)
-                .map(|(term, b)| term.value(&row) * b)
-                .sum(),
-        )
+        let eta = self
+            .terms
+            .iter()
+            .zip(&self.coefficients)
+            .map(|(t, b)| t.value(&row) * b)
+            .sum::<f64>();
+        match self.family.as_str() {
+            "count" => eta.exp(),
+            "abundance" => eta,
+            _ => logistic(eta),
+        }
     }
 }

@@ -23,8 +23,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub struct Summary {
     pub presences: usize,
     pub background: usize,
-    pub auc: f64,
-    pub tss: f64,
+    pub metrics: sdmflow_engine::evaluation::Measures,
     pub width: usize,
     pub height: usize,
     pub preview: Vec<u32>,
@@ -560,8 +559,12 @@ pub fn run(csv: &Path, paths: &[PathBuf], out: &Path) -> Result<Summary> {
         Ok(Summary {
             presences: ids.len(),
             background: samples.len() - ids.len(),
-            auc: metrics.auc,
-            tss: metrics.tss,
+            metrics: [
+                ("AUCroc".into(), Some(metrics.auc)),
+                ("TSS".into(), Some(metrics.tss)),
+            ]
+            .into_iter()
+            .collect(),
             width,
             height,
             preview,

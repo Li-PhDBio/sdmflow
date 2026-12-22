@@ -78,9 +78,26 @@ impl Standard {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum Fitted {
-    GLM { scale: Standard, model: GlmModel },
+    GLM {
+        scale: Standard,
+        model: GlmModel,
+    },
     SRE(Envelope),
     Trees(crate::trees::Trees),
+    Classifier(crate::outcomes::ClassTree),
+    Categories {
+        ordered: bool,
+        children: Vec<Fitted>,
+    },
+    ContinuousTrees {
+        tree: crate::trees::Trees,
+        bounded: bool,
+    },
+    ContinuousNet {
+        model: crate::net::Network,
+        low: f64,
+        high: f64,
+    },
     Maxent(crate::maxent::Maxent),
     Spline(crate::splines::Spline),
     MaximumEntropy(crate::entropy::MaximumEntropy),
@@ -185,6 +202,39 @@ impl Fitted {
             }
             Self::SRE(e) => e.predict(x),
             Self::Trees(t) => t.predict(x),
+            Self::Classifier(t) => t.predict(x) as f64,
+            Self::ContinuousTrees { tree, bounded } => {
+                let v = tree.predict(x).max(0.);
+                if *bounded {
+                    v.min(1.)
+                } else {
+                    v
+                }
+            }
+            Self::ContinuousNet { model, low, high } => low + (high - low) * model.predict(x),
+            Self::Categories { ordered, children } => {
+                let mut scores = Vec::with_capacity(children.len() + 1);
+                let mut previous = 1f64;
+                for fit in children {
+                    let value = fit.predict(x);
+                    if *ordered {
+                        let v = value.min(previous);
+                        scores.push(previous - v);
+                        previous = v;
+                    } else {
+                        scores.push(value);
+                    }
+                }
+                if *ordered {
+                    scores.push(previous)
+                }
+                scores
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .max_by(|(_, a), (_, b)| a.total_cmp(b))
+                    .map_or(f64::NAN, |(i, _)| i as f64)
+            }
             Self::Maxent(m) => m.predict(x),
             Self::Spline(t) => t.predict(x),
             Self::MaximumEntropy(t) => t.predict(x),

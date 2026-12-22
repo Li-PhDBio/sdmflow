@@ -44,7 +44,7 @@ impl Default for TreeOptions {
     }
 }
 impl TreeOptions {
-    fn validate(&self, p: usize) -> Result<(), String> {
+    pub(crate) fn validate(&self, p: usize) -> Result<(), String> {
         if !(1..=30).contains(&self.cta_depth)
             || self.cta_min_split < 2
             || self.cta_min_leaf == 0
@@ -245,6 +245,8 @@ pub struct Trees {
     options: TreeOptions,
     features: usize,
     base: Option<f64>,
+    #[serde(default)]
+    numeric: bool,
     forest: Vec<Node>,
 }
 fn logistic(x: f64) -> f64 {
@@ -256,6 +258,23 @@ impl Trees {
         d: &TrainingData,
         opt: &TreeOptions,
         seed: u64,
+    ) -> Result<Self, String> {
+        Self::fit(name, d, opt, seed, false)
+    }
+    pub(crate) fn regression(
+        name: &str,
+        d: &TrainingData,
+        opt: &TreeOptions,
+        seed: u64,
+    ) -> Result<Self, String> {
+        Self::fit(name, d, opt, seed, true)
+    }
+    fn fit(
+        name: &str,
+        d: &TrainingData,
+        opt: &TreeOptions,
+        seed: u64,
+        numeric: bool,
     ) -> Result<Self, String> {
         let p = d.n_features();
         let n = d.n_samples();
@@ -308,7 +327,7 @@ impl Trees {
                     _ => (0..n).map(|_| rng.index(n)).collect(),
                 };
                 let mut tree = criterion.fit(&mut rng, &mut indices, 0);
-                if cta {
+                if cta && !numeric {
                     let pos = target.iter().sum::<f64>();
                     tree.prune(
                         &d.features,
@@ -324,7 +343,11 @@ impl Trees {
             let second = name == "XGBOOST";
             let pi =
                 (target.iter().sum::<f64>() / weights.iter().sum::<f64>()).clamp(1e-8, 1. - 1e-8);
-            let initial = (pi / (1. - pi)).ln();
+            let initial = if numeric {
+                target.iter().sum::<f64>() / weights.iter().sum::<f64>()
+            } else {
+                (pi / (1. - pi)).ln()
+            };
             base = Some(initial);
             let mut eta = vec![initial; n];
             let fraction = if second {
@@ -342,9 +365,13 @@ impl Trees {
                 let mut gradient = Vec::with_capacity(n);
                 let mut hessian = Vec::with_capacity(n);
                 for i in 0..n {
-                    let mu = logistic(eta[i]);
+                    let mu = if numeric { eta[i] } else { logistic(eta[i]) };
                     gradient.push(weights[i] * (d.labels[i] - mu));
-                    hessian.push(weights[i] * (mu * (1. - mu)).max(1e-8));
+                    hessian.push(if numeric {
+                        weights[i]
+                    } else {
+                        weights[i] * (mu * (1. - mu)).max(1e-8)
+                    });
                 }
                 rng.shuffle(&mut rows);
                 let criterion = Criterion {
@@ -380,6 +407,7 @@ impl Trees {
             options: opt.clone(),
             features: p,
             base,
+            numeric,
             forest,
         })
     }
@@ -388,6 +416,18 @@ impl Trees {
             return f64::NAN;
         }
         let s = self.forest.iter().map(|t| t.value(x)).sum::<f64>();
+        if self.numeric {
+            return match self.base {
+                Some(v) => {
+                    v + s * if self.algorithm == "GBM" {
+                        self.options.gbm_shrinkage
+                    } else {
+                        self.options.shrinkage
+                    }
+                }
+                None => s / self.forest.len() as f64,
+            };
+        }
         match self.base {
             Some(start) => logistic(
                 start

@@ -1,0 +1,301 @@
+use super::{evaluation, fs, Path, Project, Record, Result, Trained};
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+const CSS: &str = r#"
+body{font:16px/1.6 "Microsoft YaHei UI","Segoe UI",sans-serif;color:#182e35;margin:0 auto;max-width:1160px;background:#f6f6f0;padding:34px}
+header{background:#17343d;color:#f5f4eb;padding:26px 32px;border-top:6px solid #ddb165}
+header b{color:#afdfcd;letter-spacing:.12em}
+h1{font-size:29px;margin:.35em 0}h2{font-size:21px}p{max-width:78ch}
+section,details{background:white;padding:18px 24px;margin:18px 0;break-inside:avoid}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px 25px}
+summary{cursor:pointer;font-size:18px;font-weight:bold;color:#146258}
+table{border-collapse:collapse;font-variant-numeric:tabular-nums;width:100%}
+th,td{text-align:right;border-bottom:1px solid #dae2df;padding:.45em}
+td:first-child,th:first-child{text-align:left}
+svg{width:100%;height:auto;display:block;font:12px "Segoe UI",sans-serif;fill:#445861}
+small{color:#52686b}figure{margin:0}figcaption{color:#135d5a;font-weight:600}
+@media print{body{background:white;padding:0}details>summary{list-style:none}details:not([open])>*{display:block}}
+"#;
+fn esc(v: &str) -> String {
+    v.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+fn fmt(x: &serde_json::Value) -> String {
+    x.as_f64()
+        .map(|v| format!("{v:.4}"))
+        .unwrap_or_else(|| "NA".into())
+}
+fn boxplot(groups: &[(String, Vec<f64>)]) -> String {
+    let width = 560;
+    let h = groups.len() * 32 + 42;
+    let min = groups
+        .iter()
+        .flat_map(|g| g.1.iter().copied())
+        .fold(f64::INFINITY, f64::min);
+    let max = groups
+        .iter()
+        .flat_map(|g| g.1.iter().copied())
+        .fold(f64::NEG_INFINITY, f64::max);
+    if !min.is_finite() {
+        return "<small>无有效记录</small>".into();
+    }
+    let x = |v: f64| {
+        if max == min {
+            300.
+        } else {
+            120. + 370. * (v - min) / (max - min)
+        }
+    };
+    let mut s = format!(r#"<svg viewBox="0 0 {width} {h}" role="img">"#);
+    for (idx, (name, v)) in groups.iter().enumerate() {
+        let y = idx * 32 + 18;
+        let short = name.chars().take(13).collect::<String>();
+        let _ = write!(
+            s,
+            r#"<text x="1" y="{}"><title>{}</title>{}</text>"#,
+            y + 4,
+            esc(name),
+            esc(&short)
+        );
+        if v.is_empty() {
+            continue;
+        }
+        let mut v = v.clone();
+        v.sort_by(f64::total_cmp);
+        let (l, r) = (x(v[0]), x(v[v.len() - 1]));
+        let a = x(evaluation::quantile(&v, 0.25));
+        let b = x(evaluation::quantile(&v, 0.75));
+        let m = x(evaluation::quantile(&v, 0.5));
+        let mean = v.iter().sum::<f64>() / v.len() as f64;
+        let _ = write!(
+            s,
+            r##"<path stroke="#709b94" d="M{l:.2} {y} H{r:.2}"/><rect x="{a:.2}" y="{}" width="{:.2}" height="16" fill="#c8e6dc"/><path stroke="#15685f" stroke-width="2" d="M{m:.2} {}v16"/><circle r="4" cx="{:.2}" cy="{y}" fill="#bf6a27"><title>{mean:.5}</title></circle><text x="499" y="{}">{mean:.4}</text>"##,
+            y - 8,
+            (b - a).max(1.),
+            y - 8,
+            x(mean),
+            y + 4
+        );
+    }
+    let _ = write!(
+        s,
+        r#"<text x="112" y="{}">{min:.3}</text><text x="478" y="{}">{max:.3}</text></svg>"#,
+        h - 7,
+        h - 7
+    );
+    s
+}
+fn line(points: &[(f64, f64)], dots: bool) -> String {
+    let mut minx = f64::INFINITY;
+    let mut miny = minx;
+    let mut maxx = f64::NEG_INFINITY;
+    let mut maxy = maxx;
+    for &(x, y) in points {
+        minx = minx.min(x);
+        maxx = maxx.max(x);
+        miny = miny.min(y);
+        maxy = maxy.max(y);
+    }
+    if !minx.is_finite() {
+        return "<small>无有效记录</small>".into();
+    }
+    let project = |(x, y): (f64, f64)| {
+        (
+            58. + 312. * (x - minx) / (maxx - minx).max(1e-15),
+            155. - 132. * (y - miny) / (maxy - miny).max(1e-15),
+        )
+    };
+    let mut s = format!(
+        r##"<svg viewBox="0 0 416 195"><path d="M58 18V155H374" fill="none" stroke="#7b918d"/><text x="0" y="25">{maxy:.3}</text><text x="0" y="153">{miny:.3}</text><text x="55" y="177">{minx:.3}</text><text text-anchor="end" x="385" y="177">{maxx:.3}</text>"##
+    );
+    if dots {
+        for &pair in points.iter().step_by(points.len().div_ceil(450).max(1)) {
+            let (x, y) = project(pair);
+            let _ = write!(
+                s,
+                r##"<circle cx="{x:.2}" cy="{y:.2}" r="1.8" fill="#197669" opacity=".42"/>"##
+            );
+        }
+    } else {
+        s.push_str(r##"<polyline fill="none" stroke="#14796f" stroke-width="2.4" points=""##);
+        for &pair in points {
+            let (x, y) = project(pair);
+            let _ = write!(s, "{x:.2},{y:.2} ");
+        }
+        s.push_str("\"/>");
+    }
+    s.push_str("</svg>");
+    s
+}
+
+pub(super) fn write_all(p: &Project, root: &Path, rows: &[Record], fit: &Trained) -> Result<()> {
+    let names = &fit.bundle.names;
+    let mut doc = format!(
+        r#"<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline'"><title>Sdmflow 本地结果</title><style>{CSS}</style><header><b>SDMFLOW &nbsp; / &nbsp; MODEL RESULTS</b><h1>物种分布建模结果</h1><p>{} 条记录　{} 个环境变量　{} 个模型　{} 个投影情景</p><span>{}　·　{}　·　{}　·　seed {}</span></header>"#,
+        rows.len(),
+        fit.bundle.variables.len(),
+        names.len(),
+        p.scenarios.len(),
+        esc(&p.response),
+        esc(&p.cv),
+        esc(&p.ensemble),
+        p.seed
+    );
+    let (a, b) = p.keys();
+    let _=write!(doc,"<section><h2>折外评估</h2><table><tr><th>模型</th><th>{a}</th><th>{b}</th><th>参与集成</th></tr>");
+    for (i, name) in names.iter().enumerate() {
+        let scores = &fit.report[name]["out_of_fold"]["raw"];
+        let _ = write!(
+            doc,
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            esc(name),
+            fmt(&scores[a]),
+            fmt(&scores[b]),
+            if fit.bundle.selected.contains(&i) {
+                "是"
+            } else {
+                "否"
+            }
+        );
+    }
+    doc.push_str("</table><p>上表由各模型的留出预测计算。若用折外分数选模或加权，应另行保留独立测试数据验证集成模型。</p><div class=grid>");
+    for key in [a, b] {
+        let groups = names
+            .iter()
+            .map(|name| {
+                let fold_values = fit.report[name]["folds"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|f| f["validation"]["raw"][key].as_f64())
+                    .collect();
+                (name.clone(), fold_values)
+            })
+            .collect::<Vec<_>>();
+        let _ = write!(
+            doc,
+            "<figure><figcaption>{key} · 各折分布</figcaption>{}</figure>",
+            boxplot(&groups)
+        );
+    }
+    doc.push_str("</div><small>线段表示全距，色带表示四分位区间，竖线为中位数，橙点和数字为均值。单折仅显示该折数值。</small></section>");
+    let mut importance = BTreeMap::<(String, String), Vec<f64>>::new();
+    for item in csv::Reader::from_path(root.join("importance.csv"))?.records() {
+        let r = item?;
+        if let Ok(v) = r[3].parse::<f64>() {
+            importance
+                .entry((r[0].into(), r[1].into()))
+                .or_default()
+                .push(v);
+        }
+    }
+    let mut curves = BTreeMap::<(String, String), Vec<(f64, f64)>>::new();
+    for item in csv::Reader::from_path(root.join("curves.csv"))?.records() {
+        let r = item?;
+        curves
+            .entry((r[0].into(), r[1].into()))
+            .or_default()
+            .push((r[2].parse()?, r[3].parse()?));
+    }
+    let mut residuals = csv::Writer::from_path(root.join("residuals.csv"))?;
+    residuals.write_record([
+        "model",
+        "pixel_id",
+        "fold",
+        "response",
+        "held_out",
+        "residual_or_misclassification",
+    ])?;
+    for (i, name) in names.iter().enumerate() {
+        let mut errors = vec![];
+        for (obs, &value) in rows.iter().zip(&fit.oof[i]) {
+            if !value.is_finite() {
+                continue;
+            }
+            let residual = if p.factor() {
+                f64::from(obs.y != value)
+            } else {
+                obs.y - value
+            };
+            residuals.serialize((name, obs.id, obs.fold, obs.y, value, residual))?;
+            errors.push((value, residual));
+        }
+        let g = fit
+            .bundle
+            .variables
+            .iter()
+            .map(|v| {
+                (
+                    v.clone(),
+                    importance
+                        .remove(&(name.clone(), v.clone()))
+                        .unwrap_or_default(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let caption = if p.factor() {
+            "预测类别与误分类标记"
+        } else {
+            "预测值与残差"
+        };
+        let _=write!(doc,"<details open><summary>{}　变量分析与模型诊断</summary><div class=grid><figure><figcaption>置换重要性 · 1 − r</figcaption>{}</figure><figure><figcaption>{caption}</figcaption>{}</figure>",esc(name),boxplot(&g),line(&errors,true));
+        for v in &fit.bundle.variables {
+            if let Some(points) = curves.remove(&(name.clone(), v.clone())) {
+                let _ = write!(
+                    doc,
+                    "<figure><figcaption>{} · 响应曲线</figcaption>{}</figure>",
+                    esc(v),
+                    line(&points, false)
+                );
+            }
+        }
+        doc.push_str("</div><small>曲线固定其余环境变量于样本均值。残差图至多展示 450 条记录，完整明细见 residuals.csv。</small></details>");
+    }
+    residuals.flush()?;
+    for name in p.scenarios.keys() {
+        let file = root.join(name).join("range.json");
+        if !file.try_exists()? {
+            continue;
+        }
+        let stats: serde_json::Value = serde_json::from_slice(&fs::read(file)?)?;
+        let cats = [
+            ("Loss", "丧失", "#bc5435"),
+            ("Stable_Abs", "持续不适生", "#cbd5d7"),
+            ("Stable_Pres", "持续适生", "#256855"),
+            ("Gain", "新增", "#d5ac44"),
+        ];
+        let total = cats
+            .iter()
+            .map(|(k, _, _)| stats[k].as_f64().unwrap_or(0.))
+            .sum::<f64>();
+        let _ = write!(
+            doc,
+            "<section><h2>{}　范围变化</h2><svg viewBox=\"0 0 900 40\">",
+            esc(name)
+        );
+        let mut start = 0.;
+        for (key, caption, color) in cats {
+            let v = stats[key].as_f64().unwrap_or(0.);
+            let width = v / total.max(1.) * 900.;
+            let _ = write!(
+                doc,
+                r#"<rect x="{start:.3}" y="1" width="{width:.3}" height="36" fill="{color}"><title>{caption} {v}</title></rect>"#
+            );
+            start += width;
+        }
+        doc.push_str("</svg><p>");
+        for (key, caption, _) in cats {
+            let _ = write!(doc, "{caption} {:.0}　", stats[key].as_f64().unwrap_or(0.));
+        }
+        doc.push_str(
+            "</p><small>统计单位为两期共同有效像元。面积见 range.json。</small></section>",
+        );
+    }
+    doc.push_str("</html>");
+    fs::write(root.join("report.html"), doc)?;
+    Ok(())
+}

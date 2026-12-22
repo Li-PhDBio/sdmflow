@@ -4,6 +4,23 @@ use std::path::PathBuf;
 fn main() {
     let mut args = std::env::args_os().skip(1);
     if let Some(flag) = args.next() {
+        if flag == "--forecast" {
+            let (Some(file), Some(out)) = (args.next(), args.next()) else {
+                std::process::exit(2)
+            };
+            let layers = args.map(PathBuf::from).collect::<Vec<_>>();
+            if sdmflow_desktop::project::forecast(
+                file.as_ref(),
+                &layers,
+                out.as_ref(),
+                &Default::default(),
+            )
+            .is_err()
+            {
+                std::process::exit(1)
+            }
+            return;
+        }
         if flag == "--project" {
             let (Some(file), Some(out)) = (args.next(), args.next()) else {
                 std::process::exit(2)
@@ -74,9 +91,18 @@ mod native {
         "GLM", "SRE", "CTA", "RF", "RFd", "GBM", "XGBOOST", "GAM", "MARS", "FDA", "ANN", "DNN",
         "MAXNET", "MAXENT",
     ];
-    const RESPONSE: &[(&str, &str)] = &[("presence", "出现点与背景"), ("binary", "实测有无")];
+    const RESPONSE: &[(&str, &str)] = &[
+        ("presence", "出现点与背景"),
+        ("binary", "实测有无"),
+        ("count", "计数"),
+        ("relative", "相对丰度"),
+        ("abundance", "丰度"),
+        ("multiclass", "多分类"),
+        ("ordinal", "有序分类"),
+    ];
     const CV: &[(&str, &str)] = &[
-        ("kfold", "分层随机 K 折"),
+        ("kfold", "随机 K 折"),
+        ("random", "随机留出"),
         ("block", "空间四分块"),
         ("strat_x", "按经度分层"),
         ("strat_y", "按纬度分层"),
@@ -95,15 +121,18 @@ mod native {
     ];
     const ENS: &[(&str, &str)] = &[
         ("EMmean", "算术均值"),
-        ("EMwmean", "AUC 加权"),
+        ("EMwmean", "按指标加权"),
         ("EMmedian", "中位数"),
         ("EMca", "投票比例"),
+        ("EMmode", "类别众数"),
+        ("EMfreq", "众数频率"),
     ];
 
     unsafe fn choose(hwnd: HWND, id: usize) -> Vec<PathBuf> {
         let mut buf = vec![0u16; 65536];
         let multi = matches!(id, 2 | 8);
         let (pattern, caption) = match id {
+            48 => ("Sdmflow\0models.json\0", "选择已保存的 models.json"),
             1 => ("CSV\0*.csv\0", "选择单一物种的记录表"),
             4 => ("Sdmflow\0*.json\0", "打开已保存的工程"),
             5 => ("Sdmflow\0*.json\0", "保存到新的工程文件"),
@@ -169,6 +198,9 @@ mod native {
             SendMessageW(GetDlgItem(hwnd, id), CB_SETCURSEL, selected, 0);
         }
         for (id, value) in [
+            (44, p.pa_repetitions.to_string()),
+            (45, p.cv_repetitions.to_string()),
+            (46, p.training_fraction.to_string()),
             (13, p.folds.to_string()),
             (16, p.background.to_string()),
             (18, p.cutoff.to_string()),
@@ -185,6 +217,7 @@ mod native {
         ] {
             SetWindowTextW(GetDlgItem(hwnd, id), wide(&value).as_ptr());
         }
+        SendMessageW(GetDlgItem(hwnd, 47), BM_SETCHECK, p.tune as usize, 0);
         SendMessageW(GetDlgItem(hwnd, 24), BM_SETCHECK, p.deduplicate as usize, 0);
         for (i, &name) in MODELS.iter().enumerate() {
             SendMessageW(
@@ -230,6 +263,10 @@ mod native {
             Some(text(23).parse().map_err(|_| err)?)
         };
         p.deduplicate = SendMessageW(GetDlgItem(hwnd, 24), BM_GETCHECK, 0, 0) == 1;
+        p.pa_repetitions = text(44).parse().map_err(|_| err)?;
+        p.cv_repetitions = text(45).parse().map_err(|_| err)?;
+        p.training_fraction = text(46).parse().map_err(|_| err)?;
+        p.tune = SendMessageW(GetDlgItem(hwnd, 47), BM_GETCHECK, 0, 0) == 1;
         p.thin_km = text(25).parse().map_err(|_| err)?;
         p.tree.trees = text(26).parse().map_err(|_| err)?;
         p.tree.depth = text(27).parse().map_err(|_| err)?;
@@ -273,6 +310,9 @@ mod native {
             (1, 28, 119, 123, "记录 CSV"),
             (2, 160, 119, 136, "当前环境层"),
             (3, 756, 601, 205, "开始建模 / 续跑"),
+            (48, 417, 17, 126, "加载模型投影"),
+            (49, 554, 17, 126, "结果目录"),
+            (50, 751, 558, 210, "查看评估与响应曲线"),
             (4, 694, 17, 124, "打开工程"),
             (5, 830, 17, 127, "另存工程"),
             (6, 305, 119, 124, "研究区掩膜"),
@@ -305,6 +345,9 @@ mod native {
             }
         }
         for (id, x, y, w) in [
+            (44, 28, 587, 95),
+            (45, 141, 587, 95),
+            (46, 254, 587, 91),
             (13, 347, 265, 58),
             (16, 163, 327, 90),
             (22, 263, 327, 78),
@@ -322,6 +365,16 @@ mod native {
             let c = control(id, "EDIT", "", x, y, w, 28, ES_AUTOHSCROLL as u32);
             SendMessageW(c, windows_sys::Win32::UI::Controls::EM_SETLIMITTEXT, 48, 0);
         }
+        control(
+            47,
+            "BUTTON",
+            "内层调参",
+            363,
+            587,
+            149,
+            28,
+            BS_AUTOCHECKBOX as u32,
+        );
         control(
             24,
             "BUTTON",
@@ -429,14 +482,14 @@ mod native {
             dc,
             28,
             15,
-            625,
+            377,
             46,
-            26,
+            23,
             true,
             0xffffff,
             "Sdmflow     物种分布建模工作台",
         );
-        panel(dc, 16, 81, 520, 490, 0xffffff);
+        panel(dc, 16, 81, 520, 544, 0xffffff);
         panel(dc, 548, 81, 424, 490, 0xffffff);
         label(dc, 28, 89, 493, 26, 17, true, teal, "01    观测与环境");
         label(
@@ -461,6 +514,9 @@ mod native {
         );
         label(dc, 28, 211, 495, 25, 17, true, teal, "02    采样与交叉验证");
         for (x, y, w, name) in [
+            (28, 564, 104, "背景重复"),
+            (141, 564, 105, "验证重复"),
+            (254, 564, 104, "留出训练比"),
             (28, 242, 130, "响应类型"),
             (184, 242, 135, "验证方案"),
             (347, 242, 60, "折数"),
@@ -492,7 +548,7 @@ mod native {
             17,
             true,
             teal,
-            "当前环境    /    相对适生性",
+            "当前环境    /    预测结果",
         );
         if let Some(r) = &s.result {
             let mut bmp = BITMAPINFO::default();
@@ -550,7 +606,19 @@ mod native {
                 20,
                 true,
                 ink,
-                &format!("AUC  {:.3}     TSS  {:.3}", r.auc, r.tss),
+                &["AUCroc", "TSS", "RMSE", "MAE", "Accuracy", "F1"]
+                    .iter()
+                    .filter_map(|&k| {
+                        r.metrics.get(k).map(|v| {
+                            format!(
+                                "{}  {}",
+                                k,
+                                v.map(|x| format!("{x:.3}")).unwrap_or("NA".into())
+                            )
+                        })
+                    })
+                    .collect::<Vec<_>>()
+                    .join("    "),
             );
             label(
                 dc,
@@ -561,10 +629,16 @@ mod native {
                 15,
                 false,
                 gray,
-                &format!(
-                    "出现点 {}    负样本 {}\n折外汇总，完整输出见结果目录。",
-                    r.presences, r.background
-                ),
+                &if r.metrics.is_empty() {
+                    "由已保存模型投影".to_string()
+                } else if r.metrics.contains_key("AUCroc") {
+                    format!(
+                        "出现点 {}    负样本 {}\n折外汇总，完整输出见结果目录。",
+                        r.presences, r.background
+                    )
+                } else {
+                    format!("样本数 {}    折外汇总", r.presences + r.background)
+                },
             );
         } else {
             panel(dc, 564, 132, 393, 164, 0xf3f7f3);
@@ -608,10 +682,10 @@ mod native {
         label(
             dc,
             24,
-            584,
-            563,
-            86,
-            15,
+            631,
+            570,
+            36,
+            13,
             false,
             ink,
             if s.status.is_empty() {
@@ -632,6 +706,62 @@ mod native {
             return Ok(());
         }
         if APP.with(|a| a.borrow().task.is_some()) {
+            return Ok(());
+        }
+        if matches!(id, 49 | 50) {
+            let Some(mut path) = APP.with(|a| a.borrow().output.clone()) else {
+                return Err("尚无结果".into());
+            };
+            if id == 50 {
+                if !path.join("report.html").is_file() && path.join("runs.json").is_file() {
+                    path.push("PA1_RUN1");
+                }
+                path.push("report.html");
+            }
+            if !path.exists() {
+                return Err("结果文件已移动或暂不可用".into());
+            }
+            let ret = windows_sys::Win32::UI::Shell::ShellExecuteW(
+                hwnd,
+                wide("open").as_ptr(),
+                wide(&path.to_string_lossy()).as_ptr(),
+                null(),
+                null(),
+                SW_SHOWNORMAL,
+            );
+            if ret as usize <= 32 {
+                return Err("无法打开结果".into());
+            }
+            return Ok(());
+        }
+        if id == 48 {
+            let mut choice = choose(hwnd, 48);
+            let Some(file) = choice.pop() else {
+                return Ok(());
+            };
+            let previous = file.parent().ok_or("模型目录无效")?.to_owned();
+            let layers = choose(hwnd, 2);
+            if layers.is_empty() {
+                return Ok(());
+            }
+            let output = previous.with_file_name(format!(
+                "Sdmflow-Forecast-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|e| e.to_string())?
+                    .as_millis()
+            ));
+            APP.with(|a| {
+                let mut s = a.borrow_mut();
+                s.output = Some(output.clone());
+                s.result = None;
+                s.progress = Progress::default();
+                let progress = s.progress.clone();
+                s.task = Some(std::thread::spawn(move || {
+                    sdmflow_desktop::project::forecast(&previous, &layers, &output, &progress)
+                        .map_err(|e| e.to_string())
+                }));
+            });
             return Ok(());
         }
         if matches!(id, 1 | 2 | 4 | 5 | 6 | 8) {
@@ -741,12 +871,18 @@ mod native {
     }
     unsafe fn update(hwnd: HWND) {
         let busy = APP.with(|a| a.borrow().task.is_some());
-        for id in 1..=29 + MODELS.len() as i32 {
+        let ready = APP.with(|app| {
+            let s = app.borrow();
+            s.result.is_some() && s.output.is_some()
+        });
+        for id in 1..=50 {
             let c = GetDlgItem(hwnd, id);
             if !c.is_null() {
                 EnableWindow(
                     c,
-                    if id == 10 {
+                    if matches!(id, 49 | 50) {
+                        (ready && !busy) as i32
+                    } else if id == 10 {
                         busy as i32
                     } else {
                         (!busy && (id != 43 || sdmflow_desktop::maxent_runner::installed())) as i32
@@ -760,6 +896,67 @@ mod native {
     unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         match msg {
             WM_PAINT => APP.with(|a| paint(hwnd, &a.borrow())),
+            WM_COMMAND if w >> 16 == CBN_SELCHANGE as usize && w & 65535 == 11 => {
+                let idx = SendMessageW(GetDlgItem(hwnd, 11), CB_GETCURSEL, 0, 0) as usize;
+                let binary = idx < 2;
+                let factor = idx == 5 || idx == 6;
+                SendMessageW(
+                    GetDlgItem(hwnd, 14),
+                    CB_SETCURSEL,
+                    if binary { 0 } else { 1 },
+                    0,
+                );
+                SendMessageW(
+                    GetDlgItem(hwnd, 17),
+                    CB_SETCURSEL,
+                    if factor { 4 } else { 0 },
+                    0,
+                );
+                SendMessageW(GetDlgItem(hwnd, 15), CB_SETCURSEL, 0, 0);
+                SetWindowTextW(GetDlgItem(hwnd, 29), wide("").as_ptr());
+                for (i, &name) in MODELS.iter().enumerate() {
+                    let valid = binary
+                        || if factor {
+                            matches!(name, "CTA" | "DNN" | "FDA" | "MARS" | "RF" | "XGBOOST")
+                                || idx == 6 && matches!(name, "GAM" | "GLM")
+                        } else {
+                            matches!(
+                                name,
+                                "CTA" | "DNN" | "GAM" | "GBM" | "GLM" | "MARS" | "RF" | "XGBOOST"
+                            )
+                        };
+                    let h = GetDlgItem(hwnd, 30 + i as i32);
+                    SendMessageW(
+                        h,
+                        BM_SETCHECK,
+                        if valid
+                            && if binary {
+                                matches!(name, "GLM" | "SRE")
+                            } else if factor {
+                                name == "CTA"
+                            } else {
+                                name == "GLM"
+                            }
+                        {
+                            1
+                        } else {
+                            0
+                        },
+                        0,
+                    );
+                }
+                if idx != 0 {
+                    SetWindowTextW(GetDlgItem(hwnd, 44), wide("1").as_ptr());
+                }
+                info(if binary {
+                    "请检查出现点与实测缺失标签。"
+                } else if factor {
+                    "response 用从 0 连续编号的类别，有序分类从低到高编码。"
+                } else {
+                    "用 response 列记录数值，默认等权拟合。"
+                });
+                update(hwnd);
+            }
             WM_COMMAND if w >> 16 == 0 => apply(hwnd, w & 65535),
             WM_TIMER => {
                 let changed = APP.with(|a| {
@@ -841,7 +1038,7 @@ mod native {
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             1008,
-            710,
+            719,
             null_mut(),
             null_mut(),
             module,
@@ -881,6 +1078,20 @@ mod native {
             }
             let original = read_form(hwnd).unwrap();
             assert_eq!(original.folds, 5);
+            assert_eq!(original.pa_repetitions, 1);
+            assert_eq!(original.cv_repetitions, 1);
+            assert!(!original.tune);
+            for mode in 2..7 {
+                SendMessageW(GetDlgItem(hwnd, 11), CB_SETCURSEL, mode, 0);
+                SendMessageW(hwnd, WM_COMMAND, ((CBN_SELCHANGE as usize) << 16) | 11, 0);
+                let p = read_form(hwnd).unwrap();
+                assert_eq!(p.weights, "uniform");
+                assert_eq!(p.models, if mode >= 5 { vec!["CTA"] } else { vec!["GLM"] });
+            }
+            set_form(hwnd, &original);
+            for id in 44..=49 {
+                assert!(!GetDlgItem(hwnd, id).is_null());
+            }
             assert_eq!(original.models, ["GLM", "SRE"]);
             assert_eq!(original.weights, "balanced");
             SendMessageW(hwnd, WM_COMMAND, 3, 0);
