@@ -45,6 +45,9 @@ struct Layer {
     chunk: (u32, u32),
     band_y: Option<u32>,
     buffer: Vec<f64>,
+    target: Option<(Grid, bool)>,
+    aligned: Vec<f64>,
+    aligned_y: Option<u32>,
 }
 
 impl Layer {
@@ -124,10 +127,74 @@ impl Layer {
             chunk,
             band_y: None,
             buffer: Vec::new(),
+            target: None,
+            aligned: Vec::new(),
+            aligned_y: None,
         })
     }
 
+    fn align(&mut self, g: &Grid, method: &str, discrete: bool) -> Result<()> {
+        if self.grid == *g {
+            return Ok(());
+        }
+        if method == "strict" {
+            return Err("SDMFLOW_GRID_MISMATCH".into());
+        }
+        self.target = Some((g.clone(), !discrete && method == "bilinear"));
+        self.aligned.resize(g.width as usize, f64::NAN);
+        self.aligned_y = None;
+        Ok(())
+    }
     fn row(&mut self, y: u32) -> Result<&[f64]> {
+        let Some((target, linear)) = self.target.clone() else {
+            return self.source_row(y);
+        };
+        if self.aligned_y == Some(y) {
+            return Ok(&self.aligned);
+        }
+        let grid = self.grid.clone();
+        let dy = (grid.y - (target.y - (y as f64 + 0.5) * target.dy)) / grid.dy;
+        self.aligned.fill(f64::NAN);
+        if (0. ..grid.height as f64).contains(&dy) {
+            let ry = (dy - 0.5).clamp(0., grid.height as f64 - 1.);
+            let y0 = if linear {
+                ry.floor() as u32
+            } else {
+                dy.floor() as u32
+            };
+            let y1 = if linear { ry.ceil() as u32 } else { y0 };
+            let fy = ry.fract();
+            let top = self.source_row(y0)?.to_vec();
+            let bottom = if y0 != y1 {
+                Some(self.source_row(y1)?.to_vec())
+            } else {
+                None
+            };
+            for (col, out) in self.aligned.iter_mut().enumerate() {
+                let dx = (target.x + (col as f64 + 0.5) * target.dx - grid.x) / grid.dx;
+                if !(0. ..grid.width as f64).contains(&dx) {
+                    continue;
+                }
+                if !linear {
+                    *out = top[dx.floor() as usize];
+                    continue;
+                }
+                let rx = (dx - 0.5).clamp(0., grid.width as f64 - 1.);
+                let a = rx.floor() as usize;
+                let b = rx.ceil() as usize;
+                let fx = rx.fract();
+                let horizontal = |r: &[f64]| r[a] * (1. - fx) + r[b] * fx;
+                *out = if let Some(row) = &bottom {
+                    horizontal(&top) * (1. - fy) + horizontal(row) * fy
+                } else {
+                    horizontal(&top)
+                };
+            }
+        }
+        self.aligned_y = Some(y);
+        Ok(&self.aligned)
+    }
+    fn source_row(&mut self, y: u32) -> Result<&[f64]> {
         let (cw, ch) = self.chunk;
         let stripe = y / ch;
         let w = self.grid.width;

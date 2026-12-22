@@ -139,6 +139,18 @@ impl Fitted {
         tree: &TreeOptions,
         seed: u64,
     ) -> Result<Self> {
+        Self::other_options(algo, d, family, alpha, tree, seed, &Default::default())
+    }
+    pub fn other_options(
+        algo: &str,
+        d: &TrainingData,
+        family: &str,
+        alpha: f64,
+        tree: &TreeOptions,
+        seed: u64,
+        params: &crate::options::Parameters,
+    ) -> Result<Self> {
+        params.validate()?;
         let n = d.n_samples();
         if n < 2
             || d.n_features() == 0
@@ -196,13 +208,14 @@ impl Fitted {
                         })
                     })
                     .collect();
-                children.push(Self::configured(
+                children.push(Self::binary_options(
                     algo,
                     &working,
                     alpha,
                     0.025,
                     tree,
                     seed.wrapping_add(cls as u64),
+                    params,
                 )?);
             }
             return Ok(Self::Categories { ordered, children });
@@ -211,7 +224,11 @@ impl Fitted {
             "GLM" | "GAM" | "MARS" => Ok(Self::Spline(Spline::family(
                 d,
                 algo,
-                if algo == "GLM" { alpha } else { 1. },
+                if algo == "GLM" {
+                    alpha
+                } else {
+                    params.penalty(algo)
+                },
                 family,
             )?)),
             "CTA" | "RF" | "GBM" | "XGBOOST" => Ok(Self::ContinuousTrees {
@@ -229,7 +246,7 @@ impl Fitted {
                     *v = (*v - low) / (high - low)
                 }
                 Ok(Self::ContinuousNet {
-                    model: Network::train(&temp, true, seed)?,
+                    model: Network::train(&temp, true, seed, params)?,
                     low,
                     high,
                 })

@@ -7,6 +7,7 @@ pub mod model_glm;
 pub mod model_trait;
 pub mod models;
 mod net;
+pub mod options;
 mod outcomes;
 mod splines;
 pub mod trees;

@@ -55,14 +55,21 @@ impl Network {
         }
         self.pass(row, &mut self.state())
     }
-    pub fn train(data: &TrainingData, deep: bool, mut seed: u64) -> Result<Self> {
+    pub fn train(
+        data: &TrainingData,
+        deep: bool,
+        mut seed: u64,
+        params: &crate::options::Parameters,
+    ) -> Result<Self> {
         let p = data.n_features();
         let n = data.n_samples();
-        let dims = if deep {
-            vec![p, 16, 8, 1]
+        let mut dims = vec![p];
+        if deep {
+            dims.extend_from_slice(&params.dnn_layers);
         } else {
-            vec![p, 6, 1]
-        };
+            dims.push(params.ann_units)
+        }
+        dims.push(1);
         seed = seed.max(1);
         let mut layers = vec![];
         for pair in dims.windows(2) {
@@ -95,12 +102,12 @@ impl Network {
         let mut second = grad.clone();
         let mut order = (0..n).collect::<Vec<_>>();
         let mut step = 0i32;
-        let iter = if n < 300 { 250 } else { 80 };
+        let iter = params.epochs.unwrap_or(if n < 300 { 250 } else { 80 });
         for _ in 0..iter {
             for i in (1..n).rev() {
                 order.swap(i, rng(&mut seed) as usize % (i + 1))
             }
-            for batch in order.chunks(32) {
+            for batch in order.chunks(params.batch) {
                 step += 1;
                 for row in &mut grad {
                     row.fill(0.);
@@ -133,13 +140,14 @@ impl Network {
                         }
                     }
                 }
-                let rate = 0.01 * (1. - 0.999f64.powi(step)).sqrt() / (1. - 0.9f64.powi(step));
+                let rate = params.learning_rate * (1. - 0.999f64.powi(step)).sqrt()
+                    / (1. - 0.9f64.powi(step));
                 for (i, layer) in model.layers.iter_mut().enumerate() {
                     for (j, param) in layer.coefficients.iter_mut().enumerate() {
                         let decay = if j % (layer.inputs + 1) == 0 {
                             0.
                         } else {
-                            0.0005
+                            params.decay
                         };
                         let g = grad[i][j] / total + decay * *param;
                         first[i][j] = 0.9 * first[i][j] + 0.1 * g;

@@ -90,7 +90,13 @@ fn solve(
     Ok(b)
 }
 
-fn mars(x: &[Vec<f64>], y: &[f64], weight: &[f64], discriminant: bool) -> Result<Vec<Term>> {
+fn mars(
+    x: &[Vec<f64>],
+    y: &[f64],
+    weight: &[f64],
+    discriminant: bool,
+    penalty: f64,
+) -> Result<Vec<Term>> {
     let n = x.len();
     let p = x[0].len();
     let mut candidates = Vec::new();
@@ -169,7 +175,7 @@ fn mars(x: &[Vec<f64>], y: &[f64], weight: &[f64], discriminant: bool) -> Result
             .zip(weight)
             .map(|((v, f), w)| (v - f).powi(2) * w)
             .sum::<f64>();
-        let cost = (k as f64 + 1.5 * (k - 1) as f64) / n as f64;
+        let cost = (k as f64 + penalty * (k - 1) as f64) / n as f64;
         if cost < 1. {
             let gcv = rss / (n as f64 * (1. - cost).powi(2));
             if gcv < lowest {
@@ -227,7 +233,7 @@ impl Spline {
         } else if kind == "GLM" {
             basis.extend((0..p).map(Term::Linear));
         } else {
-            basis = mars(&x, y, &weights, kind == "FDA")?;
+            basis = mars(&x, y, &weights, kind == "FDA", smooth)?;
         }
         let m = basis.len();
         if m * n > 12_000_000 {

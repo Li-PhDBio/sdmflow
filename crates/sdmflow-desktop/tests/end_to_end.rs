@@ -561,3 +561,106 @@ fn audit_threshold_does_not_see_outer_labels() {
     }
     assert_eq!(cutoffs[0], cutoffs[1]);
 }
+
+#[test]
+fn native_tune_records_inner_scores_for_all_models() {
+    use sdmflow_desktop::project::{execute, Project};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let file = root.join("grid.csv");
+    let mut data = "species,response,fold,var_t,var_r\n".to_string();
+    for i in 0..68 {
+        let label = usize::from(i % 7 >= 3);
+        data.push_str(&format!("sp,{label},{},{},{}\n", i % 2 + 1, i % 7, i % 11));
+    }
+    fs::write(&file, data).unwrap();
+    let names = [
+        "GLM", "SRE", "RF", "RFd", "GBM", "XGBOOST", "ANN", "DNN", "FDA", "GAM", "MARS", "MAXNET",
+        "CTA",
+    ];
+    let cfg: Project = serde_json::from_value(
+        serde_json::json!({"observations":file,"models":names,"response":"binary","cv":"user",
+        "table_columns":["var_t","var_r"],"weights":"uniform","tune":true,"tuning_metric":"TSS",
+        "tree":{"trees":3},"parameters":{"epochs":3},"grid":{"GLM":[0.25,0.5],"RF":[2,4]}}),
+    )
+    .unwrap();
+    let out = root.join("result");
+    execute(&cfg, &out).unwrap();
+    let metrics: serde_json::Value =
+        serde_json::from_slice(&fs::read(out.join("metrics.json")).unwrap()).unwrap();
+    for k in names {
+        let selected = metrics[k]["tuning"].as_array().unwrap();
+        assert_eq!(selected.len(), 3);
+        assert_eq!(selected[0]["metric"], "TSS");
+        assert!(selected[0]["candidates"].as_array().unwrap().len() >= 2);
+        assert_eq!(selected[0]["n_train"], 34);
+    }
+    assert_eq!(metrics["GLM"]["tuning"][0]["candidates"][0]["value"], 0.25);
+}
+
+#[test]
+fn explicit_resampling_supports_shifted_continuous_and_categorical_layers() {
+    use sdmflow_desktop::project::{execute, Project};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let a = root.join("first.tif");
+    let b = root.join("second.tif");
+    let values: [f32; 16] = std::array::from_fn(|i| i as f32);
+    layer(&a, 100., &values);
+    layer(&b, 100.25, &values);
+    let csv = root.join("points.csv");
+    let mut raw = String::from("species,presence,fold,longitude,latitude\n");
+    for i in 0..16 {
+        raw.push_str(&format!(
+            "a,{},{},{},{}\n",
+            i % 2,
+            i / 4 + 1,
+            100.5 + (i % 4) as f64,
+            3.5 - (i / 4) as f64
+        ));
+    }
+    fs::write(&csv, raw).unwrap();
+    let mut p = Project {
+        observations: csv,
+        response: "binary".into(),
+        cv: "user".into(),
+        models: vec!["GLM".into()],
+        layers: vec![a, b],
+        ..Project::default()
+    };
+    assert!(execute(&p, &root.join("strict")).is_err());
+    for method in ["nearest", "bilinear"] {
+        p.alignment = method.into();
+        let out = root.join(method);
+        execute(&p, &out).unwrap();
+        let mut table = csv::Reader::from_path(out.join("samples.csv")).unwrap();
+        let index = table
+            .headers()
+            .unwrap()
+            .iter()
+            .position(|k| k == "var_second")
+            .unwrap();
+        for (i, r) in table.records().enumerate() {
+            let expected = i as f64
+                - if method == "bilinear" && i % 4 != 0 {
+                    0.25
+                } else {
+                    0.
+                };
+            assert!((r.unwrap()[index].parse::<f64>().unwrap() - expected).abs() < 1e-8)
+        }
+    }
+}
+
+#[test]
+fn installation_never_changes_path_or_replaces_projects() {
+    let loader = include_str!("../../../install.bat").to_ascii_lowercase();
+    for forbidden in ["setx ", "%userprofile%", "copy /y", "reg add"] {
+        assert!(!loader.contains(forbidden));
+    }
+    let package = include_str!("../../../packaging/windows.nsi").to_ascii_lowercase();
+    assert!(package.contains("requestexecutionlevel user"));
+    assert!(package.contains("setoverwrite off"));
+    assert!(!package.contains("rmdir /r "));
+    assert!(!package.contains("writeregstr"));
+}

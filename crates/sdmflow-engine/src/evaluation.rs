@@ -314,6 +314,13 @@ pub struct Range {
     pub gain: u64,
 }
 impl Range {
+    pub fn ordinal(&mut self, now: usize, next: usize) -> i8 {
+        match next.cmp(&now) {
+            std::cmp::Ordering::Less => self.observe(true, false),
+            std::cmp::Ordering::Equal => self.observe(now != 0, now != 0),
+            std::cmp::Ordering::Greater => self.observe(false, true),
+        }
+    }
     pub fn observe(&mut self, now: bool, next: bool) -> i8 {
         match (now, next) {
             (true, false) => {

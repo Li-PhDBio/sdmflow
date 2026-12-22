@@ -126,6 +126,18 @@ impl Fitted {
         options: &crate::trees::TreeOptions,
         seed: u64,
     ) -> Result<Self> {
+        Self::binary_options(algo, data, alpha, q, options, seed, &Default::default())
+    }
+    pub fn binary_options(
+        algo: &str,
+        data: &TrainingData,
+        alpha: f64,
+        q: f64,
+        options: &crate::trees::TreeOptions,
+        seed: u64,
+        params: &crate::options::Parameters,
+    ) -> Result<Self> {
+        params.validate()?;
         let n = data.n_samples();
         if data
             .weights
@@ -148,16 +160,20 @@ impl Fitted {
             "CTA" | "RF" | "RFd" | "GBM" | "XGBOOST" => Ok(Self::Trees(
                 crate::trees::Trees::train(algo, data, options, seed)?,
             )),
-            "GAM" | "MARS" | "FDA" => {
-                Ok(Self::Spline(crate::splines::Spline::fit(data, algo, 1.)?))
-            }
+            "GAM" | "MARS" | "FDA" => Ok(Self::Spline(crate::splines::Spline::fit(
+                data,
+                algo,
+                params.penalty(algo),
+            )?)),
             "MAXNET" => Ok(Self::MaximumEntropy(crate::entropy::MaximumEntropy::train(
-                data, 1.,
+                data,
+                params.maxnet_penalty,
             )?)),
             "ANN" | "DNN" => Ok(Self::Network(crate::net::Network::train(
                 data,
                 algo == "DNN",
                 seed,
+                params,
             )?)),
             "SRE" => {
                 let presences = data

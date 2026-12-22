@@ -25,6 +25,7 @@ pub struct Project {
     pub pa_column: usize,
     pub cv_column: usize,
     pub layers: Vec<PathBuf>,
+    pub alignment: String,
     pub categorical: Vec<String>,
     pub formula: String,
     pub interactions: usize,
@@ -60,6 +61,9 @@ pub struct Project {
     pub pa_seed: Option<u64>,
     pub training_fraction: f64,
     pub tune: bool,
+    pub parameters: sdmflow_engine::options::Parameters,
+    pub grid: BTreeMap<String, Vec<f64>>,
+    pub tuning_metric: Option<String>,
 }
 impl Default for Project {
     fn default() -> Self {
@@ -70,6 +74,7 @@ impl Default for Project {
             pa_column: 1,
             cv_column: 1,
             layers: vec![],
+            alignment: "strict".into(),
             categorical: vec![],
             formula: "simple".into(),
             interactions: 0,
@@ -105,6 +110,9 @@ impl Default for Project {
             pa_seed: None,
             training_fraction: 0.8,
             tune: false,
+            parameters: Default::default(),
+            grid: Default::default(),
+            tuning_metric: None,
         }
     }
 }
@@ -167,6 +175,18 @@ impl Project {
         Ok(p)
     }
     fn validate(&self) -> Result<()> {
+        self.parameters.validate()?;
+        if !matches!(self.alignment.as_str(), "strict" | "nearest" | "bilinear") {
+            return Err("栅格对齐方式错误".into());
+        }
+        if self.grid.iter().any(|(key, v)| {
+            !self.models.contains(key)
+                || v.is_empty()
+                || v.len() > 64
+                || v.iter().any(|x| !x.is_finite() || *x < 0.)
+        }) {
+            return Err("SDMFLOW_TUNING_GRID".into());
+        }
         if self.layers.is_empty() == self.table_columns.is_empty()
             || self.table_columns.len() > 24
             || !self.table_columns.is_empty() && self.mask.is_some()
@@ -312,7 +332,7 @@ struct Data {
     layers: Vec<Layer>,
 }
 impl Data {
-    fn open(paths: &[PathBuf]) -> Result<Self> {
+    fn open(paths: &[PathBuf], p: &Project) -> Result<Self> {
         let names = paths
             .iter()
             .map(|p| {
@@ -332,17 +352,24 @@ impl Data {
         {
             return Err("图层数量或文件名不符合要求".into());
         }
-        let layers = paths
+        let mut layers = paths
             .iter()
             .map(|p| Layer::open(p).map_err(|e| format!("{} — {e}", p.display()).into()))
             .collect::<Result<Vec<_>>>()?;
         let grid = layers[0].grid.clone();
-        if layers.iter().any(|l| l.grid != grid) {
-            return Err("SDMFLOW_GRID_MISMATCH".into());
+        for (layer, name) in layers.iter_mut().zip(&names) {
+            layer.align(&grid, &p.alignment, p.categorical.contains(name))?
         }
         if layers
             .iter()
-            .map(|l| grid.width as u64 * l.chunk.1.min(grid.height) as u64 * 8)
+            .map(|l| {
+                l.grid.width as u64 * l.chunk.1.min(l.grid.height) as u64 * 8
+                    + if l.target.is_some() {
+                        8 * grid.width as u64
+                    } else {
+                        0
+                    }
+            })
             .sum::<u64>()
             > 192 * 1024 * 1024
         {
@@ -564,10 +591,8 @@ fn sample(
         return Err("SDMFLOW_EVALUATION_OVERLAP: 训练与独立评估存在相同像元".into());
     }
     let mut mask = if let Some(path) = &p.mask {
-        let m = Layer::open(path)?;
-        if &m.grid != g {
-            return Err("掩膜网格不一致".into());
-        }
+        let mut m = Layer::open(path)?;
+        m.align(g, &p.alignment, true)?;
         Some(m)
     } else {
         None
@@ -846,7 +871,7 @@ fn build(
         let mut learner = |fold: usize| -> Result<Fitted> {
             let chosen;
             let p = if p.tune {
-                let (params, record) = calibrate(p, algo, features, rows, fold, progress)?;
+                let (params, record) = calibrate(p, algo, features, rows, fold, progress, cache)?;
                 chosen = params;
                 tuning.push(record);
                 &chosen
@@ -863,7 +888,7 @@ fn build(
                     .filter(|r| fold == 0 || r.fold != fold)
                     .map(|r| (r.lon, r.lat))
                     .collect::<Vec<_>>();
-                crate::maxent_runner::train(&data, &coords, &cache.path, progress)
+                crate::maxent_runner::train(&data, &coords, &cache.path, progress, &p.parameters)
             } else {
                 Ok(sdmflow_engine::design::fit(
                     algo,
@@ -876,6 +901,7 @@ fn build(
                     &p.formula,
                     p.interactions,
                     &p.categorical,
+                    &p.parameters,
                 )?)
             }
         };
@@ -1105,18 +1131,24 @@ fn project(
     if paths.is_empty() && !p.table_columns.is_empty() {
         return table::project(p, model, &p.observations, out, progress);
     }
-    let mut stack = Data::open(paths)?;
+    let mut stack = Data::open(paths, p)?;
     if stack.names != model.variables {
         return Err("环境变量名称或顺序与训练时不同".into());
     }
     let g = &stack.grid;
+    let baseline_file = if p.binary() {
+        "binary.tif"
+    } else {
+        "prediction.tif"
+    };
+    let ordinal = p.response == "ordinal";
     let mut baseline = now
-        .filter(|d| p.binary() && d.join("binary.tif").is_file())
-        .map(|d| Layer::open(&d.join("binary.tif")))
+        .filter(|d| (ordinal || p.binary()) && d.join(baseline_file).is_file())
+        .map(|d| Layer::open(&d.join(baseline_file)))
         .transpose()?;
     let mut mask = p.mask.as_deref().map(Layer::open).transpose()?;
-    if mask.as_ref().is_some_and(|m| m.grid != *g) {
-        return Err("掩膜与投影区域网格不一致".into());
+    if let Some(m) = mask.as_mut() {
+        m.align(g, &p.alignment, true)?
     }
     let compare = baseline.as_ref().is_some_and(|l| l.grid == *g);
     let mut products = model.names.clone();
@@ -1163,7 +1195,10 @@ fn project(
         }
     }
     if compare {
-        products.push("change".to_string())
+        products.push("change".to_string());
+        if ordinal {
+            products.push("difference".into())
+        }
     }
     let mem = g.width as u64 * g.height as u64 * products.len() as u64 * 4;
     if mem > 128 * 1024u64.pow(3) {
@@ -1316,6 +1351,19 @@ fn project(
                 }
                 probability
             };
+            if compare && ordinal {
+                let original = baseline.as_mut().ok_or("缺少基准图")?.row(y)?[col];
+                if original.is_finite() {
+                    let delta = change.ordinal(original as usize, probability as usize);
+                    scores.push(delta as f64);
+                    scores.push(probability - original);
+                    let north = (g.y - y as f64 * g.dy).to_radians();
+                    let south = north - g.dy.to_radians();
+                    areas[(delta + 2) as usize] += 6371.0088_f64.powi(2)
+                        * g.dx.to_radians()
+                        * (north.sin() - south.sin()).abs();
+                }
+            }
             for (i, &s) in scores.iter().enumerate() {
                 if !(s as f32).is_finite() {
                     return Err("SDMFLOW_NONFINITE_PROJECTION".into());
@@ -1394,7 +1442,7 @@ fn run_one(p: &Project, out: &Path, cache_location: &Path, progress: &Progress) 
     let mut data = if p.layers.is_empty() {
         None
     } else {
-        Some(Data::open(&p.layers)?)
+        Some(Data::open(&p.layers, p)?)
     };
     let mut dropped = Vec::new();
     let external = if let Some(path) = &p.evaluation {
@@ -1582,6 +1630,7 @@ impl Cache {
             include_bytes!("../../sdmflow-engine/src/trees.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/design.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/outcomes.rs").as_slice(),
+            include_bytes!("../../sdmflow-engine/src/options.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/splines.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/entropy.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/net.rs").as_slice(),
@@ -1788,15 +1837,22 @@ fn calibrate(
     rows: &[Record],
     excluded: usize,
     progress: &Progress,
+    cache: &Cache,
 ) -> Result<(Project, serde_json::Value)> {
-    let values = match algo {
+    let defaults = match algo {
         "GLM" => vec![0.01, 0.1, 1., 10.],
         "SRE" => vec![0., 0.025, 0.05, 0.1],
         "CTA" => vec![0.001, 0.01, 0.05],
         "GBM" => vec![1., 2., 4.],
         "RF" | "RFd" | "XGBOOST" => vec![3., 6., 10.],
-        _ => return Ok((p.clone(), json!({"holdout":excluded,"strategy":"fixed"}))),
+        "GAM" => vec![0.1, 1., 10.],
+        "MARS" | "FDA" => vec![0.5, 1.5, 3.],
+        "MAXENT" | "MAXNET" => vec![0.5, 1., 2.],
+        "ANN" => vec![2., 6., 12.],
+        "DNN" => vec![8., 16., 32.],
+        _ => return Err("未知调参算法".into()),
     };
+    let values = p.grid.get(algo).cloned().unwrap_or(defaults);
     let mut inner = rows
         .iter()
         .filter(|r| excluded == 0 || r.fold != excluded)
@@ -1830,30 +1886,61 @@ fn calibrate(
     for value in values {
         progress.step(format!("内层调参 {algo}  外折 {excluded}  参数值 {value}"))?;
         let mut candidate = cfg.clone();
+        if matches!(algo, "GBM" | "RF" | "RFd" | "XGBOOST" | "ANN" | "DNN") && value.fract() != 0. {
+            return Err("候选数值需要整数".into());
+        }
         match algo {
+            "GAM" => candidate.parameters.smoothing = value,
+            "MARS" => candidate.parameters.mars_penalty = value,
+            "FDA" => candidate.parameters.fda_penalty = value,
+            "MAXENT" => candidate.parameters.maxent_penalty = value,
+            "MAXNET" => candidate.parameters.maxnet_penalty = value,
+            "ANN" => candidate.parameters.ann_units = value as usize,
+            "DNN" => {
+                candidate.parameters.dnn_layers =
+                    vec![value as usize, ((value as usize) / 2).max(1)]
+            }
             "GLM" => candidate.ridge = value,
             "SRE" => candidate.sre_quantile = value,
             "CTA" => candidate.tree.cta_cp = value,
             "GBM" => candidate.tree.gbm_depth = value as usize,
             _ => candidate.tree.depth = value as usize,
         }
+        candidate.parameters.validate()?;
         let mut held = vec![0.; inner.len()];
         let mut failure = None;
         for fold in 1..=k {
             progress.check()?;
             let training = train(&candidate, features, &inner, fold);
-            let model = sdmflow_engine::design::fit(
-                algo,
-                &training,
-                &candidate.response,
-                candidate.ridge,
-                candidate.sre_quantile,
-                &candidate.tree,
-                cfg.seed.wrapping_add(fold as u64),
-                &candidate.formula,
-                candidate.interactions,
-                &candidate.categorical,
-            );
+            let model = if algo == "MAXENT" {
+                let xy = inner
+                    .iter()
+                    .filter(|r| r.fold != fold)
+                    .map(|r| (r.lon, r.lat))
+                    .collect::<Vec<_>>();
+                crate::maxent_runner::train(
+                    &training,
+                    &xy,
+                    &cache.path,
+                    progress,
+                    &candidate.parameters,
+                )
+                .map_err(|e| e.to_string())
+            } else {
+                sdmflow_engine::design::fit(
+                    algo,
+                    &training,
+                    &candidate.response,
+                    candidate.ridge,
+                    candidate.sre_quantile,
+                    &candidate.tree,
+                    cfg.seed.wrapping_add(fold as u64),
+                    &candidate.formula,
+                    candidate.interactions,
+                    &candidate.categorical,
+                    &candidate.parameters,
+                )
+            };
             match model {
                 Ok(model) => {
                     for (i, r) in inner.iter().enumerate().filter(|(_, r)| r.fold == fold) {
@@ -1871,12 +1958,16 @@ fn calibrate(
             continue;
         }
         let actual = inner.iter().map(|v| v.y).collect::<Vec<_>>();
-        let key = p.keys().0;
+        let key = p.tuning_metric.as_deref().unwrap_or(p.keys().0);
         let score = p.measure(&actual, &held, groups)?["raw"][key]
             .as_f64()
             .ok_or("调参指标缺失")?;
         candidates.push(json!({"value":value,"score":score}));
-        let utility = if key == "RMSE" { -score } else { score };
+        let utility = match key {
+            "RMSE" | "MSE" | "MAE" | "Max_error" | "FAR" | "POFD" => -score,
+            "BIAS" => -(score - 1.).abs(),
+            _ => score,
+        };
         if utility > quality + 1e-12 {
             best = Some((value, candidate));
             quality = utility;
@@ -1886,7 +1977,7 @@ fn calibrate(
     config.seed = p.seed;
     Ok((
         config,
-        json!({"holdout":excluded,"n_train":inner.len(),"folds":k,"metric":p.keys().0,"candidates":candidates,"chosen":chosen}),
+        json!({"holdout":excluded,"n_train":inner.len(),"folds":k,"metric":p.tuning_metric.as_deref().unwrap_or(p.keys().0),"candidates":candidates,"chosen":chosen}),
     ))
 }
 
@@ -2025,7 +2116,7 @@ pub fn forecast(
         &model,
         &sorted,
         &path.join("current"),
-        if base.join("binary.tif").is_file() {
+        if base.join("binary.tif").is_file() || base.join("prediction.tif").is_file() {
             Some(base.as_path())
         } else {
             None

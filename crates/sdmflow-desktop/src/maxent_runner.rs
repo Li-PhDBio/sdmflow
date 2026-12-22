@@ -22,6 +22,7 @@ pub fn train(
     xy: &[(f64, f64)],
     work: &Path,
     progress: &crate::project::Progress,
+    options: &sdmflow_engine::options::Parameters,
 ) -> Result<Fitted> {
     let exe = std::env::current_exe()?;
     let base = exe
@@ -120,6 +121,8 @@ pub fn train(
         .stderr(Stdio::from(fs::File::create(
             dir.path().join("process.log"),
         )?));
+    cmd.arg(format!("betamultiplier={}", options.maxent_penalty))
+        .arg(format!("maximumiterations={}", options.maxent_iterations));
     let mut child = cmd.spawn()?;
     let start = Instant::now();
     loop {

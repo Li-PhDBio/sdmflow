@@ -78,6 +78,7 @@ mod native {
     struct Screen {
         form: Project,
         advanced: bool,
+        learning: bool,
         output: Option<PathBuf>,
         result: Option<Summary>,
         task: Option<JoinHandle<Result<Summary, String>>>,
@@ -88,6 +89,26 @@ mod native {
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain([0]).collect()
     }
+    const ALIGN: &[(&str, &str)] = &[
+        ("strict", "严格对齐"),
+        ("nearest", "最邻近重采样"),
+        ("bilinear", "双线性重采样"),
+    ];
+    const BALANCE: &[(&str, &str)] = &[
+        ("presences", "出现样本"),
+        ("absence", "负样本"),
+        ("all", "所有样本"),
+    ];
+    const TUNE_SCORE: &[(&str, &str)] = &[
+        ("auto", "随响应类型"),
+        ("AUCroc", "AUCroc"),
+        ("TSS", "TSS"),
+        ("KAPPA", "Kappa"),
+        ("RMSE", "RMSE"),
+        ("MAE", "MAE"),
+        ("Accuracy", "准确率"),
+        ("F1", "F1"),
+    ];
     const MODELS: &[&str] = &[
         "GLM", "SRE", "CTA", "RF", "RFd", "GBM", "XGBOOST", "GAM", "MARS", "FDA", "ANN", "DNN",
         "MAXNET", "MAXENT",
@@ -210,7 +231,10 @@ mod native {
     }
     unsafe fn set_form(hwnd: HWND, p: &Project) {
         for (id, opts, v) in [
-            (11, RESPONSE, &p.response),
+            (93, ALIGN, p.alignment.as_str()),
+            (89, BALANCE, p.balance.as_str()),
+            (90, TUNE_SCORE, p.tuning_metric.as_deref().unwrap_or("auto")),
+            (11, RESPONSE, p.response.as_str()),
             (12, CV, &p.cv),
             (14, WEIGHT, &p.weights),
             (15, PA, &p.pseudo_absence),
@@ -256,6 +280,40 @@ mod native {
             (72, p.tree.gamma.to_string()),
             (73, p.tree.lambda.to_string()),
             (74, p.alpha.to_string()),
+            (77, p.parameters.smoothing.to_string()),
+            (78, p.parameters.mars_penalty.to_string()),
+            (79, p.parameters.fda_penalty.to_string()),
+            (80, p.parameters.maxnet_penalty.to_string()),
+            (81, p.parameters.maxent_penalty.to_string()),
+            (82, p.parameters.maxent_iterations.to_string()),
+            (83, p.parameters.ann_units.to_string()),
+            (
+                84,
+                p.parameters
+                    .dnn_layers
+                    .iter()
+                    .map(usize::to_string)
+                    .collect::<Vec<_>>()
+                    .join(","),
+            ),
+            (85, p.parameters.learning_rate.to_string()),
+            (86, p.parameters.decay.to_string()),
+            (87, p.parameters.batch.to_string()),
+            (
+                88,
+                p.parameters
+                    .epochs
+                    .map(|x| x.to_string())
+                    .unwrap_or_default(),
+            ),
+            (
+                91,
+                if p.grid.is_empty() {
+                    String::new()
+                } else {
+                    serde_json::to_string(&p.grid).unwrap_or_default()
+                },
+            ),
         ] {
             SetWindowTextW(GetDlgItem(hwnd, id), wide(&value).as_ptr());
         }
@@ -356,6 +414,36 @@ mod native {
         p.tree.gamma = text(72).parse().map_err(|_| err)?;
         p.tree.lambda = text(73).parse().map_err(|_| err)?;
         p.alpha = text(74).parse().map_err(|_| err)?;
+        p.parameters.smoothing = text(77).parse().map_err(|_| err)?;
+        p.parameters.mars_penalty = text(78).parse().map_err(|_| err)?;
+        p.parameters.fda_penalty = text(79).parse().map_err(|_| err)?;
+        p.parameters.maxnet_penalty = text(80).parse().map_err(|_| err)?;
+        p.parameters.maxent_penalty = text(81).parse().map_err(|_| err)?;
+        p.parameters.maxent_iterations = text(82).parse().map_err(|_| err)?;
+        p.parameters.ann_units = text(83).parse().map_err(|_| err)?;
+        p.parameters.dnn_layers = text(84)
+            .split([',', '，'])
+            .map(|n| n.trim().parse::<usize>())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| err)?;
+        p.parameters.learning_rate = text(85).parse().map_err(|_| err)?;
+        p.parameters.decay = text(86).parse().map_err(|_| err)?;
+        p.parameters.batch = text(87).parse().map_err(|_| err)?;
+        p.parameters.epochs = if text(88).is_empty() {
+            None
+        } else {
+            Some(text(88).parse().map_err(|_| err)?)
+        };
+        p.alignment = param(93, ALIGN)?;
+        p.balance = param(89, BALANCE)?;
+        let tune_key = param(90, TUNE_SCORE)?;
+        p.tuning_metric = (tune_key != "auto").then_some(tune_key);
+        p.grid = if text(91).is_empty() {
+            Default::default()
+        } else {
+            serde_json::from_str(&text(91)).map_err(|e| format!("候选网格格式错误 {e}"))?
+        };
+        p.parameters.validate()?;
         p.models = MODELS
             .iter()
             .enumerate()
@@ -407,6 +495,9 @@ mod native {
             control(id, "BUTTON", label, x, y, w, 34, 0);
         }
         for (id, x, y, w, opts) in [
+            (93, 522, 474, 198, ALIGN),
+            (89, 43, 474, 199, BALANCE),
+            (90, 274, 474, 208, TUNE_SCORE),
             (55, 43, 162, 196, FORMULA),
             (57, 522, 162, 198, FIXED),
             (11, 28, 265, 147, RESPONSE),
@@ -451,6 +542,19 @@ mod native {
             (72, 43, 541, 196),
             (73, 274, 541, 208),
             (74, 522, 541, 198),
+            (77, 43, 163, 196),
+            (78, 274, 163, 208),
+            (79, 522, 163, 198),
+            (80, 43, 234, 196),
+            (81, 274, 234, 208),
+            (82, 522, 234, 198),
+            (83, 43, 333, 196),
+            (84, 274, 333, 208),
+            (85, 522, 333, 198),
+            (86, 754, 333, 191),
+            (87, 43, 401, 196),
+            (88, 274, 401, 208),
+            (91, 43, 551, 905),
             (13, 347, 265, 58),
             (16, 163, 327, 90),
             (22, 263, 327, 78),
@@ -535,7 +639,15 @@ mod native {
             1024,
             0,
         );
-        for id in 55..=75 {
+        control(76, "BUTTON", "其他模型与调参", 748, 92, 195, 33, 0);
+        control(92, "BUTTON", "重置模型参数", 750, 466, 194, 34, 0);
+        SendMessageW(
+            GetDlgItem(hwnd, 91),
+            windows_sys::Win32::UI::Controls::EM_SETLIMITTEXT,
+            1024,
+            0,
+        );
+        for id in 55..=93 {
             ShowWindow(GetDlgItem(hwnd, id), SW_HIDE);
         }
         set_form(hwnd, &Project::default());
@@ -611,6 +723,54 @@ mod native {
         panel(dc, 0, 0, 1100, 800, 0xf6f7f7);
         panel(dc, 0, 0, 1100, 68, 0x40331a);
         label(dc, 28, 15, 98, 46, 21, true, 0xffffff, "Sdmflow");
+        if s.learning {
+            panel(dc, 16, 81, 956, 541, 0xffffff);
+            label(dc, 42, 95, 665, 30, 19, true, teal, "平滑、样条和最大熵");
+            label(dc, 42, 271, 800, 30, 19, true, teal, "神经网络");
+            for (x, y, title) in [
+                (43, 138, "GAM 平滑惩罚"),
+                (274, 138, "MARS 剪枝惩罚"),
+                (522, 138, "FDA 剪枝惩罚"),
+                (43, 207, "MAXNET 正则乘数"),
+                (274, 207, "MAXENT 正则乘数"),
+                (522, 207, "MAXENT 最大迭代"),
+                (43, 307, "ANN 隐层单元"),
+                (274, 307, "DNN 隐层，以逗号分隔"),
+                (522, 307, "学习率"),
+                (754, 307, "权重衰减"),
+                (43, 375, "批大小"),
+                (274, 375, "轮数，留空自动"),
+                (522, 448, "与第一图层对齐"),
+                (43, 448, "分层依据"),
+                (274, 448, "内层调参指标"),
+            ] {
+                label(dc, x, y, 213, 22, 14, false, gray, title)
+            }
+            label(
+                dc,
+                43,
+                522,
+                910,
+                24,
+                14,
+                false,
+                gray,
+                r#"候选网格 JSON，留空使用默认值。示例  {"GLM":[0.1,1,10],"SRE":[0.01,0.025]}"#,
+            );
+            label(
+                dc,
+                43,
+                590,
+                885,
+                23,
+                14,
+                false,
+                ink,
+                "内层调参从主页启用。仅填写本次选用的模型，手动参数在未调参时生效。",
+            );
+            EndPaint(hwnd, &ps);
+            return;
+        }
         if s.advanced {
             panel(dc, 16, 81, 956, 541, 0xffffff);
             label(dc, 42, 95, 860, 30, 19, true, teal, "模型公式和响应曲线");
@@ -904,22 +1064,67 @@ mod native {
         if APP.with(|a| a.borrow().task.is_some()) {
             return Ok(());
         }
-        if id == 54 {
-            let advanced = APP.with(|a| {
+        if id == 92 {
+            let defaults = Project::default();
+            let vals = [
+                (77, defaults.parameters.smoothing.to_string()),
+                (78, defaults.parameters.mars_penalty.to_string()),
+                (79, defaults.parameters.fda_penalty.to_string()),
+                (80, "1".into()),
+                (81, "1".into()),
+                (82, "500".into()),
+                (83, "6".into()),
+                (84, "16,8".into()),
+                (85, "0.01".into()),
+                (86, "0.0005".into()),
+                (87, "32".into()),
+                (88, String::new()),
+                (91, String::new()),
+            ];
+            for (k, v) in vals {
+                SetWindowTextW(GetDlgItem(hwnd, k), wide(&v).as_ptr());
+            }
+            SendMessageW(GetDlgItem(hwnd, 90), CB_SETCURSEL, 0, 0);
+            return Ok(());
+        }
+        if id == 54 || id == 76 {
+            let (advanced, learning) = APP.with(|a| {
                 let mut s = a.borrow_mut();
-                s.advanced = !s.advanced;
-                s.advanced
+                if id == 54 {
+                    s.advanced = !s.advanced;
+                    s.learning = false;
+                } else if s.advanced {
+                    s.learning = !s.learning
+                }
+                (s.advanced, s.learning)
             });
-            for i in 1..=75 {
+            for i in 1..=93 {
                 if i == 54 {
                     continue;
                 }
-                let show = (i >= 55) == advanced;
+                let show = if i < 54 {
+                    !advanced
+                } else if i == 76 {
+                    advanced
+                } else if i < 76 {
+                    advanced && !learning
+                } else {
+                    learning
+                };
                 ShowWindow(GetDlgItem(hwnd, i), if show { SW_SHOW } else { SW_HIDE });
             }
             SetWindowTextW(
                 GetDlgItem(hwnd, 54),
                 wide(if advanced { "返回" } else { "高级" }).as_ptr(),
+            );
+            SetWindowTextW(
+                GetDlgItem(hwnd, 76),
+                wide(if learning {
+                    "公式与树参数"
+                } else {
+                    "其他模型与调参"
+                })
+                .as_ptr(),
             );
             return Ok(());
         }
@@ -1128,7 +1333,7 @@ mod native {
             let s = app.borrow();
             s.result.is_some() && s.output.is_some()
         });
-        for id in 1..=75 {
+        for id in 1..=93 {
             let c = GetDlgItem(hwnd, id);
             if !c.is_null() {
                 EnableWindow(
@@ -1330,17 +1535,26 @@ mod native {
                 assert!(!GetDlgItem(hwnd, id).is_null())
             }
             let original = read_form(hwnd).unwrap();
+            assert_eq!(original.alignment, "strict");
             assert_eq!(original.folds, 5);
             assert_eq!(original.pa_repetitions, 1);
             assert_eq!(original.cv_repetitions, 1);
             assert!(!original.tune);
             assert_eq!(original.formula, "simple");
             assert_eq!(original.interactions, 0);
-            for id in 54..=75 {
+            assert_eq!(original.parameters.dnn_layers, vec![16, 8]);
+            assert_eq!(original.parameters.maxent_iterations, 500);
+            assert!(original.grid.is_empty());
+            for id in 54..=93 {
                 assert!(!GetDlgItem(hwnd, id).is_null());
             }
             SendMessageW(hwnd, WM_COMMAND, 54, 0);
             assert!(APP.with(|a| a.borrow().advanced));
+            SendMessageW(hwnd, WM_COMMAND, 76, 0);
+            assert!(APP.with(|a| a.borrow().learning));
+            assert_eq!(read_form(hwnd).unwrap().parameters.dnn_layers, vec![16, 8]);
+            SendMessageW(hwnd, WM_COMMAND, 76, 0);
+            assert!(!APP.with(|a| a.borrow().learning));
             SendMessageW(hwnd, WM_COMMAND, 54, 0);
             assert!(!APP.with(|a| a.borrow().advanced));
             for mode in 2..7 {
@@ -1359,6 +1573,45 @@ mod native {
             assert_eq!(original.weights, "balanced");
             SendMessageW(hwnd, WM_COMMAND, 3, 0);
             APP.with(|app| assert!(!app.borrow().status.is_empty()));
+            SendMessageW(hwnd, WM_PAINT, 0, 0);
+            let temp = tempfile::tempdir().unwrap();
+            let source = temp.path().join("hidden window validation.csv");
+            let mut rows = String::from("species,response,fold,var_t\n");
+            for i in 0..60 {
+                rows.push_str(&format!(
+                    "sp,{},{},{}\n",
+                    u8::from(i % 10 > 4),
+                    i % 3 + 1,
+                    i % 10
+                ))
+            }
+            std::fs::write(&source, &rows).unwrap();
+            let prepared = Project {
+                observations: source.clone(),
+                models: vec!["GLM".into()],
+                table_columns: vec!["var_t".into()],
+                cv: "user".into(),
+                response: "binary".into(),
+                weights: "uniform".into(),
+                ..Project::default()
+            };
+            APP.with(|s| s.borrow_mut().form = prepared.clone());
+            set_form(hwnd, &prepared);
+            SendMessageW(hwnd, WM_COMMAND, 3, 0);
+            let start = std::time::Instant::now();
+            while APP.with(|a| a.borrow().task.is_some()) && start.elapsed().as_secs() < 15 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                SendMessageW(hwnd, WM_TIMER, 1, 0);
+            }
+            APP.with(|cell| {
+                let state = cell.borrow();
+                assert!(state.result.is_some(), "{}", state.status);
+                let path = state.output.as_ref().unwrap();
+                assert!(path.join("models.json").is_file());
+                assert!(path.join("report.html").is_file());
+                assert!(path.join("current/predictions.csv").is_file());
+            });
+            assert_eq!(std::fs::read_to_string(&source).unwrap(), rows);
             SendMessageW(hwnd, WM_PAINT, 0, 0);
             DestroyWindow(hwnd);
             DeleteObject(font);

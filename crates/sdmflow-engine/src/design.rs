@@ -147,15 +147,16 @@ pub fn fit(
     formula: &str,
     interactions: usize,
     categorical: &[String],
+    parameters: &crate::options::Parameters,
 ) -> Result<Fitted> {
     let basis = if algo == "GLM" { formula } else { "simple" };
     let backend = if basis == "s_smoother" { "GAM" } else { algo };
     let binary = matches!(family, "presence" | "binary");
     let train = |d| {
         if binary {
-            Fitted::configured(backend, d, alpha, quantile, tree, seed)
+            Fitted::binary_options(backend, d, alpha, quantile, tree, seed, parameters)
         } else {
-            Fitted::outcome(backend, d, family, alpha, tree, seed)
+            Fitted::other_options(backend, d, family, alpha, tree, seed, parameters)
         }
     };
     if categorical.is_empty()

@@ -342,3 +342,17 @@ fn formula_expansion_respects_factor_levels_and_interactions() {
         vec![1., 1., 1., 2., 4., 8., 3., 9., 27.]
     );
 }
+
+#[test]
+fn ordinal_range_changes() {
+    let mut r = Range::default();
+    let codes = (0..16).map(|i| r.ordinal(i / 4, i % 4)).collect::<Vec<_>>();
+    assert_eq!(
+        codes,
+        [0, 1, 1, 1, -2, -1, 1, 1, -2, -2, -1, 1, -2, -2, -2, -1]
+    );
+    assert_eq!(r.report()["Loss"], Some(6.));
+    assert_eq!(r.report()["Gain"], Some(6.));
+    assert_eq!(r.report()["Stable_Pres"], Some(3.));
+    assert_eq!(r.report()["Stable_Abs"], Some(1.));
+}
