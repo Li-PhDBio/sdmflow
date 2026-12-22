@@ -1,8 +1,10 @@
 options(warn=1)
 suppressPackageStartupMessages(library(terra))
 args=commandArgs(TRUE)
-stopifnot(length(args)==2L)
-for(epsg in c(3857,32650,32756)){
+stopifnot(length(args)%in%2:3)
+if(length(args)==3L)stopifnot(args[3]=="all")
+codes=if(length(args)==3L)c(3857,32601:32660,32701:32760) else c(3857,32650,32756)
+for(epsg in codes){
   source=file.path(args[1],as.character(epsg))
   original=rast(file.path(source,"projected.tif"))
   template=rast(file.path(source,"anchor.tif"))

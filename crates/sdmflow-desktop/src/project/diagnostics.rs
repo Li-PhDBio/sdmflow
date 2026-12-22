@@ -44,7 +44,7 @@ pub(super) fn protocol(
     let grid = if p.layers.is_empty() {
         None
     } else {
-        Some(Layer::open(&p.layers[0])?.grid)
+        Some(Layer::open(p.template.as_ref().unwrap_or(&p.layers[0]))?.grid)
     };
     let mut fields = p.odmap.clone();
     let techniques = p.models.join(", ");

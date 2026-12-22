@@ -54,6 +54,7 @@ pub struct Project {
     pub odmap: BTreeMap<usize, String>,
     pub table_columns: Vec<String>,
     pub mask: Option<PathBuf>,
+    pub template: Option<PathBuf>,
     pub scenarios: BTreeMap<String, Vec<PathBuf>>,
     pub models: Vec<String>,
     pub tree: sdmflow_engine::trees::TreeOptions,
@@ -124,6 +125,7 @@ impl Default for Project {
             odmap: Default::default(),
             table_columns: vec![],
             mask: None,
+            template: None,
             scenarios: BTreeMap::new(),
             tree: Default::default(),
             models: vec!["GLM".into(), "SRE".into()],
@@ -315,6 +317,7 @@ impl Project {
         for path in std::iter::once(&mut p.observations)
             .chain(p.layers.iter_mut())
             .chain(p.mask.iter_mut())
+            .chain(p.template.iter_mut())
             .chain(p.evaluation.iter_mut())
             .chain(p.scenarios.values_mut().flatten())
         {
@@ -398,7 +401,7 @@ impl Project {
         }
         if self.layers.is_empty() == self.table_columns.is_empty()
             || self.table_columns.len() > 24
-            || !self.table_columns.is_empty() && self.mask.is_some()
+            || !self.table_columns.is_empty() && (self.mask.is_some() || self.template.is_some())
             || self.table_columns.iter().enumerate().any(|(i, v)| {
                 v.is_empty()
                     || v.starts_with(['=', '+', '-', '@'])
@@ -579,7 +582,15 @@ impl Data {
             .iter()
             .map(|p| Layer::open(p).map_err(|e| format!("{} — {e}", p.display()).into()))
             .collect::<Result<Vec<_>>>()?;
-        let grid = layers[0].grid.clone();
+        let grid = if let Some(template) = &p.template {
+            let layer = Layer::open(template)?;
+            if layer.projection.is_some() {
+                return Err("SDMFLOW_TEMPLATE_CRS: 模板必须为 EPSG:4326 经纬度栅格".into());
+            }
+            layer.grid
+        } else {
+            layers[0].grid.clone()
+        };
         for (layer, name) in layers.iter_mut().zip(&names) {
             layer.align(&grid, &p.alignment, p.categorical.contains(name))?
         }
@@ -1757,7 +1768,7 @@ fn project(
     fs::write(
         out.join("layers.json"),
         serde_json::to_vec_pretty(
-            &json!({"outputs":products,"valid_pixels":valid,"input_layers":paths,"output_epsg":4326,"input_epsg":stack.layers.iter().map(|l|l.projection.as_ref().map_or(4326,|c|c.epsg)).collect::<Vec<_>>(),
+            &json!({"outputs":products,"valid_pixels":valid,"input_layers":paths,"grid_template":p.template,"output_epsg":4326,"input_epsg":stack.layers.iter().map(|l|l.projection.as_ref().map_or(4326,|c|c.epsg)).collect::<Vec<_>>(),
         "range_comparison":if compare{"aligned"}else if now.is_some(){"different_grid"}else{"baseline"}}),
         )?,
     )?;
@@ -2029,6 +2040,7 @@ fn sources(p: &Project) -> Result<BTreeMap<PathBuf, String>> {
     for path in std::iter::once(&p.observations)
         .chain(p.layers.iter())
         .chain(p.mask.iter())
+        .chain(p.template.iter())
         .chain(p.evaluation.iter())
         .chain(p.scenarios.values().flatten())
     {
@@ -2542,6 +2554,10 @@ pub fn forecast(
         return Err("变量个数不匹配".into());
     }
     p.mask = None;
+    if table::csv(&sorted) {
+        p.template = None;
+    }
+    let template_sha = p.template.as_deref().map(checksum).transpose()?;
     let digests = sorted
         .iter()
         .map(|p| checksum(p))
@@ -2559,18 +2575,19 @@ pub fn forecast(
         },
         progress,
     )?;
-    if digests
-        != sorted
-            .iter()
-            .map(|p| checksum(p))
-            .collect::<Result<Vec<_>>>()?
+    if template_sha != p.template.as_deref().map(checksum).transpose()?
+        || digests
+            != sorted
+                .iter()
+                .map(|p| checksum(p))
+                .collect::<Result<Vec<_>>>()?
     {
         return Err("SDMFLOW_SOURCE_CHANGED".into());
     }
     fs::write(
         path.join("forecast.json"),
         serde_json::to_vec_pretty(
-            &json!({"layers":sorted,"sha256":digests,"trained_model":audit["model_sha256"],"status":"complete"}),
+            &json!({"layers":sorted,"sha256":digests,"template":p.template,"template_sha256":template_sha,"trained_model":audit["model_sha256"],"status":"complete"}),
         )?,
     )?;
     progress.check()?;
@@ -2612,6 +2629,11 @@ pub fn reassemble(
     original.cutoff = p.cutoff;
     original.alignment = p.alignment.clone();
     original.mask = None;
+    original.template = if table::csv(layers) {
+        None
+    } else {
+        p.template.clone()
+    };
     original.scenarios.clear();
     let runs = previous.join("runs.json");
     let index: Vec<serde_json::Value> = if runs.try_exists()? {
@@ -2663,23 +2685,25 @@ pub fn reassemble(
     let temp = tempfile::Builder::new()
         .prefix(".partial-ensemble-")
         .tempdir_in(out.parent().ok_or("无效路径")?)?;
+    let template_sha = original.template.as_deref().map(checksum).transpose()?;
     let inputs = layers
         .iter()
         .map(|p| checksum(p))
         .collect::<Result<Vec<_>>>()?;
     blends::generate(&original, previous, temp.path(), &index, progress)?;
-    if inputs
-        != layers
-            .iter()
-            .map(|p| checksum(p))
-            .collect::<Result<Vec<_>>>()?
+    if template_sha != original.template.as_deref().map(checksum).transpose()?
+        || inputs
+            != layers
+                .iter()
+                .map(|p| checksum(p))
+                .collect::<Result<Vec<_>>>()?
     {
         return Err("SDMFLOW_SOURCE_CHANGED".into());
     }
     fs::write(
         temp.path().join("assembly.json"),
         serde_json::to_vec_pretty(
-            &json!({"source":previous,"configuration":original,"layer_sha256":inputs,"status":"complete"}),
+            &json!({"source":previous,"configuration":original,"layer_sha256":inputs,"template_sha256":template_sha,"status":"complete"}),
         )?,
     )?;
     progress.check()?;

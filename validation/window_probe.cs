@@ -63,6 +63,9 @@ public static class SdmflowWindowProbe {
             Visible(w,121,true);
             Send(w,0,0x0111,121);
             Visible(w,122,true);
+            Visible(w,137,true);
+            Visible(w,138,true);
+            Send(w,0,0x0111,138);
             Send(w,122,0x00f5,0);
             Send(w,125,0x00f5,0);
             if(Send(w,122,0x00f0,0)!=1 || Send(w,125,0x00f0,0)!=1)

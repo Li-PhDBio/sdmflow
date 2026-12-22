@@ -226,7 +226,7 @@ pub(super) unsafe fn action(hwnd: HWND, id: usize) -> Result<(), String> {
         };
         b.load();
         APP.with(|a| a.borrow_mut().atlas = Some(b));
-        for n in 1..=136 {
+        for n in 1..=138 {
             let show = (105..=109).contains(&n) || n == 111;
             ShowWindow(GetDlgItem(hwnd, n), if show { SW_SHOW } else { SW_HIDE });
         }
@@ -234,7 +234,7 @@ pub(super) unsafe fn action(hwnd: HWND, id: usize) -> Result<(), String> {
     }
     if id == 109 {
         APP.with(|a| a.borrow_mut().atlas = None);
-        for n in 1..=136 {
+        for n in 1..=138 {
             ShowWindow(
                 GetDlgItem(hwnd, n),
                 if n <= 54 || n == 104 || n == 110 || n == 127 {

@@ -8,7 +8,10 @@ import time
 
 if not __debug__:
     raise RuntimeError("Assertions required")
-exe, source, work = [Path(arg).resolve(strict=True) for arg in sys.argv[1:]]
+if len(sys.argv) not in (4,5) or (len(sys.argv)==5 and sys.argv[4]!="all"):
+    raise ValueError("expected executable, source, work and optionally all")
+exe, source, work = [Path(arg).resolve(strict=True) for arg in sys.argv[1:4]]
+codes = [3857,*range(32601,32661),*range(32701,32761)] if len(sys.argv)==5 else [3857,32650,32756]
 job = work / ("crs-" + str(time.time_ns()))
 job.mkdir()
 print(job, flush=True)
@@ -19,7 +22,7 @@ def read(path):
         return list(csv.DictReader(stream))
 
 
-for epsg in [3857, 32650, 32756]:
+for epsg in codes:
     d = source / str(epsg)
     truth = read(d / "records.csv")
     assert len(truth) == 437
@@ -62,10 +65,11 @@ for epsg in [3857, 32650, 32756]:
     one = job / f"only-{epsg}.json"
     one.write_text(json.dumps(single), encoding="utf8")
     dst = one.with_suffix("")
-    subprocess.run([exe,"--project",one,dst],cwd=job,check=True,timeout=90)
+    proc=subprocess.run([exe,"--project",one,dst],cwd=job,capture_output=True,timeout=90)
+    assert proc.returncode==0,(epsg,proc.stderr.decode("utf8","replace"))
     meta = json.loads((dst/"current/layers.json").read_bytes())
     assert meta["input_epsg"]==[epsg] and meta["output_epsg"]==4326
-    assert 437 <= meta["valid_pixels"] <= 33*37
+    assert 437 <= meta["valid_pixels"] <= (49*73 if len(codes)>3 else 33*37)
     assert len(read(dst/"samples.csv")) == len(truth)
     print("primary",epsg,meta["valid_pixels"])
-print("PROJECTED INPUTS VERIFIED")
+print("PROJECTED INPUTS VERIFIED",len(codes))

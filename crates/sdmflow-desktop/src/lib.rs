@@ -75,6 +75,29 @@ impl Layer {
         if keys.len() < 4 || keys.len() < 4 + keys[3] as usize * 4 {
             return Err("GeoTIFF 坐标标签损坏".into());
         }
+        if keys[0] != 1 || keys[1] != 1 || keys[2] > 1 {
+            return Err("SDMFLOW_CRS_VERSION: GeoKeyDirectory 版本无效".into());
+        }
+        let mut seen = std::collections::HashSet::new();
+        for entry in keys[4..4 + keys[3] as usize * 4].chunks_exact(4) {
+            if !seen.insert(entry[0])
+                || entry[2] == 0
+                || matches!(entry[0], 1024 | 1025 | 2048 | 2050 | 2054 | 3072 | 3076)
+                    && (entry[1] != 0 || entry[2] != 1)
+            {
+                return Err(format!(
+                    "SDMFLOW_CRS_KEY: GeoTIFF 坐标键 {} 重复或格式错误",
+                    entry[0]
+                )
+                .into());
+            }
+        }
+        if keys[4..4 + keys[3] as usize * 4]
+            .chunks_exact(4)
+            .any(|e| e[0] == 2050 && e[3] != 6326 || e[0] == 2054 && e[3] != 9102)
+        {
+            return Err("SDMFLOW_CRS_DATUM: 需要 WGS84 基准面与角度单位".into());
+        }
         let key = |tag: u16| {
             keys[4..4 + keys[3] as usize * 4]
                 .chunks_exact(4)

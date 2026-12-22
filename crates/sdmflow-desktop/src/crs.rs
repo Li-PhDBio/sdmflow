@@ -157,3 +157,65 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod metadata_tests {
+    use super::*;
+    use tiff::{
+        encoder::{colortype::Gray32Float, TiffEncoder},
+        tags::Tag,
+    };
+    #[test]
+    fn reject_ambiguous_geokeys_and_incorrect_units() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("source.tif");
+        for (n, extra) in [
+            vec![3072, 0, 1, 32633],
+            vec![3076, 0, 1, 9002],
+            vec![3076, 34736, 1, 0],
+            vec![1025, 0, 1, 2],
+            vec![2048, 0, 1, 4269],
+            vec![3076, 0, 2, 9001],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut keys = vec![1u16, 1, 0, 3, 1024, 0, 1, 1, 3072, 0, 1, 3857];
+            keys.extend(extra);
+            {
+                let mut enc = TiffEncoder::new(std::fs::File::create(&file).unwrap()).unwrap();
+                let mut img = enc.new_image::<Gray32Float>(2, 2).unwrap();
+                img.encoder()
+                    .write_tag(Tag::ModelPixelScaleTag, &[5., 5., 0.][..])
+                    .unwrap();
+                img.encoder()
+                    .write_tag(Tag::ModelTiepointTag, &[0., 0., 0., 100., 100., 0.][..])
+                    .unwrap();
+                img.encoder()
+                    .write_tag(Tag::GeoKeyDirectoryTag, keys.as_slice())
+                    .unwrap();
+                img.write_data(&[1., 2., 3., 4.]).unwrap();
+            }
+            assert!(Layer::open(&file).is_err(), "accepted ambiguous case {n}");
+        }
+    }
+
+    #[test]
+    fn reject_out_of_domain_extents() {
+        let g = Grid {
+            width: 4,
+            height: 5,
+            x: 0.,
+            y: 0.,
+            dx: 2.,
+            dy: 1.,
+        };
+        assert!(Projection::new(32661, g.clone()).is_err());
+        assert!(Projection::new(32700, g.clone()).is_err());
+        assert!(Projection::new(32650, g.clone()).unwrap().bounds().is_err());
+        assert!(Projection::new(3857, Grid { x: 20037508., ..g })
+            .unwrap()
+            .bounds()
+            .is_err());
+    }
+}

@@ -276,6 +276,7 @@ mod native {
             1 => ("CSV\0*.csv\0", "选择单一物种的记录表"),
             4 => ("Sdmflow\0*.json\0", "打开已保存的工程"),
             5 => ("Sdmflow\0*.json\0", "保存到新的工程文件"),
+            137 => ("GeoTIFF\0*.tif;*.tiff\0", "选择 EPSG:4326 输出网格模板"),
             6 => ("GeoTIFF\0*.tif;*.tiff\0", "正值区域将纳入分析"),
             8 => (
                 "GeoTIFF\0*.tif;*.tiff\0CSV\0*.csv\0",
@@ -1032,7 +1033,9 @@ mod native {
             0,
         );
         control(134, "BUTTON", "重置采样参数", 309, 515, 202, 42, 0);
-        for i in (112..=126).chain(128..=136) {
+        control(137, "BUTTON", "选择输出网格模板", 44, 478, 179, 34, 0);
+        control(138, "BUTTON", "清除", 232, 478, 67, 34, 0);
+        for i in (112..=126).chain(128..=138) {
             ShowWindow(GetDlgItem(hwnd, i), SW_HIDE);
         }
         set_form(hwnd, &Project::default());
@@ -1186,6 +1189,16 @@ mod native {
             label(dc,360,341,561,58,14,false,gray,"在训练折拟合 Probit 校准曲线。验证样本不参与校准，SRE 保持原始输出。启用前请确认研究设计需要重新校准。");
             label(dc, 44, 400, 305, 24, 15, true, ink, "有序分类 GLM 与 GAM");
             label(dc,360,421,554,82,14,false,gray,"累积概率模式拟合各等级分界。参考模式把最低等级与其他等级分开建模，再按链接值取整。开启参考预设会自动使用后者。");
+            let template = s
+                .form
+                .template
+                .as_deref()
+                .and_then(Path::file_name)
+                .map(|v| v.to_string_lossy().into_owned())
+                .unwrap_or_else(|| {
+                    "默认采用第一图层。可另选 WGS84 经纬度栅格，仅使用其网格。".into()
+                });
+            label(dc, 320, 483, 625, 42, 14, false, ink, &template);
             label(dc,306,528,601,63,14,false,gray,"模型参数和校准系数会保存在结果目录中。参考选项保留原有手动设置，关闭预设后即可恢复。");
             EndPaint(hwnd, &ps);
             return;
@@ -1709,6 +1722,19 @@ mod native {
             }
             return Ok(());
         }
+        if matches!(id, 137 | 138) {
+            let file = if id == 137 {
+                let Some(path) = choose(hwnd, id).pop() else {
+                    return Ok(());
+                };
+                Some(path)
+            } else {
+                None
+            };
+            invalidate_results(hwnd);
+            APP.with(|s| s.borrow_mut().form.template = file);
+            return Ok(());
+        }
         if id == 136 {
             let Some(path) = choose(hwnd, 4).pop() else {
                 return Ok(());
@@ -1777,14 +1803,14 @@ mod native {
                 s.assembly = s.advanced && id == 94 && !s.assembly;
                 (s.advanced, s.learning, s.assembly, s.method, s.sampling)
             });
-            for i in (1..=103).chain(112..=116).chain(121..=136) {
+            for i in (1..=103).chain(112..=116).chain(121..=138) {
                 if i == 54 {
                     continue;
                 }
                 let show = match i {
                     1..=53 => !advanced,
                     76 | 94 | 121 => advanced,
-                    122..=126 => method,
+                    122..=126 | 137 | 138 => method,
                     127 => !advanced,
                     128..=136 => sampling,
                     55..=75 => advanced && !learning && !assembly && !method && !sampling,
@@ -1968,6 +1994,7 @@ mod native {
                             if !fields.is_empty() {
                                 s.form.layers.clear();
                                 s.form.mask = None;
+                                s.form.template = None;
                                 s.form.scenarios.clear();
                             }
                             s.form.table_columns = fields;
@@ -2089,7 +2116,7 @@ mod native {
             let s = app.borrow();
             s.result.is_some() && s.output.is_some()
         });
-        for id in 1..=136 {
+        for id in 1..=138 {
             let c = GetDlgItem(hwnd, id);
             if !c.is_null() {
                 EnableWindow(

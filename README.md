@@ -1,6 +1,6 @@
 # Sdmflow
 
-Windows x64 独立物种分布建模工作台，当前为 0.11.0 桌面开发版。可离线安装，启动 Sdmflow.exe 即可。开发计划见 [docs/development-plan.md](docs/development-plan.md)。
+Windows x64 独立物种分布建模工作台，当前为 0.11.1 桌面开发版。可离线安装，启动 Sdmflow.exe 即可。开发计划见 [docs/development-plan.md](docs/development-plan.md)。
 
 ## 当前可用
 

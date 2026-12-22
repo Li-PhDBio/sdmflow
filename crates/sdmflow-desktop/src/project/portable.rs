@@ -29,6 +29,7 @@ fn paths(p: &mut Project) -> impl Iterator<Item = &mut PathBuf> {
     std::iter::once(&mut p.observations)
         .chain(p.layers.iter_mut())
         .chain(p.mask.iter_mut())
+        .chain(p.template.iter_mut())
         .chain(p.evaluation.iter_mut())
         .chain(p.scenarios.values_mut().flatten())
 }
