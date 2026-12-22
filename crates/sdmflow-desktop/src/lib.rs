@@ -1,4 +1,5 @@
 pub mod atlas;
+mod crs;
 pub mod maxent_runner;
 pub mod project;
 use sdmflow_engine::{
@@ -40,6 +41,7 @@ struct Grid {
     dy: f64,
 }
 struct Layer {
+    projection: Option<crs::Projection>,
     decoder: Decoder<BufReader<File>>,
     grid: Grid,
     nodata: Option<f64>,
@@ -79,9 +81,16 @@ impl Layer {
                 .find(|k| k[0] == tag && k[1] == 0 && k[2] == 1)
                 .map(|k| k[3])
         };
-        if key(2048) != Some(4326) || key(1024) != Some(2) || key(1025).unwrap_or(1) != 1 {
-            return Err("需要 EPSG:4326 地理坐标和 PixelIsArea 像元".into());
+        if key(1025).unwrap_or(1) != 1 {
+            return Err("SDMFLOW_PIXEL_IS_AREA".into());
         }
+        let projected = match (key(1024), key(2048), key(3072)) {
+            (Some(2), Some(4326), None) if key(2054).unwrap_or(9102) == 9102 => None,
+            (Some(1), None | Some(4326), Some(code)) if key(3076).unwrap_or(9001) == 9001 => {
+                Some(code)
+            }
+            _ => return Err("SDMFLOW_UNSUPPORTED_CRS: 坐标系、单位或地理标签不受支持".into()),
+        };
         let s = d.get_tag_f64_vec(Tag::ModelPixelScaleTag)?;
         let t = d.get_tag_f64_vec(Tag::ModelTiepointTag)?;
         if s.len() < 2
@@ -100,10 +109,18 @@ impl Layer {
             dx: s[0],
             dy: s[1],
         };
+        let projection = projected
+            .map(|code| crs::Projection::new(code, grid.clone()))
+            .transpose()?;
+        let grid = if let Some(proj) = &projection {
+            proj.bounds()?
+        } else {
+            grid
+        };
         if grid.x < -180.000001
             || grid.y > 90.000001
-            || grid.x + s[0] * width as f64 > 180.000001
-            || grid.y - s[1] * (height as f64) < -90.000001
+            || grid.x + grid.dx * width as f64 > 180.000001
+            || grid.y - grid.dy * (height as f64) < -90.000001
         {
             return Err("栅格范围超出经纬度边界".into());
         }
@@ -121,21 +138,30 @@ impl Layer {
         if chunk.0 == 0 || chunk.1 == 0 || width as u64 * chunk.1.min(height) as u64 > 4_194_304 {
             return Err("栅格分块过大，请先切分为较小的条带或瓦片".into());
         }
+        let target = projection.as_ref().map(|_| (grid.clone(), false));
         Ok(Self {
+            projection,
             decoder: d,
             grid,
             nodata,
             chunk,
             band_y: None,
             buffer: Vec::new(),
-            target: None,
-            aligned: Vec::new(),
+            aligned: if target.is_some() {
+                vec![f64::NAN; width as usize]
+            } else {
+                Vec::new()
+            },
+            target,
             aligned_y: None,
         })
     }
 
     fn align(&mut self, g: &Grid, method: &str, discrete: bool) -> Result<()> {
-        if self.grid == *g {
+        if self.projection.is_some() && method == "strict" {
+            return Err("SDMFLOW_CRS_ALIGNMENT: 投影栅格请选择最邻近或双线性对齐".into());
+        }
+        if self.grid == *g && self.projection.is_none() {
             return Ok(());
         }
         if method == "strict" {
@@ -151,6 +177,10 @@ impl Layer {
             return self.source_row(y);
         };
         if self.aligned_y == Some(y) {
+            return Ok(&self.aligned);
+        }
+        if self.projection.is_some() {
+            self.projected_row(y, &target, linear)?;
             return Ok(&self.aligned);
         }
         let grid = self.grid.clone();

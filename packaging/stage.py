@@ -28,6 +28,25 @@ for k,v in sorted(deps):
   data=notice.read_bytes().replace(b"\r\n",b"\n")
   assert hashlib.sha256(data).hexdigest()=="9b3a76c27bac8f3e0ff2d1f64f65941c50310ae3ff69318cea230bd4a36822c5"
   files.append(notice)
+ if (k,v) in {("proj4rs","0.3.1"),("proj4rs-geodesic","0.2.0")}:
+  # These two archives declare dual licensing but omit the workspace license files.
+  # Use the standard Apache license and preserve original source notices as well.
+  assert pkg['license']=="MIT OR Apache-2.0"
+  texts=next((cache/'src').glob('*/thiserror-2.0.21'))
+  files.append(texts/"LICENSE-APACHE")
+  license_text.append(f"{k} {v}, {pkg.get('authors', [])}, Apache-2.0")
+  for module in sorted((src/'src').rglob("*.rs")):
+   lines=module.read_text(encoding="utf8").splitlines()
+   if not any("copyright" in row.lower() for row in lines):continue
+   header=[]
+   for row in lines:
+    if row.strip() and not row.startswith("//"):break
+    header.append(row.lstrip("/! "))
+   notice="\n".join(header)
+   assert "copyright" in notice.lower(),module
+   license_text.append(f"{k} / {module.name}\n"+notice)
+  if k=="proj4rs-geodesic":
+   files.append(texts/"LICENSE-MIT")
  assert files,k
  review.append([k,v,pkg.get('repository',''),pkg.get('license',''),pkgs[(k,v)]['checksum'],str((src/'build.rs').exists())])
  license_text.append('\n\n'.join([f"{k} {v}   {pkg.get('license','')}   {pkg.get('repository','')}"]+[p.name+'\n'+p.read_text(encoding='utf8',errors='replace') for p in sorted(files)]))

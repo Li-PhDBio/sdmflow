@@ -6,7 +6,7 @@
 
 | 功能 | 参考名称 | 软件入口及结果 | 已核验范围与缺口 |
 |---|---|---|---|
-| 数据准备 | `BIOMOD_FormatingData`、`BIOMOD.formated.data`、`BIOMOD.formated.data.PA`、`get_species_data`、`get_formal_data`、`get_eval_data` | 采样与数据核查、samples.csv、evaluation.csv、background.csv | 已核验基准表和 WGS84 栅格。其他投影、任意矢量数据源与部分缺失值策略尚未覆盖。 |
+| 数据准备 | `BIOMOD_FormatingData`、`BIOMOD.formated.data`、`BIOMOD.formated.data.PA`、`get_species_data`、`get_formal_data`、`get_eval_data` | 采样与数据核查、samples.csv、evaluation.csv、background.csv | 已核验基准表及 WGS84、Web Mercator 和 WGS84 UTM 栅格。其他投影、任意矢量数据源与部分缺失值策略尚未覆盖。 |
 | 背景点 | `bm_PseudoAbsences`、`bm_PseudoAbsences_random`、`bm_PseudoAbsences_disk`、`bm_PseudoAbsences_sre`、`bm_PseudoAbsences_user.defined` | 参考抽样、背景组、优先列和 pa_table.csv | 真实点与栅格对照见 check_background.py、check_levels.py。不同投影坐标系和全部掩膜组合仍须对照。 |
 | 分类变量和抽样 | `bm_SampleFactorLevels`、`bm_SampleBinaryVector` | 分类水平覆盖、优先列、二元向量抽样 | 覆盖优先列、已采水平和原始候选池。未提供多层优先栅格掩膜编辑器。 |
 | 划分 | `bm_CrossValidation`、`bm_CrossValidation_block`、`bm_CrossValidation_env`、`bm_CrossValidation_kfold`、`bm_CrossValidation_random`、`bm_CrossValidation_strat`、`bm_CrossValidation_user.defined`、`get_calib_lines` | calibration.csv、partitions.csv、核查报告 | 空间、环境、重复及用户设计有独立输入。空间验证以二元数据为主，单类别验证折允许核查，禁止训练。 |
@@ -17,7 +17,7 @@
 | 模型分析 | `bm_ModelAnalysis`、`bm_VariablesImportance`、`get_variables_importance` | model_analysis.csv、fit_statistics.csv、importance.csv | 有曲线、残差和置换对照。标签冲突保留输入表的原始标签。 |
 | 模型重载 | `BIOMOD_LoadModels`、`load_stored_object`、`get_kept_models`、`get_predictions`、`predict`、`get_projected_models` | 模型重载、训练与预测导出、成员清单、图层列表 | 使用 Sdmflow 原生模型格式。未支持加载任意 RData 或第三方自定义对象。 |
 | 集合预测 | `BIOMOD_EnsembleModeling`、`BIOMOD_EnsembleForecasting` | 集合模型配置、筛选和重组、members.json | 多种统计量和多期投影已核验。还有自定义函数、筛选例外和不确定性表达方式待对照。 |
-| 栅格与范围 | `BIOMOD_Projection`、`bm_BinaryTransformation`、`BIOMOD_RangeSize`、`bm_RangeSize` | 情景、二值和过滤、差异图、范围与面积统计 | 已核验同投影重采样及两期变化。跨坐标系转换和全部分类变化策略未完成。 |
+| 栅格与范围 | `BIOMOD_Projection`、`bm_BinaryTransformation`、`BIOMOD_RangeSize`、`bm_RangeSize` | 情景、二值和过滤、差异图、范围与面积统计 | 已核验同投影重采样及两期变化。已核验 Web Mercator 与 WGS84 UTM 转入 EPSG:4326。其他坐标系与全部分类变化策略未完成。 |
 | 诊断图 | `bm_PlotEvalBoxplot`、`bm_PlotEvalMean`、`bm_PlotRangeSize`、`bm_PlotResponseCurves`、`bm_PlotVarImpBoxplot`、`plot` | 离线报告及交互式地图 | 部分图形是原生表达。分组维度任选、样式控制和逐图数值证据仍需扩展。 |
 | 复现与归档 | `BIOMOD_Report`、`.transform_model.as.col`、`print`、`show`、`summary` | report.html、report.md、ODMAP.csv、reproduce.md、批次索引 | 工作流字段和报告核验已开展。独立复现说明使用 Sdmflow 项目，未支持所有 RMarkdown 模板及格式转换。 |
 | 工程路径与内存 | `free`、`set_new_dirname` | 相对路径解析、结果目录复核、按需读取、自动资源释放 | 可将已核验的单次、批量或核查工程导出为相对路径副本，入口位于采样与数据核查页。原始文件已丢失时，尚不能在界面中逐个指定替代文件。 |

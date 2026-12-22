@@ -1282,7 +1282,7 @@ mod native {
                 14,
                 false,
                 ink,
-                "内层调参从主页启用。仅填写本次选用的模型，手动参数在未调参时生效。",
+                "投影输入请选最邻近或双线性。输出采用 WGS84 经纬度网格，分类变量和掩膜始终取最邻近。",
             );
             EndPaint(hwnd, &ps);
             return;
@@ -1553,7 +1553,7 @@ mod native {
                 false,
                 teal,
                 if layers.is_empty() {
-                    "使用相同网格的单波段 GeoTIFF。\n坐标系为 EPSG:4326，按 Ctrl 多选。"
+                    "按 Ctrl 多选单波段 GeoTIFF。\n支持 WGS84 经纬度、Web Mercator 和 WGS84 UTM。投影栅格请启用重采样。"
                 } else {
                     &layers
                 },

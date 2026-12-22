@@ -1757,7 +1757,7 @@ fn project(
     fs::write(
         out.join("layers.json"),
         serde_json::to_vec_pretty(
-            &json!({"outputs":products,"valid_pixels":valid,"input_layers":paths,
+            &json!({"outputs":products,"valid_pixels":valid,"input_layers":paths,"output_epsg":4326,"input_epsg":stack.layers.iter().map(|l|l.projection.as_ref().map_or(4326,|c|c.epsg)).collect::<Vec<_>>(),
         "range_comparison":if compare{"aligned"}else if now.is_some(){"different_grid"}else{"baseline"}}),
         )?,
     )?;
@@ -2059,6 +2059,7 @@ impl Cache {
             include_bytes!("../../sdmflow-engine/src/background.rs").as_slice(),
             include_bytes!("project/partitions.rs").as_slice(),
             include_bytes!("lib.rs").as_slice(),
+            include_bytes!("crs.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/models.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/model_glm.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/trees.rs").as_slice(),

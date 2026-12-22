@@ -1,9 +1,10 @@
 [package]
 name = "sdmflow-desktop"
-version = "0.10.1"
+version = "0.11.0"
 edition = "2021"
 
 [dependencies]
+proj4rs = { version="=0.3.1", default-features=false }
 statrs = {version="=0.18.0",default-features=false}
 tempfile = "3"
 sdmflow-engine = { path = "../sdmflow-engine" }
