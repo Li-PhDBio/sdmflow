@@ -32,6 +32,7 @@ pub(super) fn grouped(
         progress.step(format!("组合预测  {key}"))?;
         let mut combined = Bundle {
             version: 1,
+            reference: None,
             cutoffs: Vec::new(),
             names: Vec::new(),
             variables: Vec::new(),

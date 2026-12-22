@@ -1,6 +1,11 @@
+mod diagnostics;
+pub use archive::restore;
+mod archive;
+mod blends;
 mod figures;
 mod groups;
 mod partitions;
+mod splits;
 mod table;
 use super::{
     cells, checksum, fs, random, BTreeMap, BufWriter, File, Gray32Float, Grid, Layer, Path,
@@ -22,8 +27,16 @@ pub struct Project {
     pub observations: PathBuf,
     pub evaluation: Option<PathBuf>,
     pub em_by: String,
+    pub member_source: String,
+    pub selection_metric: Option<String>,
+    pub selection_dataset: String,
+    pub score_threshold: Option<f64>,
+    pub weight_decay: Option<f64>,
+    pub chosen_members: Vec<String>,
+    pub user_scores: BTreeMap<String, f64>,
     pub pa_column: usize,
     pub cv_column: usize,
+    pub calibration_column: Option<String>,
     pub layers: Vec<PathBuf>,
     pub alignment: String,
     pub categorical: Vec<String>,
@@ -31,6 +44,9 @@ pub struct Project {
     pub interactions: usize,
     pub curve_fixed: String,
     pub bivariate: bool,
+    pub curve_points: usize,
+    pub surface_points: usize,
+    pub odmap: BTreeMap<usize, String>,
     pub table_columns: Vec<String>,
     pub mask: Option<PathBuf>,
     pub scenarios: BTreeMap<String, Vec<PathBuf>>,
@@ -71,8 +87,16 @@ impl Default for Project {
             observations: PathBuf::new(),
             evaluation: None,
             em_by: "PA+run".into(),
+            member_source: "full".into(),
+            selection_metric: None,
+            selection_dataset: "auto".into(),
+            score_threshold: None,
+            weight_decay: None,
+            chosen_members: vec![],
+            user_scores: BTreeMap::new(),
             pa_column: 1,
             cv_column: 1,
+            calibration_column: None,
             layers: vec![],
             alignment: "strict".into(),
             categorical: vec![],
@@ -80,6 +104,9 @@ impl Default for Project {
             interactions: 0,
             curve_fixed: "mean".into(),
             bivariate: false,
+            curve_points: 100,
+            surface_points: 25,
+            odmap: Default::default(),
             table_columns: vec![],
             mask: None,
             scenarios: BTreeMap::new(),
@@ -117,6 +144,15 @@ impl Default for Project {
     }
 }
 impl Project {
+    fn wants_blends(&self) -> bool {
+        self.member_source != "full"
+            || self.selection_dataset != "auto"
+            || self.selection_metric.is_some()
+            || self.score_threshold.is_some()
+            || self.weight_decay.is_some()
+            || !self.chosen_members.is_empty()
+            || !self.user_scores.is_empty()
+    }
     fn binary(&self) -> bool {
         matches!(self.response.as_str(), "binary" | "presence")
     }
@@ -176,6 +212,20 @@ impl Project {
     }
     fn validate(&self) -> Result<()> {
         self.parameters.validate()?;
+        diagnostics::validate(self)?;
+        if !matches!(self.member_source.as_str(), "full" | "folds" | "both")
+            || !matches!(
+                self.selection_dataset.as_str(),
+                "auto" | "calibration" | "validation" | "evaluation"
+            )
+            || self.weight_decay.is_some_and(|v| !v.is_finite() || v < 1.)
+            || self.score_threshold.is_some_and(|v| !v.is_finite())
+            || self.selection_dataset == "evaluation" && self.evaluation.is_none()
+            || self.user_scores.values().any(|v| !v.is_finite())
+            || self.chosen_members.len() != self.chosen_members.iter().collect::<HashSet<_>>().len()
+        {
+            return Err("SDMFLOW_SELECTION_OPTIONS".into());
+        }
         if !matches!(self.alignment.as_str(), "strict" | "nearest" | "bilinear") {
             return Err("栅格对齐方式错误".into());
         }
@@ -230,7 +280,11 @@ impl Project {
             || !(1..=50).contains(&self.cv_column)
             || !(0. < self.training_fraction && self.training_fraction < 1.)
             || (self.pa_repetitions > 1 && self.response != "presence")
-            || (self.cv_repetitions > 1 && !matches!(self.cv.as_str(), "random" | "kfold" | "user"))
+            || (self.cv_repetitions > 1
+                && !matches!(
+                    self.cv.as_str(),
+                    "random" | "kfold" | "user" | "calibration" | "env_all" | "strat_both"
+                ))
             || self.pa_repetitions * self.cv_repetitions > 100
             || self.background > 100000
             || self.scenarios.len() > 64
@@ -262,7 +316,9 @@ impl Project {
             )
             || (self.response == "presence"
                 && self.pseudo_absence != "user"
-                && (self.background == 0 || self.cv == "user" || self.weights == "user"))
+                && (self.background == 0
+                    || matches!(self.cv.as_str(), "user" | "calibration")
+                    || self.weights == "user"))
             || (self.response == "binary" && self.pseudo_absence != "random")
         {
             return Err("SDMFLOW_BAD_PROJECT: 变量、折数、阈值、背景点或权重设置无效".into());
@@ -455,6 +511,15 @@ fn input(
         "有无",
     ])?;
     let field = format!("fold{}", p.cv_column);
+    let calibration = if p.cv == "calibration" {
+        let key = p
+            .calibration_column
+            .as_deref()
+            .ok_or("SDMFLOW_RUN_MISSING")?;
+        Some(column(&[key])?.ok_or_else(|| format!("SDMFLOW_RUN_MISSING: {key}"))?)
+    } else {
+        None
+    };
     let fold = column(&[&field])?.or(if p.cv_column == 1 {
         column(&["fold", "折号"])?
     } else {
@@ -498,6 +563,7 @@ fn input(
         } else {
             match resp.map(|i| r[i].to_ascii_lowercase()).as_deref() {
                 Some("na" | "" | "0" | "0.0" | "false") if pa.is_some() => 0.,
+                Some("na" | "") if grid.is_none() && p.response == "presence" => 0.,
                 None if p.response == "presence" && pa.is_none() => 1.,
                 Some("true" | "1" | "1.0" | "present" | "presence" | "有" | "出现") => 1.,
                 Some("false" | "0" | "0.0" | "absent" | "absence" | "无")
@@ -518,7 +584,15 @@ fn input(
                 _ => return Err(format!("第 {line} 行的伪缺失掩码无效或排除了出现点").into()),
             }
         }
-        let fold = if p.cv == "user" {
+        let fold = if let Some(j) = calibration {
+            match r[j].to_ascii_lowercase().as_str() {
+                "true" | "1" => 0,
+                "false" | "0" => 1,
+                _ => {
+                    return Err(format!("第 {line} 行需要 TRUE、FALSE、1 或 0 作为训练掩码").into())
+                }
+            }
+        } else if p.cv == "user" {
             r[fold.ok_or("缺少 fold 列")?].parse::<usize>()?
         } else {
             0
@@ -709,6 +783,9 @@ fn folds(p: &Project, rows: &mut [Record]) -> Result<usize> {
         return Err("响应列至少需要两个类别".into());
     }
     let mut seed = p.seed;
+    if p.cv == "calibration" {
+        return splits::check_mask(rows, groups, stratified, p.binary());
+    }
     if p.cv == "random" {
         for group in 0..groups {
             let mut ix = rows
@@ -830,6 +907,8 @@ struct Bundle {
     selected: Vec<usize>,
     #[serde(default)]
     cutoffs: Vec<f64>,
+    #[serde(default)]
+    reference: Option<Vec<f64>>,
 }
 impl Bundle {
     fn cuts(&self, known: f64) -> Vec<f64> {
@@ -845,8 +924,12 @@ struct Trained {
     oof: Vec<Vec<f64>>,
     full: Vec<Vec<f64>>,
     metrics: evaluation::Measures,
+    members: Vec<archive::Member>,
 }
+#[allow(clippy::too_many_arguments)]
 fn build(
+    stage: &Path,
+    external: &[Record],
     p: &Project,
     rows: &[Record],
     features: &[String],
@@ -860,6 +943,7 @@ fn build(
     } else {
         2
     };
+    let mut members = Vec::new();
     let mut report = serde_json::Map::new();
     let mut cutoffs = vec![];
     let mut oof_cuts: Vec<Vec<f64>> = vec![];
@@ -868,18 +952,27 @@ fn build(
     let (mut fits, mut weights, mut selected) = (vec![], vec![], vec![]);
     for (id, algo) in p.models.iter().enumerate() {
         let mut tuning = Vec::new();
-        let mut learner = |fold: usize| -> Result<Fitted> {
+        let learner = |fold: usize| -> Result<archive::Fold> {
+            if let Some(record) = cache.read_fit(algo, fold) {
+                if fold != 0 {
+                    progress.reused.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    progress.reused_full.fetch_add(1, Ordering::Relaxed);
+                }
+                return Ok(record);
+            }
+            let mut tuning_record = None;
             let chosen;
             let p = if p.tune {
                 let (params, record) = calibrate(p, algo, features, rows, fold, progress, cache)?;
                 chosen = params;
-                tuning.push(record);
+                tuning_record = Some(record);
                 &chosen
             } else {
                 p
             };
             let data = train(p, features, rows, fold);
-            if algo == "MAXENT" {
+            let model: Result<Fitted> = if algo == "MAXENT" {
                 if p.weights == "user" {
                     return Err("MAXENT 不支持用户指定样本权重".into());
                 }
@@ -897,67 +990,58 @@ fn build(
                     p.ridge,
                     p.sre_quantile,
                     &p.tree,
-                    p.seed.wrapping_add(fold as u64),
+                    if algo == "CTA" {
+                        p.seed
+                    } else {
+                        p.seed.wrapping_add(fold as u64)
+                    },
                     &p.formula,
                     p.interactions,
                     &p.categorical,
                     &p.parameters,
                 )?)
-            }
+            };
+            let record = archive::Fold {
+                model: model?,
+                tuning: tuning_record,
+            };
+            progress.check()?;
+            cache.store_fit(algo, fold, &record)?;
+            Ok(record)
         };
         let mut held = vec![f64::NAN; rows.len()];
         let mut validation = vec![];
         let mut held_cuts = vec![p.cutoff; rows.len()];
         for fold in 1..=k {
             progress.step(format!("{algo} 交叉验证  {fold} / {k}"))?;
-            let test = rows
+            let checkpoint = learner(fold)?;
+            let values = rows
                 .iter()
-                .enumerate()
-                .filter(|(_, r)| r.fold == fold)
+                .map(|r| checkpoint.model.predict(&r.x))
                 .collect::<Vec<_>>();
-            let actual = test.iter().map(|(_, r)| r.y).collect::<Vec<_>>();
-            let mut predicted =
-                if let Some(values) = cache.read(algo, fold, test.len() + 1).filter(|_| !p.tune) {
-                    progress.reused.fetch_add(1, Ordering::Relaxed);
-                    values
-                } else {
-                    let model = learner(fold)?;
-                    let mut values = test
-                        .iter()
-                        .map(|(_, r)| model.predict(&r.x))
-                        .collect::<Vec<_>>();
-                    if values
-                        .iter()
-                        .any(|v| !v.is_finite() || p.binary() && !(0. ..=1.).contains(v))
-                    {
-                        return Err("模型预测无效".into());
-                    }
-                    let threshold = if p.binary() && p.auto_threshold {
-                        let training = rows.iter().filter(|r| r.fold != fold).collect::<Vec<_>>();
-                        let truth = training.iter().map(|r| r.y).collect::<Vec<_>>();
-                        let prob = training
-                            .iter()
-                            .map(|r| model.predict(&r.x))
-                            .collect::<Vec<_>>();
-                        evaluation::optimal_tss(&truth, &prob, 100)?.0
-                    } else {
-                        p.cutoff
-                    };
-                    values.push(threshold);
-                    cache.store(algo, fold, &values)?;
-                    values
-                };
-            let threshold = predicted.pop().ok_or("检查点不完整")?;
-            for ((i, _), value) in test.iter().zip(&predicted) {
-                held_cuts[*i] = threshold;
-                held[*i] = *value;
+            let (member, details, threshold) = archive::retain(
+                p,
+                stage,
+                algo,
+                fold,
+                0,
+                features,
+                classes,
+                rows,
+                external,
+                &checkpoint.model,
+                &values,
+                checkpoint.tuning.as_ref(),
+            )?;
+            for (i, _) in rows.iter().enumerate().filter(|(_, r)| r.fold == fold) {
+                held_cuts[i] = threshold;
+                held[i] = values[i];
             }
-            let score = if p.binary() {
-                json!(evaluation::binary(&actual, &predicted, threshold)?)
-            } else {
-                p.measure(&actual, &predicted, classes)?
-            };
-            validation.push(json!({"fold":fold,"n_train":rows.len()-test.len(),"n_test":actual.len(),"training_cutoff":p.binary().then_some(threshold),"validation":score}));
+            if let Some(selected) = checkpoint.tuning {
+                tuning.push(selected);
+            }
+            members.push(member);
+            validation.push(details);
         }
         let test_y = rows
             .iter()
@@ -981,23 +1065,33 @@ fn build(
             weights.push(auc)
         }
         progress.step(format!("{algo} 全数据拟合"))?;
-        let fit = learner(0)?;
+        let checkpoint = learner(0)?;
+        let fit = checkpoint.model;
         let pred = rows.iter().map(|r| fit.predict(&r.x)).collect::<Vec<_>>();
-        let threshold = if p.auto_threshold && p.binary() {
-            evaluation::optimal_tss(&ys, &pred, 100)?.0
-        } else {
-            p.cutoff
-        };
+        let (member, details, threshold) = archive::retain(
+            p,
+            stage,
+            algo,
+            0,
+            id,
+            features,
+            classes,
+            rows,
+            external,
+            &fit,
+            &pred,
+            checkpoint.tuning.as_ref(),
+        )?;
+        if let Some(selected) = checkpoint.tuning {
+            tuning.push(selected);
+        }
+        members.push(member);
         cutoffs.push(threshold);
         oof_cuts.push(held_cuts);
-        let calibration = if p.binary() {
-            json!(evaluation::binary(&ys, &pred, threshold)?)
-        } else {
-            p.measure(&ys, &pred, classes)?
-        };
+        let calibration = &details["calibration"];
         report.insert(
             algo.clone(),
-            json!({"tuning":tuning,"folds":validation,"out_of_fold":pooled,"calibration":calibration}),
+            json!({"tuning":tuning,"folds":validation,"out_of_fold":pooled,"calibration":calibration,"evaluation":details["evaluation"],"selection":details["selection"],"training_optima":details["training_optima"]}),
         );
         fits.push(fit);
         oof.push(held);
@@ -1046,12 +1140,14 @@ fn build(
         })
         .collect();
     Ok(Trained {
+        members,
         bundle: Bundle {
             version: 1,
             variables: features.to_vec(),
             names: p.models.clone(),
             fits,
             selected,
+            reference: None,
             cutoffs,
             weights,
             ranges,
@@ -1282,7 +1378,14 @@ fn project(
                 scores.extend([cls as f64, frequency, cls as f64, clamped]);
                 cls as f64
             } else {
-                let e = ensemble::statistics(&kept, &model.weights, &cuts, ci)?;
+                let mut e = ensemble::statistics(&kept, &model.weights, &cuts, ci)?;
+                if let Some(reference) = &model.reference {
+                    e.weighted = if reference.is_empty() {
+                        -9999.
+                    } else {
+                        reference.iter().zip(&kept).map(|(w, v)| w * v).sum()
+                    };
+                }
                 let probability = e.pick(&p.ensemble).ok_or("集成方法无效")?;
                 if !p.binary() {
                     scores.extend([
@@ -1429,13 +1532,21 @@ pub fn run_with(p: &Project, out: &Path, progress: &Progress) -> Result<Summary>
     if out.try_exists()? {
         return Err("结果目录已存在，请选择新位置".into());
     }
-    if p.pa_repetitions > 1 || p.cv_repetitions > 1 {
-        return repeats(p, out, progress);
+    let mut job = p.clone();
+    splits::check_input(&job)?;
+    job.cv_repetitions = splits::count(&job)?;
+    job.validate()?;
+    if job.pa_repetitions > 1 || job.cv_repetitions > 1 {
+        return repeats(&job, out, progress);
     }
-    run_one(p, out, out, progress)
+    let column = job.cv_column;
+    splits::resolve(&mut job, column);
+    run_one(&job, out, out, progress)
 }
 fn run_one(p: &Project, out: &Path, cache_location: &Path, progress: &Progress) -> Result<Summary> {
     progress.reused.store(0, Ordering::Relaxed);
+    progress.reused_full.store(0, Ordering::Relaxed);
+    let species = splits::check_input(p)?;
     let hashes = sources(p)?;
     let cache = Cache::new(cache_location, p, &hashes)?;
     progress.step("提取环境变量与采样")?;
@@ -1449,6 +1560,7 @@ fn run_one(p: &Project, out: &Path, cache_location: &Path, progress: &Progress) 
         let mut ev = p.clone();
         ev.observations = path.clone();
         ev.evaluation = None;
+        ev.calibration_column = None;
         if p.binary() {
             ev.response = "binary".into()
         }
@@ -1492,16 +1604,13 @@ fn run_one(p: &Project, out: &Path, cache_location: &Path, progress: &Progress) 
     };
     let k = folds(p, &mut rows)?;
     let names = data.as_ref().map_or(&p.table_columns, |d| &d.names);
-    let mut trained = build(p, &rows, names, k, progress, &cache)?;
+    let names = names.clone();
     drop(data);
-    let stage = out.with_file_name(format!(
-        ".partial-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_nanos()
-    ));
-    fs::create_dir(&stage)?;
+    let transaction = tempfile::Builder::new()
+        .prefix(".partial-")
+        .tempdir_in(out.parent().ok_or("SDMFLOW_OUTPUT_PATH")?)?;
+    let stage = transaction.path().to_path_buf();
+    let mut trained = build(&stage, &external, p, &rows, &names, k, progress, &cache)?;
     fs::write(stage.join("project.json"), serde_json::to_vec_pretty(&p)?)?;
     fs::write(
         stage.join("metrics.json"),
@@ -1537,9 +1646,20 @@ fn run_one(p: &Project, out: &Path, cache_location: &Path, progress: &Progress) 
         )?;
     }
     progress.step("生成模型诊断与图表")?;
-    figures::write_all(p, &stage, &rows, &trained)?;
+    diagnostics::write_rows(&stage, &rows, &trained, p)?;
+    let odmap = diagnostics::protocol(&stage, p, &trained, &species, &rows, external.len())?;
+    figures::write_all(p, &stage, &rows, &trained, &odmap)?;
+    let outputs = archive::checksums(&stage)?;
     let model_sha = checksum(&stage.join("models.json"))?;
     let project_sha = checksum(&stage.join("project.json"))?;
+    for m in trained.members.iter_mut().filter(|m| m.fold == 0) {
+        m.hash = model_sha.clone();
+    }
+    fs::write(
+        stage.join("catalog.json"),
+        serde_json::to_vec_pretty(&json!({"version":1,"members":trained.members}))?,
+    )?;
+
     progress.step("复核输入与产物")?;
     if hashes != sources(p)? {
         return Err("SDMFLOW_SOURCE_CHANGED".into());
@@ -1547,10 +1667,16 @@ fn run_one(p: &Project, out: &Path, cache_location: &Path, progress: &Progress) 
     fs::write(
         stage.join("audit.json"),
         serde_json::to_vec_pretty(
-            &json!({"model_sha256":model_sha,"project_sha256":project_sha,"reused_folds":progress.reused.load(Ordering::Relaxed),"input_sha256":hashes,"excluded":dropped,"n_observations":rows.len(),"n_presences":p.binary().then_some(n_pres),
+            &json!({"summary_sha256":outputs,"species":species,"catalog_sha256":checksum(&stage.join("catalog.json"))?,"model_sha256":model_sha,"project_sha256":project_sha,"reused_folds":progress.reused.load(Ordering::Relaxed),"reused_full":progress.reused_full.load(Ordering::Relaxed),"input_sha256":hashes,"excluded":dropped,"n_observations":rows.len(),"n_presences":p.binary().then_some(n_pres),
         "n_negative":p.binary().then_some(rows.len()-n_pres),"requested_background":if p.response=="presence"{Some(p.background)}else{None},"folds":k,"status":"complete"}),
         )?,
     )?;
+    if cache_location == out && p.wants_blends() {
+        blends::generate(p, &stage, &stage, &[], progress)?;
+    }
+    progress.check()?;
+    archive::seal(&stage, "audit.json", progress)?;
+    progress.check()?;
     fs::rename(&stage, out)?;
     Ok(Summary {
         presences: n_pres,
@@ -1572,6 +1698,7 @@ pub struct Progress {
     cancelled: Arc<AtomicBool>,
     message: Arc<Mutex<String>>,
     reused: Arc<AtomicUsize>,
+    reused_full: Arc<AtomicUsize>,
 }
 impl Progress {
     pub fn cancelled(&self) -> bool {
@@ -1622,12 +1749,17 @@ impl Cache {
         digest.update(env!("CARGO_PKG_VERSION").as_bytes());
         for code in [
             include_bytes!("project.rs").as_slice(),
+            include_bytes!("project/archive.rs").as_slice(),
+            include_bytes!("project/splits.rs").as_slice(),
+            include_bytes!("project/blends.rs").as_slice(),
+            include_bytes!("../../sdmflow-engine/src/selection.rs").as_slice(),
             include_bytes!("project/table.rs").as_slice(),
             include_bytes!("project/partitions.rs").as_slice(),
             include_bytes!("lib.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/models.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/model_glm.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/trees.rs").as_slice(),
+            include_bytes!("../../sdmflow-engine/src/trees/poisson.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/design.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/outcomes.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/options.rs").as_slice(),
@@ -1656,56 +1788,6 @@ impl Cache {
             path: folder.join(&key),
             key,
         })
-    }
-    fn read(&self, algo: &str, fold: usize, count: usize) -> Option<Vec<f64>> {
-        let path = self.path.join(format!("{algo}-{fold}.bin"));
-        let meta = fs::symlink_metadata(&path).ok()?;
-        if !meta.is_file() || meta.len() != 32 + count as u64 * 8 {
-            return None;
-        }
-        let b = fs::read(path).ok()?;
-        let mut d = Sha256::new();
-        d.update(self.key.as_bytes());
-        d.update(algo.as_bytes());
-        d.update((fold as u64).to_le_bytes());
-        d.update(b.get(32..)?);
-        if d.finalize()[..] != b[..32] {
-            return None;
-        }
-        let values = b[32..]
-            .chunks_exact(8)
-            .map(|v| f64::from_le_bytes(v.try_into().expect("8 bytes")))
-            .collect::<Vec<_>>();
-        (values.len() == count && values.iter().all(|x| x.is_finite())).then_some(values)
-    }
-    fn store(&self, algo: &str, fold: usize, values: &[f64]) -> Result<()> {
-        let path = self.path.join(format!("{algo}-{fold}.bin"));
-        let tmp = self.path.join(format!(
-            "{algo}-{fold}-{}-{}.tmp",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)?
-                .as_nanos()
-        ));
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
-        let bytes = values
-            .iter()
-            .flat_map(|v| v.to_le_bytes())
-            .collect::<Vec<_>>();
-        let mut h = Sha256::new();
-        h.update(self.key.as_bytes());
-        h.update(algo.as_bytes());
-        h.update((fold as u64).to_le_bytes());
-        h.update(&bytes);
-        f.write_all(&h.finalize())?;
-        f.write_all(&bytes)?;
-        f.sync_all()?;
-        drop(f);
-        fs::rename(tmp, path)?;
-        Ok(())
     }
 }
 
@@ -1757,7 +1839,7 @@ fn analysis(
         means.push(v);
     }
     if p.bivariate {
-        figures::surfaces(stage, model, &means, &levels, progress)?
+        figures::surfaces(stage, model, &means, &levels, progress, p.surface_points)?
     }
     for (idx, fit) in model.fits.iter().enumerate() {
         let name = &model.names[idx];
@@ -1805,8 +1887,14 @@ fn analysis(
             let (lo, hi) = model.ranges[j];
             let mut x = means.clone();
             let values = levels.get(&j).cloned().unwrap_or_else(|| {
-                (0..=100)
-                    .map(|i| lo + (hi - lo) * i as f64 / 100.)
+                (0..p.curve_points)
+                    .map(|i| {
+                        if i + 1 == p.curve_points {
+                            hi
+                        } else {
+                            lo + (hi - lo) * i as f64 / (p.curve_points - 1) as f64
+                        }
+                    })
                     .collect()
             });
             for v in values {
@@ -1982,14 +2070,10 @@ fn calibrate(
 }
 
 fn repeats(p: &Project, out: &Path, progress: &Progress) -> Result<Summary> {
-    let stage = out.with_file_name(format!(
-        ".partial-batch-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_nanos()
-    ));
-    fs::create_dir(&stage)?;
+    let transaction = tempfile::Builder::new()
+        .prefix(".partial-batch-")
+        .tempdir_in(out.parent().ok_or("SDMFLOW_OUTPUT_PATH")?)?;
+    let stage = transaction.path().to_path_buf();
     let mut index = Vec::new();
     let mut summary = None;
 
@@ -2001,6 +2085,7 @@ fn repeats(p: &Project, out: &Path, progress: &Progress) -> Result<Summary> {
             job.cv_repetitions = 1;
             job.cv_column = cv + 1;
             job.pa_column = pa + 1;
+            splits::resolve(&mut job, cv + 1);
             job.pa_repetitions = 1;
             job.pa_seed = Some(
                 p.pa_seed
@@ -2017,9 +2102,19 @@ fn repeats(p: &Project, out: &Path, progress: &Progress) -> Result<Summary> {
             summary = Some(job_summary);
         }
     }
-    groups::grouped(&stage, p, &index, progress)?;
+    if p.wants_blends() {
+        blends::generate(p, &stage, &stage, &index, progress)?;
+    } else {
+        groups::grouped(&stage, p, &index, progress)?;
+    }
     fs::write(stage.join("runs.json"), serde_json::to_vec_pretty(&index)?)?;
     fs::write(stage.join("project.json"), serde_json::to_vec_pretty(p)?)?;
+    fs::write(
+        stage.join("batch-audit.json"),
+        serde_json::to_vec_pretty(
+            &json!({"runs":checksum(&stage.join("runs.json"))?,"project":checksum(&stage.join("project.json"))?,"status":"complete"}),
+        )?,
+    )?;
     let mut s = summary.ok_or("空的重复任务")?;
     for (name, value) in &mut s.metrics {
         let v = index
@@ -2043,6 +2138,8 @@ fn repeats(p: &Project, out: &Path, progress: &Progress) -> Result<Summary> {
     w.flush()?;
     drop(w);
     fs::write(stage.join("report.md"),format!("# 重复任务\n\n已运行 {} 个伪缺失样本集，每组 {} 次交叉验证。每次任务目录均保存独立结果。summary.csv 是逐次评分，窗口显示跨任务平均指标和最后一次的栅格缩略图。\n",p.pa_repetitions,p.cv_repetitions))?;
+    progress.check()?;
+    archive::seal(&stage, "batch-audit.json", progress)?;
     progress.check()?;
     fs::rename(stage, out)?;
     Ok(s)
@@ -2077,7 +2174,7 @@ pub fn forecast(
     let model: Bundle = serde_json::from_slice(&fs::read(model_file)?)?;
     if model.version != 1
         || (!model.cutoffs.is_empty() && model.cutoffs.len() != model.names.len())
-        || model.names != p.models
+        || !blends::valid_names(&p, &model, &audit)
         || model.names.len() != model.fits.len()
         || model.variables.len() != model.ranges.len()
         || model.selected.is_empty()
@@ -2086,13 +2183,10 @@ pub fn forecast(
     {
         return Err("SDMFLOW_MODEL_FORMAT".into());
     }
-    let path = out.with_file_name(format!(
-        ".partial-forecast-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_nanos()
-    ));
+    let transaction = tempfile::Builder::new()
+        .prefix(".partial-forecast-")
+        .tempdir_in(out.parent().ok_or("SDMFLOW_OUTPUT_PATH")?)?;
+    let path = transaction.path().to_path_buf();
     let mut sorted = vec![];
     if table::csv(layers) {
         sorted.push(layers[0].clone())
@@ -2108,8 +2202,11 @@ pub fn forecast(
     if sorted.len() != layers.len() {
         return Err("变量个数不匹配".into());
     }
-    fs::create_dir(&path)?;
     p.mask = None;
+    let digests = sorted
+        .iter()
+        .map(|p| checksum(p))
+        .collect::<Result<Vec<_>>>()?;
     let base = previous.join("current");
     let view = project(
         &p,
@@ -2123,16 +2220,22 @@ pub fn forecast(
         },
         progress,
     )?;
-    let digests = sorted
-        .iter()
-        .map(|p| checksum(p))
-        .collect::<Result<Vec<_>>>()?;
+    if digests
+        != sorted
+            .iter()
+            .map(|p| checksum(p))
+            .collect::<Result<Vec<_>>>()?
+    {
+        return Err("SDMFLOW_SOURCE_CHANGED".into());
+    }
     fs::write(
         path.join("forecast.json"),
         serde_json::to_vec_pretty(
             &json!({"layers":sorted,"sha256":digests,"trained_model":audit["model_sha256"],"status":"complete"}),
         )?,
     )?;
+    progress.check()?;
+    archive::seal(&path, "forecast.json", progress)?;
     progress.check()?;
     fs::rename(path, out)?;
     Ok(Summary {
@@ -2143,4 +2246,106 @@ pub fn forecast(
         height: view.height,
         preview: view.colors,
     })
+}
+
+pub fn reassemble(
+    previous: &Path,
+    p: &Project,
+    layers: &[PathBuf],
+    out: &Path,
+    progress: &Progress,
+) -> Result<()> {
+    progress.step("核对已保存的模型目录和项目参数")?;
+    if out.try_exists()? || layers.is_empty() {
+        return Err("需要新的输出目录和预测变量".into());
+    }
+    let mut original = Project::load(&previous.join("project.json"))?;
+    original.ensemble = p.ensemble.clone();
+    original.member_source = p.member_source.clone();
+    original.em_by = p.em_by.clone();
+    original.selection_metric = p.selection_metric.clone();
+    original.selection_dataset = p.selection_dataset.clone();
+    original.chosen_members = p.chosen_members.clone();
+    original.user_scores = p.user_scores.clone();
+    original.score_threshold = p.score_threshold;
+    original.weight_decay = p.weight_decay;
+    original.alpha = p.alpha;
+    original.cutoff = p.cutoff;
+    original.alignment = p.alignment.clone();
+    original.mask = None;
+    original.scenarios.clear();
+    let runs = previous.join("runs.json");
+    let index: Vec<serde_json::Value> = if runs.try_exists()? {
+        let info: serde_json::Value =
+            serde_json::from_slice(&fs::read(previous.join("batch-audit.json"))?)?;
+        if info["runs"] != checksum(&runs)?
+            || info["status"] != "complete"
+            || runs.metadata()?.len() > 8 * 1024 * 1024
+        {
+            return Err("SDMFLOW_BATCH_CHECKSUM".into());
+        }
+        serde_json::from_slice(&fs::read(&runs)?)?
+    } else {
+        vec![]
+    };
+    original.validate()?;
+    if layers.len() == 1 && table::csv(layers) {
+        original.layers = layers.to_vec();
+    } else {
+        let variables = if original.layers.is_empty() {
+            original.table_columns.clone()
+        } else {
+            original
+                .layers
+                .iter()
+                .map(|p| {
+                    p.file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string()
+                })
+                .collect()
+        };
+        if variables.len() != layers.len() {
+            return Err("模型与投影图层数不一致".into());
+        }
+        original.layers = variables
+            .iter()
+            .map(|n| {
+                layers
+                    .iter()
+                    .find(|path| path.file_stem().and_then(|s| s.to_str()) == Some(n.as_str()))
+                    .cloned()
+                    .ok_or("投影变量名不匹配")
+            })
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+    }
+    original.table_columns.clear();
+    let temp = tempfile::Builder::new()
+        .prefix(".partial-ensemble-")
+        .tempdir_in(out.parent().ok_or("无效路径")?)?;
+    let inputs = layers
+        .iter()
+        .map(|p| checksum(p))
+        .collect::<Result<Vec<_>>>()?;
+    blends::generate(&original, previous, temp.path(), &index, progress)?;
+    if inputs
+        != layers
+            .iter()
+            .map(|p| checksum(p))
+            .collect::<Result<Vec<_>>>()?
+    {
+        return Err("SDMFLOW_SOURCE_CHANGED".into());
+    }
+    fs::write(
+        temp.path().join("assembly.json"),
+        serde_json::to_vec_pretty(
+            &json!({"source":previous,"configuration":original,"layer_sha256":inputs,"status":"complete"}),
+        )?,
+    )?;
+    progress.check()?;
+    archive::seal(temp.path(), "assembly.json", progress)?;
+    progress.check()?;
+    fs::rename(temp.path(), out)?;
+    Ok(())
 }

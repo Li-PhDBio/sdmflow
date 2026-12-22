@@ -1,0 +1,424 @@
+use sdmflow_desktop::project::{execute, forecast, Progress, Project};
+use serde_json::{json, Value};
+use std::{fs, path::Path};
+
+fn job(dir: &Path) -> Project {
+    let file = dir.join("obs.csv");
+    let mut data = "species,response,fold,var_a,var_b\n".to_string();
+    for i in 0..90 {
+        let y = usize::from((i * 7) % 19 < 9);
+        data.push_str(&format!(
+            "A,{},{},{},{}\n",
+            y,
+            1 + i % 3,
+            (i * 7) % 19,
+            i % 13
+        ));
+    }
+    fs::write(&file, data).unwrap();
+    serde_json::from_value(json!({
+        "observations": file,"response":"binary","cv":"user","table_columns":["var_a","var_b"],
+        "models":["GLM","SRE"],"member_source":"folds","em_by":"all",
+        "selection_metric":"AUCroc","selection_dataset":"validation","weights":"uniform","importance_reps":0
+    })).unwrap()
+}
+fn read(file: impl AsRef<Path>) -> Value {
+    serde_json::from_slice(&fs::read(file).unwrap()).unwrap()
+}
+fn csv(file: &Path) -> Vec<csv::StringRecord> {
+    csv::Reader::from_path(file)
+        .unwrap()
+        .records()
+        .map(|r| r.unwrap())
+        .collect()
+}
+#[test]
+fn calibration_fits_are_preserved_and_replay_exactly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let p = job(root);
+    let first = root.join("first");
+    execute(&p, &first).unwrap();
+    let catalog = read(first.join("catalog.json"));
+    assert_eq!(catalog["members"].as_array().unwrap().len(), 8);
+    let values = csv(&first.join("samples.csv"));
+    let mut means = vec![0.; 90];
+    for fold in 1..=3 {
+        for (i, algo) in ["GLM", "SRE"].iter().enumerate() {
+            let dir = first.join(format!("folds/RUN{fold}/{algo}"));
+            let details = read(dir.join("metrics.json"));
+            assert_eq!(details["fold"], fold);
+            assert_eq!(details["n_train"], 60);
+            assert_eq!(details["n_test"], 30);
+            let out = root.join(format!("rerun{fold}{algo}"));
+            forecast(&dir, &[p.observations.clone()], &out, &Progress::default()).unwrap();
+            let lines = csv(&out.join("current/predictions.csv"));
+            assert_eq!(lines.len(), 90);
+            for (j, row) in lines.iter().enumerate() {
+                let score: f64 = row[1].parse().unwrap();
+                means[j] += score / 6.;
+                if j % 3 + 1 == fold {
+                    assert!((score - values[j][8 + i].parse::<f64>().unwrap()).abs() < 1e-10);
+                }
+            }
+        }
+    }
+    let group = first.join("ensembles/all");
+    let members = read(group.join("members.json"));
+    assert_eq!(members["members"].as_array().unwrap().len(), 6);
+    let file = group.join("current/predictions.csv");
+    for (j, row) in csv(&file).iter().enumerate() {
+        assert!((row[7].parse::<f64>().unwrap() - means[j]).abs() < 1e-10)
+    }
+    let out = root.join("forecast");
+    forecast(
+        &group,
+        &[p.observations.clone()],
+        &out,
+        &Progress::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(&file).unwrap(),
+        fs::read(out.join("current/predictions.csv")).unwrap()
+    );
+    let restored = root.join("restored");
+    execute(&p, &restored).unwrap();
+    assert_eq!(read(restored.join("audit.json"))["reused_folds"], 6);
+    assert_eq!(
+        fs::read(first.join("catalog.json")).unwrap(),
+        fs::read(restored.join("catalog.json")).unwrap()
+    );
+}
+#[test]
+fn grouping_honors_folds_subset_and_reference_weighting() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut p = job(root);
+    p.em_by = "PA+run".into();
+    let out = root.join("by_fold");
+    execute(&p, &out).unwrap();
+    for i in 1..=3 {
+        let members = read(out.join(format!("ensembles/PA1_RUN{i}/members.json")));
+        assert_eq!(members["members"].as_array().unwrap().len(), 2);
+        assert_eq!(members["weights"], json!([1.0, 0.0]));
+    }
+    p.em_by = "algo".into();
+    let out = root.join("by_algo");
+    execute(&p, &out).unwrap();
+    assert_eq!(
+        read(out.join("ensembles/GLM/members.json"))["members"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        read(out.join("ensembles/SRE/members.json"))["weighted_available"],
+        false
+    );
+    let mut cfg = serde_json::to_value(&p).unwrap();
+    cfg["chosen_members"] = json!(["PA1_RUN2_GLM", "PA1_RUN3_SRE"]);
+    cfg["em_by"] = json!("all");
+    let chosen: Project = serde_json::from_value(cfg.clone()).unwrap();
+    let dest = root.join("chosen");
+    execute(&chosen, &dest).unwrap();
+    let members = read(dest.join("ensembles/all/members.json"));
+    assert_eq!(members["members"], cfg["chosen_members"]);
+    cfg["chosen_members"] = json!(["PA1_RUN19_GLM"]);
+    let unknown: Project = serde_json::from_value(cfg).unwrap();
+    let bad = root.join("missing");
+    assert!(execute(&unknown, &bad).is_err());
+    assert!(!bad.exists());
+}
+#[test]
+fn tuned_checkpoint_recovers_without_accepting_damage() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut p = job(root);
+    p.tune = true;
+    let a = root.join("run");
+    execute(&p, &a).unwrap();
+    let cache = fs::read_dir(root.join(".sdmflow-cache"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let damaged = cache.join("GLM-2.fold");
+    assert!(damaged.is_file());
+    fs::write(&damaged, "truncated").unwrap();
+    let b = root.join("redo");
+    execute(&p, &b).unwrap();
+    assert_eq!(read(b.join("audit.json"))["reused_folds"], 5);
+    assert_eq!(read(a.join("metrics.json")), read(b.join("metrics.json")));
+    assert_eq!(
+        fs::read(a.join("samples.csv")).unwrap(),
+        fs::read(b.join("samples.csv")).unwrap()
+    );
+}
+
+#[test]
+fn biomod_calibration_matrix_can_hold_out_the_same_row_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut p = job(root);
+    let mut data =
+        String::from("species,response,var_a,var_b,_allData_RUN1,_allData_RUN2,_allData_allRun\n");
+    for i in 0..64 {
+        data.push_str(&format!(
+            "sp,{},{},{},{},{},TRUE\n",
+            i % 2,
+            i,
+            (i * 7) % 17,
+            i % 8 >= 4,
+            i % 8 < 2 || i % 8 >= 6
+        ));
+    }
+    fs::write(&p.observations, data).unwrap();
+    p.cv = "calibration".into();
+    let out = root.join("mask");
+    execute(&p, &out).unwrap();
+    assert_eq!(read(out.join("runs.json")).as_array().unwrap().len(), 2);
+    for rep in 1..=2 {
+        let d = out.join(format!("PA1_RUN{rep}"));
+        let all = csv(&d.join("samples.csv"));
+        assert_eq!(all.len(), 64);
+        for (i, r) in all.iter().enumerate() {
+            let held = if rep == 1 {
+                i % 8 < 4
+            } else {
+                (2..6).contains(&(i % 8))
+            };
+            assert_eq!(r[5].parse::<usize>().unwrap(), usize::from(held));
+            assert_eq!(r[8].is_empty(), !held);
+        }
+    }
+    let members = read(out.join("ensembles/all/members.json"));
+    assert_eq!(members["members"].as_array().unwrap().len(), 4);
+}
+
+#[test]
+fn background_candidates_are_read_without_imputing_absences() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut p = job(root);
+    let mut raw = "species,response,var_a,var_b\n".to_owned();
+    for i in 0..60 {
+        raw.push_str(&format!(
+            "sp,{},{},{}\n",
+            if i < 16 {
+                "1"
+            } else if i % 2 == 0 {
+                "NA"
+            } else {
+                ""
+            },
+            i,
+            (i * 7) % 13
+        ));
+    }
+    fs::write(&p.observations, &raw).unwrap();
+    p.response = "presence".into();
+    p.cv = "kfold".into();
+    p.folds = 4;
+    p.background = 18;
+    let out = root.join("presence");
+    let report = execute(&p, &out).unwrap();
+    assert_eq!((report.presences, report.background), (16, 18));
+    for r in csv(&out.join("samples.csv")) {
+        let source = r[1].parse::<usize>().unwrap() - 2;
+        assert_eq!(r[6].parse::<usize>().unwrap(), source);
+        assert_eq!(&r[4], if source < 16 { "1" } else { "0" });
+    }
+    fs::write(&p.observations, raw.replace("NA", "0")).unwrap();
+    assert!(execute(&p, &root.join("false_negatives")).is_err());
+}
+#[test]
+fn external_species_and_response_as_predictor_are_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut p = job(root);
+    let external = root.join("external.csv");
+    fs::write(
+        &external,
+        "species,response,var_a,var_b\nother,0,18,22\nother,1,16,21\n",
+    )
+    .unwrap();
+    p.evaluation = Some(external);
+    assert!(execute(&p, &root.join("wrong_species"))
+        .unwrap_err()
+        .to_string()
+        .contains("SPECIES"));
+    p.evaluation = None;
+    p.table_columns.push("response".into());
+    assert!(execute(&p, &root.join("leak"))
+        .unwrap_err()
+        .to_string()
+        .contains("PREDICTOR"));
+}
+
+#[test]
+fn existing_catalog_can_be_recombined_without_training_and_requires_validated_artifacts() {
+    use sdmflow_desktop::project::reassemble;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut p = job(root);
+    let base = root.join("base");
+    execute(&p, &base).unwrap();
+    let projection = root.join("project.csv");
+    fs::write(&projection, "var_a,var_b\n2,3\n7,8\n").unwrap();
+    fs::rename(&p.observations, root.join("archived.csv")).unwrap();
+    p.chosen_members = vec!["PA1_RUN3_GLM".into(), "PA1_RUN1_SRE".into()];
+    p.ensemble = "EMwmean".into();
+    p.member_source = "folds".into();
+    let dest = root.join("selected");
+    reassemble(
+        &base,
+        &p,
+        &[projection.clone()],
+        &dest,
+        &Progress::default(),
+    )
+    .unwrap();
+    let group = dest.join("ensembles/all");
+    let members = read(group.join("members.json"));
+    assert_eq!(members["weights"], json!([0., 1.]));
+    let predictions = csv(&group.join("current/predictions.csv"));
+    for row in predictions {
+        assert_eq!(
+            row[2].parse::<f64>().unwrap(),
+            row[3].parse::<f64>().unwrap()
+        );
+    }
+    let bad = root.join("invalid");
+    let mut catalog = read(base.join("catalog.json"));
+    catalog["members"][0]["hash"] = json!("untrusted");
+    fs::write(base.join("catalog.json"), catalog.to_string()).unwrap();
+    let err = reassemble(&base, &p, &[projection], &bad, &Progress::default())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("CHECKSUM"), "{err}");
+    assert!(!bad.exists());
+}
+#[test]
+fn a_missing_metric_is_not_a_passing_score() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut p = job(root);
+    p.selection_dataset = "evaluation".into();
+    assert!(execute(&p, &root.join("absent")).is_err());
+    p.selection_dataset = "validation".into();
+    p.score_threshold = Some(1.1);
+    assert!(execute(&p, &root.join("filtered")).is_err());
+    p.score_threshold = None;
+    p.member_source = "full".into();
+    assert!(execute(&p, &root.join("no_folds")).is_err());
+    p.member_source = "folds".into();
+    p.selection_metric = Some("user".into());
+    p.user_scores.insert("PA1_RUN2_GLM".into(), 0.8);
+    let out = root.join("manual");
+    execute(&p, &out).unwrap();
+    assert_eq!(
+        read(out.join("ensembles/all/members.json"))["members"],
+        json!(["PA1_RUN2_GLM"])
+    );
+}
+
+#[test]
+fn analysis_and_odmap_reflect_measurements_and_preserve_missing_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut p = job(root);
+    p.bivariate = true;
+    p.importance_reps = 2;
+    let mut opts = serde_json::to_value(&p).unwrap();
+    opts["odmap"] = json!({"1":"My Study","2":"Team","7":"wrong value"});
+    let cfg: Project = serde_json::from_value(opts.clone()).unwrap();
+    assert!(execute(&cfg, &root.join("wrong")).is_err());
+    opts["odmap"] = json!({"1":"My Study","2":"Team","5":"Assess habitat suitability"});
+    let cfg: Project = serde_json::from_value(opts).unwrap();
+    let out = root.join("final");
+    execute(&cfg, &out).unwrap();
+    let r = csv(&out.join("ODMAP.csv"));
+    assert_eq!(r.len(), 84);
+    assert_eq!(&r[0][3], "My Study");
+    assert_eq!(&r[1][3], "Team");
+    assert!(r[2][3].is_empty());
+    assert_eq!(&r[6][3], "A");
+    assert_eq!(&r[30][3], "90");
+    let h = fs::read_to_string(out.join("report.html")).unwrap();
+    for item in [
+        "Q-Q",
+        "残差分布",
+        "样本序号",
+        "拟合值",
+        "R²",
+        "ODMAP",
+        "My Study",
+    ] {
+        assert!(h.contains(item), "{item}");
+    }
+    assert_eq!(csv(&out.join("curves.csv")).len(), 2 * 2 * 100);
+    assert_eq!(csv(&out.join("bivariate.csv")).len(), 2 * 25 * 25);
+    assert_eq!(csv(&out.join("fit_statistics.csv")).len(), 2 * (1 + 3 * 2));
+    assert!(csv(&out.join("evaluations.csv")).len() >= 2 * 7 * 16);
+    assert_eq!(csv(&out.join("model_analysis.csv")).len(), 2 * 4 * 90);
+    assert!(fs::read_to_string(out.join("reproduce.md"))
+        .unwrap()
+        .contains("--project"));
+}
+
+#[test]
+fn restore_rejects_damaged_fold_and_ensemble_outputs_without_touching_user_files() {
+    use sdmflow_desktop::project::restore;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let p = job(root);
+    let out = root.join("integrity");
+    execute(&p, &out).unwrap();
+    fs::write(out.join("notes.md"), "field notes").unwrap();
+    assert!(restore(&out).unwrap().is_some());
+    for relative in [
+        "folds/RUN1/GLM/predictions.csv",
+        "ensembles/all/members.json",
+        "ODMAP.csv",
+        "catalog.json",
+        "samples.csv",
+    ] {
+        let path = out.join(relative);
+        let old = fs::read(&path).unwrap();
+        fs::write(&path, "damaged").unwrap();
+        assert!(restore(&out).is_err(), "{relative}");
+        fs::write(&path, old).unwrap();
+    }
+    assert!(restore(&out).unwrap().is_some());
+    assert_eq!(
+        fs::read_to_string(out.join("notes.md")).unwrap(),
+        "field notes"
+    );
+}
+#[test]
+fn scoring_keeps_values_for_rejected_candidates_and_cleans_failed_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut p = job(root);
+    p.selection_metric = Some("user".into());
+    p.user_scores.insert("PA1_RUN2_GLM".into(), 0.9);
+    p.user_scores.insert("PA1_RUN1_GLM".into(), 0.3);
+    p.score_threshold = Some(0.5);
+    let out = root.join("filter");
+    execute(&p, &out).unwrap();
+    let report = read(out.join("ensembles/all/members.json"));
+    let entries = report["selection"].as_array().unwrap();
+    assert_eq!(entries[0]["score"], json!(0.3));
+    assert_eq!(entries[0]["exclusion"], "threshold");
+    assert_eq!(entries[1]["exclusion"], "unavailable");
+    p.score_threshold = Some(1.);
+    assert!(execute(&p, &root.join("none")).is_err());
+    assert!(fs::read_dir(root).unwrap().all(|e| !e
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with(".partial-")));
+}

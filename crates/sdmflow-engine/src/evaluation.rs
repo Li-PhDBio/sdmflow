@@ -81,35 +81,54 @@ pub fn correlation(x: &[f64], y: &[f64]) -> Option<f64> {
     divided(xy, (xx * yy).sqrt()).map(|c| c.clamp(-1., 1.))
 }
 
-pub fn boyce(available: &[f64], observed: &[f64]) -> Option<f64> {
+fn boyce_result(available: &[f64], observed: &[f64]) -> (Option<f64>, Option<f64>) {
     if available.is_empty()
         || observed.is_empty()
         || available.iter().chain(observed).any(|x| !x.is_finite())
     {
-        return None;
+        return (None, None);
     }
-    let min = available.iter().copied().fold(f64::INFINITY, f64::min);
-    let max = available.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    if max <= min {
-        return None;
+    let mut a = available.to_vec();
+    let mut b = observed.to_vec();
+    a.sort_unstable_by(f64::total_cmp);
+    b.sort_unstable_by(f64::total_cmp);
+    let min = a[0];
+    let width = (a[a.len() - 1] - min) / 10.;
+    if width <= 0. {
+        return (None, None);
     }
-    let width = (max - min) / 10.;
-    let mut pe = Vec::new();
-    for i in 0..=100 {
-        let lo = min + width * 9. * i as f64 / 100.;
-        let hi = if i == 100 { max } else { lo + width };
-        let count = |v: &[f64]| v.iter().filter(|&&x| x >= lo && x <= hi).count() as f64;
-        if let Some(v) = divided(count(observed), count(available)) {
-            if pe.last() != Some(&v) {
-                pe.push(v)
-            }
+    let mut ratio = vec![];
+    let mut cutoff = None;
+    for index in 0..100 {
+        let lo = min + width * 9. * index as f64 / 100.;
+        let hi = lo + width;
+        let count = |v: &[f64]| v.partition_point(|&x| x < hi) - v.partition_point(|&x| x < lo);
+        let n = count(&a);
+        if n == 0 {
+            continue;
+        }
+        let v = count(&b) as f64 / n as f64;
+        if v < b.len() as f64 / a.len() as f64 {
+            cutoff = Some(((lo + width / 2.) * 1000.).round_ties_even() / 1000.);
+        }
+        if ratio.last() != Some(&v) {
+            ratio.push(v)
         }
     }
-    let index = (0..pe.len()).map(|n| n as f64).collect::<Vec<_>>();
-    correlation(&index, &rank(&pe)).map(|r| (r * 1000.).round() / 1000.)
+    if ratio.len() < 3 {
+        return (None, cutoff);
+    }
+    let index = (0..ratio.len()).map(|i| i as f64).collect::<Vec<_>>();
+    (
+        correlation(&index, &rank(&ratio)).map(|v| (v * 1000.).round_ties_even() / 1000.),
+        cutoff,
+    )
+}
+pub fn boyce(available: &[f64], observed: &[f64]) -> Option<f64> {
+    boyce_result(available, observed).0
 }
 
-fn pr_gain(y: &[f64], p: &[f64]) -> Option<f64> {
+fn pr_gain(y: &[f64], p: &[f64]) -> (Option<f64>, Option<f64>) {
     let mut ids: Vec<_> = (0..y.len()).collect();
     ids.sort_by(|&a, &b| p[b].total_cmp(&p[a]));
     let pos = y.iter().sum::<f64>();
@@ -119,6 +138,8 @@ fn pr_gain(y: &[f64], p: &[f64]) -> Option<f64> {
     let mut fp = 0.;
     let mut area = 0.;
     let mut at = 0;
+    let mut best = f64::INFINITY;
+    let mut cutoff = None;
     while at < ids.len() {
         let start = at;
         let (old_t, old_f) = (tp, fp);
@@ -126,6 +147,13 @@ fn pr_gain(y: &[f64], p: &[f64]) -> Option<f64> {
             tp += y[ids[at]];
             fp += 1. - y[ids[at]];
             at += 1;
+        }
+        if tp > 0. {
+            let distance = ((pos - tp).powi(2) + fp * fp) / (tp * tp);
+            if distance < best {
+                best = distance;
+                cutoff = Some(p[ids[start]])
+            }
         }
         if tp <= cross || tp == old_t {
             continue;
@@ -135,7 +163,7 @@ fn pr_gain(y: &[f64], p: &[f64]) -> Option<f64> {
         let delta = ratio * pos * (1. / a - 1. / tp);
         area += delta * (2. - ratio * (b / a + fp / tp)) / 2.;
     }
-    area.is_finite().then_some(area)
+    (area.is_finite().then_some(area), cutoff)
 }
 
 pub fn binary(y: &[f64], p: &[f64], cutoff: f64) -> Result<Scores> {
@@ -162,7 +190,7 @@ pub fn binary(y: &[f64], p: &[f64], cutoff: f64) -> Result<Scores> {
     let basic = crate::model_trait::compute_metrics(y, p, cutoff);
     let raw: Measures = [
         ("AUCroc", Some(basic.auc)),
-        ("AUCprg", pr_gain(y, p)),
+        ("AUCprg", pr_gain(y, p).0),
         ("TSS", Some(basic.tss)),
         ("KAPPA", Some(basic.kappa)),
         ("ACCURACY", Some(basic.accuracy)),
@@ -189,8 +217,19 @@ pub fn binary(y: &[f64], p: &[f64], cutoff: f64) -> Result<Scores> {
         cutoff,
         raw,
         biomod,
-        mpa_cutoff: quantile(&observed, 0.1),
+        mpa_cutoff: (quantile(&observed, 0.1) * 1000.).round_ties_even() / 1000.,
     })
+}
+
+fn milli(value: f64) -> f64 {
+    let scaled = value * 1000.;
+    let a = scaled.floor() / 1000.;
+    let b = scaled.ceil() / 1000.;
+    match (value - a).total_cmp(&(b - value)) {
+        std::cmp::Ordering::Less => a,
+        std::cmp::Ordering::Greater => b,
+        std::cmp::Ordering::Equal => scaled.round_ties_even() / 1000.,
+    }
 }
 
 pub fn optimal_tss(y: &[f64], p: &[f64], steps: usize) -> Result<(f64, f64)> {
@@ -214,7 +253,15 @@ pub fn optimal_tss(y: &[f64], p: &[f64], steps: usize) -> Result<(f64, f64)> {
     let mut best = f64::NEG_INFINITY;
     let mut ties = Vec::new();
     for i in 0..steps {
-        let t = ((min + (max - min) * i as f64 / (steps - 1) as f64) * 1000.).round() / 1000.;
+        let t = if min == max {
+            0.5
+        } else {
+            milli(if i + 1 == steps {
+                max
+            } else {
+                min + (max - min) * i as f64 / (steps - 1) as f64
+            })
+        };
         let score = b.partition_point(|&s| s < t) as f64 / b.len() as f64
             - a.partition_point(|&s| s < t) as f64 / a.len() as f64;
         if score > best + 1e-12 {
@@ -225,7 +272,15 @@ pub fn optimal_tss(y: &[f64], p: &[f64], steps: usize) -> Result<(f64, f64)> {
             ties.push(t)
         }
     }
-    Ok((ties[(ties.len() - 1) / 2], best))
+    let middle = quantile(&ties, 0.5);
+    let score = b.partition_point(|&s| s < middle) as f64 / b.len() as f64
+        - a.partition_point(|&s| s < middle) as f64 / a.len() as f64;
+    let chosen = if (score - best).abs() < 1e-12 {
+        middle
+    } else {
+        ties[ties.len() / 2]
+    };
+    Ok((chosen, best))
 }
 
 pub fn numeric(y: &[f64], p: &[f64], k: usize) -> Result<Measures> {
@@ -367,4 +422,139 @@ impl Range {
         .map(|(k, v)| (k.into(), v))
         .collect()
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Optimum {
+    pub cutoff: Option<f64>,
+    pub score: Option<f64>,
+}
+
+pub fn optimized(y: &[f64], p: &[f64], steps: usize) -> Result<BTreeMap<String, Optimum>> {
+    check(y, p)?;
+    if !(2..=10000).contains(&steps) {
+        return Err("SDMFLOW_BAD_STEPS".into());
+    }
+    let mut pos = vec![];
+    let mut neg = vec![];
+    for (&t, &v) in y.iter().zip(p) {
+        if t == 1. {
+            pos.push(v)
+        } else {
+            neg.push(v)
+        }
+    }
+    pos.sort_unstable_by(f64::total_cmp);
+    neg.sort_unstable_by(f64::total_cmp);
+    let a = pos.len() as f64;
+    let b = neg.len() as f64;
+    let n = a + b;
+    let low = pos[0].min(neg[0]);
+    let high = pos[pos.len() - 1].max(neg[neg.len() - 1]);
+    let candidates: Vec<_> = if low == high {
+        vec![0., 1.]
+    } else {
+        (0..steps)
+            .map(|i| {
+                milli(if i + 1 == steps {
+                    high
+                } else {
+                    low + (high - low) * i as f64 / (steps - 1) as f64
+                })
+            })
+            .collect()
+    };
+    let mut opt = BTreeMap::<&str, (f64, Vec<f64>)>::new();
+    for t in candidates {
+        let miss = pos.partition_point(|&s| s < t) as f64;
+        let tn = neg.partition_point(|&s| s < t) as f64;
+        let tp = a - miss;
+        let fp = b - tn;
+        let accuracy = (tp + tn) / n;
+        let expected = (a * (tp + fp) + b * (tn + miss)) / (n * n);
+        let c = a * (tp + fp) / n;
+        let values = [
+            ("TSS", tp / a + tn / b - 1.),
+            ("KAPPA", (accuracy - expected) / (1. - expected)),
+            ("POD", tp / a),
+            ("SR", tp / (tp + fp)),
+            ("POFD", 1. - fp / b),
+            ("FAR", 1. - fp / (tp + fp)),
+            ("ACCURACY", accuracy),
+            ("BIAS", 1. - (1. - (tp + fp) / a).abs()),
+            ("CSI", tp / (tp + miss + fp)),
+            ("ETS", (tp - c) / (tp + fp + miss - c)),
+            ("OR", 1. - (1e6 - tp * tn / (fp * miss)).abs()),
+            ("ORSS", (tp * tn - fp * miss) / (tp * tn + fp * miss)),
+        ];
+        for (key, value) in values {
+            let (best, ties) = opt.entry(key).or_insert((f64::NEG_INFINITY, vec![]));
+            if value.is_nan() {
+                continue;
+            }
+            if value > *best {
+                *best = value;
+                ties.clear()
+            }
+            if value == *best {
+                ties.push(t)
+            }
+        }
+    }
+    let mut report = BTreeMap::new();
+    for (key, (best, thresholds)) in opt {
+        // A constant classifier has zero kappa at either endpoint. Keep the first maximum.
+        let cutoff = (!thresholds.is_empty()).then(|| {
+            if key == "KAPPA" && low == high {
+                thresholds[0]
+            } else {
+                quantile(&thresholds, 0.5)
+            }
+        });
+        report.insert(
+            key.to_string(),
+            Optimum {
+                cutoff,
+                score: best.is_finite().then_some(best),
+            },
+        );
+    }
+    let auc = crate::model_trait::compute_metrics(y, p, 0.5).auc;
+    let t = crate::selection::roc_cutoff(y, p)?;
+    let roc_cut = if high == low || pos[pos.len() - 1] < neg[0] {
+        None
+    } else {
+        Some(t)
+    };
+    let (pr, pr_cut) = pr_gain(y, p);
+    let (index, idx_cut) = boyce_result(p, &pos);
+    report.insert(
+        "AUCroc".into(),
+        Optimum {
+            cutoff: roc_cut,
+            score: Some(auc),
+        },
+    );
+    report.insert(
+        "AUCprg".into(),
+        Optimum {
+            cutoff: pr_cut,
+            score: pr,
+        },
+    );
+    report.insert(
+        "BOYCE".into(),
+        Optimum {
+            cutoff: idx_cut,
+            score: index,
+        },
+    );
+    report.insert(
+        "MPA".into(),
+        Optimum {
+            cutoff: Some((quantile(&pos, 0.1) * 1000.).round_ties_even() / 1000.),
+            score: None,
+        },
+    );
+    Ok(report)
 }

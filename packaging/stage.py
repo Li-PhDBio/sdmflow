@@ -31,6 +31,7 @@ shutil.copyfile(target,out/'Sdmflow.exe')
 shutil.copyfile(app/'docs/desktop.md',out/'使用说明.md')
 lic=out/'ThirdParty'
 lic.mkdir(exist_ok=True)
+shutil.copyfile(app/'schemas/reporting/README.md',lic/'ODMAP.md')
 (lic/'Notices.txt').write_text(('\n\n'+'='*60+'\n\n').join(license_text),encoding='utf8')
 rust=Path(subprocess.check_output(["rustc","--print","sysroot"],encoding="utf8").strip())/"share/doc/rust"
 shutil.copyfile(rust/'COPYRIGHT-library.html',lic/'COPYRIGHT-library.html')

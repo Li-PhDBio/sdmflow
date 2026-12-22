@@ -242,6 +242,12 @@ impl Fitted {
                 if high <= low {
                     return Err("SDMFLOW_CONSTANT_RESPONSE".into());
                 }
+                if params.regression_loss == "mse" {
+                    return Ok(Self::RegressionNet {
+                        model: Network::fit(d, true, seed, params, true)?,
+                        bounded: family == "relative",
+                    });
+                }
                 for v in &mut temp.labels {
                     *v = (*v - low) / (high - low)
                 }

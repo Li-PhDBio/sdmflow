@@ -731,13 +731,14 @@ dependencies = [
 
 [[package]]
 name = "sdmflow-desktop"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "csv",
  "sdmflow-engine",
  "serde",
  "serde_json",
  "sha2",
+ "statrs",
  "tempfile",
  "tiff",
  "windows-sys",

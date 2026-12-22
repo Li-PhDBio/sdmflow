@@ -1,9 +1,10 @@
 [package]
 name = "sdmflow-desktop"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 
 [dependencies]
+statrs = {version="=0.18.0",default-features=false}
 tempfile = "3"
 sdmflow-engine = { path = "../sdmflow-engine" }
 csv = "1"

@@ -12,6 +12,8 @@ struct Dense {
 pub struct Network {
     scale: Standard,
     layers: Vec<Dense>,
+    #[serde(default)]
+    linear: bool,
 }
 fn rng(seed: &mut u64) -> u64 {
     *seed ^= *seed << 13;
@@ -20,10 +22,12 @@ fn rng(seed: &mut u64) -> u64 {
     *seed
 }
 impl Dense {
-    fn apply(&self, values: &[f64], next: &mut [f64], last: bool) {
+    fn apply(&self, values: &[f64], next: &mut [f64], last: bool, linear: bool) {
         for (row, y) in self.coefficients.chunks_exact(self.inputs + 1).zip(next) {
             let z = row[0] + row[1..].iter().zip(values).map(|(a, b)| a * b).sum::<f64>();
-            *y = if last {
+            *y = if last && linear {
+                z
+            } else if last {
                 1. / (1. + (-z).exp())
             } else {
                 z.tanh()
@@ -45,7 +49,12 @@ impl Network {
         }
         for (i, layer) in self.layers.iter().enumerate() {
             let (left, right) = states.split_at_mut(i + 1);
-            layer.apply(&left[i], &mut right[0], i + 1 == self.layers.len());
+            layer.apply(
+                &left[i],
+                &mut right[0],
+                i + 1 == self.layers.len(),
+                self.linear,
+            );
         }
         states[self.layers.len()][0]
     }
@@ -58,9 +67,19 @@ impl Network {
     pub fn train(
         data: &TrainingData,
         deep: bool,
-        mut seed: u64,
+        seed: u64,
         params: &crate::options::Parameters,
     ) -> Result<Self> {
+        Self::fit(data, deep, seed, params, false)
+    }
+    pub(crate) fn fit(
+        data: &TrainingData,
+        deep: bool,
+        mut seed: u64,
+        params: &crate::options::Parameters,
+        linear: bool,
+    ) -> Result<Self> {
+        params.validate()?;
         let p = data.n_features();
         let n = data.n_samples();
         let mut dims = vec![p];
@@ -90,6 +109,7 @@ impl Network {
         let mut model = Self {
             scale: Standard::learn(&data.features)?,
             layers,
+            linear,
         };
         let mut state = model.state();
         let mut delta = state.clone();
@@ -149,7 +169,7 @@ impl Network {
                         } else {
                             params.decay
                         };
-                        let g = grad[i][j] / total + decay * *param;
+                        let g = grad[i][j] / total * if linear { 2. } else { 1. } + decay * *param;
                         first[i][j] = 0.9 * first[i][j] + 0.1 * g;
                         second[i][j] = 0.999 * second[i][j] + 0.001 * g * g;
                         *param -= rate * first[i][j] / (second[i][j].sqrt() + 1e-8);

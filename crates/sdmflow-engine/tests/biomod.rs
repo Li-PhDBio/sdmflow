@@ -356,3 +356,152 @@ fn ordinal_range_changes() {
     assert_eq!(r.report()["Stable_Pres"], Some(3.));
     assert_eq!(r.report()["Stable_Abs"], Some(1.));
 }
+
+fn reference_metric_cases(with_search: bool) {
+    let mut data = BTreeMap::<&str, (Vec<f64>, Vec<f64>)>::new();
+    for line in fixture!("metric_inputs").lines().skip(1) {
+        let fields = line.split(',').collect::<Vec<_>>();
+        let pair = data.entry(fields[0]).or_default();
+        pair.0.push(fields[1].parse().unwrap());
+        pair.1.push(fields[2].parse().unwrap());
+    }
+    assert_eq!(data.len(), 8);
+    let mut failures = vec![];
+    let mut n = 0;
+    for line in fixture!("metric_scores").lines().skip(1) {
+        let fields = line.split(',').collect::<Vec<_>>();
+        assert_eq!(fields.len(), 6);
+        let key = fields[1].trim_matches('"');
+        assert_eq!(fields[5], "\"ok\"");
+        let (y, p) = &data[fields[0]];
+        let expected = fields[3].parse::<f64>().ok().filter(|v| v.is_finite());
+        if (fields[2] == "NA") != with_search {
+            continue;
+        }
+        let cutoff = fields[2].parse().ok();
+        let score = if with_search {
+            optimized(y, p, 100).unwrap()[key].score
+        } else {
+            binary(y, p, cutoff.unwrap()).unwrap().biomod[key]
+        };
+        if with_search {
+            let expected_cut = fields[4].parse::<f64>().ok().filter(|t| t.is_finite());
+            let found = optimized(y, p, 100).unwrap()[key].cutoff;
+            let delta = match (expected_cut, found) {
+                (None, None) => 0.,
+                (Some(a), Some(b)) => (a - b).abs(),
+                _ => f64::INFINITY,
+            };
+            if delta > 1e-8 {
+                failures.push(format!(
+                    "{} {} cutoff {:?} != {:?}",
+                    fields[0], key, found, expected_cut
+                ));
+            }
+        }
+        let error = match (expected, score) {
+            (None, None) => 0.,
+            (Some(a), Some(b)) => (a - b).abs(),
+            _ => f64::INFINITY,
+        };
+        if error > 1e-8 {
+            failures.push(format!(
+                "{} {} {} score {:?} != {:?}",
+                fields[0], key, fields[2], score, expected
+            ));
+        }
+        n += 1;
+    }
+    assert_eq!(n, if with_search { 128 } else { 384 });
+    assert!(
+        failures.is_empty(),
+        "{} differences\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+#[test]
+fn fixed_thresholds_match_eight_reference_distributions() {
+    reference_metric_cases(false)
+}
+
+#[test]
+fn optimized_thresholds_match_eight_reference_distributions() {
+    reference_metric_cases(true)
+}
+
+#[test]
+fn poisson_tree_shrinks_terminal_rates_and_honors_pruning() {
+    use sdmflow_engine::{model_trait::TrainingData, models::Fitted, trees::TreeOptions};
+    let t = TrainingData {
+        features: (0..20)
+            .map(|i| vec![if i < 10 { -1. } else { 1. }])
+            .collect(),
+        labels: (0..20).map(|i| if i < 10 { 0. } else { 4. }).collect(),
+        weights: None,
+        variable_names: vec!["x".into()],
+        fold_ids: None,
+    };
+    let mut settings = TreeOptions {
+        cta_xval: 0,
+        ..Default::default()
+    };
+    let fit = Fitted::outcome("CTA", &t, "count", 0., &settings, 1).unwrap();
+    assert!((fit.predict(&[-1.]) - 1. / 10.5).abs() < 1e-9);
+    assert!((fit.predict(&[1.]) - 41. / 10.5).abs() < 1e-9);
+    settings.cta_cp = 1.;
+    let pruned = Fitted::outcome("CTA", &t, "count", 0., &settings, 1).unwrap();
+    assert_eq!(pruned.predict(&[-1.]), 2.);
+    assert_eq!(pruned.predict(&[1.]), 2.);
+}
+
+#[test]
+fn abundance_cta_cross_validates_nested_subtrees() {
+    use sdmflow_engine::{model_trait::TrainingData, models::Fitted, trees::TreeOptions};
+    let t = TrainingData {
+        features: (1..=100).map(|i| vec![i as f64]).collect(),
+        labels: (1..=100)
+            .map(|i| ((3 * i + i * i) % 7 + if i > 50 { 8 } else { 0 }) as f64)
+            .collect(),
+        weights: None,
+        variable_names: vec!["x".into()],
+        fold_ids: None,
+    };
+    let settings = TreeOptions {
+        cta_cp: 0.0001,
+        ..Default::default()
+    };
+    let fit = Fitted::outcome("CTA", &t, "count", 0., &settings, 42).unwrap();
+    for (i, x) in t.features.iter().enumerate() {
+        let expected = if i < 50 { 3.031351 } else { 10.988649 };
+        assert!((fit.predict(x) - expected).abs() < 1e-6);
+    }
+}
+#[test]
+fn numerical_network_supports_mse_and_replays_linear_output() {
+    use sdmflow_engine::{
+        model_trait::TrainingData, models::Fitted, options::Parameters, trees::TreeOptions,
+    };
+    let t = TrainingData {
+        features: (0..100).map(|i| vec![i as f64 / 100.]).collect(),
+        labels: (0..100).map(|i| 3. + (i as f64 / 50.)).collect(),
+        weights: None,
+        variable_names: vec!["x".into()],
+        fold_ids: None,
+    };
+    let params: Parameters =
+        serde_json::from_str(r#"{"regression_loss":"mse","decay":0.0}"#).unwrap();
+    let fit = Fitted::other_options(
+        "DNN",
+        &t,
+        "abundance",
+        0.,
+        &TreeOptions::default(),
+        42,
+        &params,
+    )
+    .unwrap();
+    let replay: Fitted = serde_json::from_slice(&serde_json::to_vec(&fit).unwrap()).unwrap();
+    assert!((replay.predict(&[0.5]) - 4.).abs() < 0.15);
+    assert!((replay.predict(&[0.5]) - fit.predict(&[0.5])).abs() < 1e-10);
+}

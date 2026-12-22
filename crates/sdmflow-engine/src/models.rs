@@ -97,6 +97,10 @@ pub enum Fitted {
         tree: crate::trees::Trees,
         bounded: bool,
     },
+    RegressionNet {
+        model: crate::net::Network,
+        bounded: bool,
+    },
     ContinuousNet {
         model: crate::net::Network,
         low: f64,
@@ -234,6 +238,9 @@ impl Fitted {
                     v
                 }
             }
+            Self::RegressionNet { model, bounded } => model
+                .predict(x)
+                .clamp(0., if *bounded { 1. } else { f64::INFINITY }),
             Self::ContinuousNet { model, low, high } => low + (high - low) * model.predict(x),
             Self::Categories { ordered, children } => {
                 let mut scores = Vec::with_capacity(children.len() + 1);

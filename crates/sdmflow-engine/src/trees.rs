@@ -1,3 +1,4 @@
+mod poisson;
 use crate::model_trait::TrainingData;
 use serde::{Deserialize, Serialize};
 
@@ -9,6 +10,7 @@ pub struct TreeOptions {
     pub cta_min_split: usize,
     pub cta_min_leaf: usize,
     pub cta_cp: f64,
+    pub cta_xval: usize,
     pub gbm_depth: usize,
     pub gbm_min_leaf: usize,
     pub gbm_subsample: f64,
@@ -29,6 +31,7 @@ impl Default for TreeOptions {
             cta_min_split: 20,
             cta_min_leaf: 7,
             cta_cp: 0.01,
+            cta_xval: 10,
             gbm_depth: 1,
             gbm_min_leaf: 10,
             gbm_subsample: 0.5,
@@ -47,6 +50,8 @@ impl TreeOptions {
     pub(crate) fn validate(&self, p: usize) -> Result<(), String> {
         if !(1..=30).contains(&self.cta_depth)
             || self.cta_min_split < 2
+            || self.cta_xval == 1
+            || self.cta_xval > 50
             || self.cta_min_leaf == 0
             || !(0. ..=1.).contains(&self.cta_cp)
             || !(1..=20).contains(&self.gbm_depth)
@@ -146,8 +151,16 @@ struct Criterion<'a> {
     depth: usize,
     min: usize,
     min_split: usize,
+    poisson: bool,
     lambda: f64,
     gamma: f64,
+}
+fn poisson_deviance(v: f64, mu: f64) -> f64 {
+    if v <= 0. {
+        2. * mu
+    } else {
+        2. * (v * (v / mu).ln() + mu - v)
+    }
 }
 fn quality(s: f64, w: f64, lambda: f64) -> f64 {
     if w <= 0. {
@@ -184,7 +197,18 @@ impl Criterion<'_> {
             cols.truncate(self.mtry);
         }
         let tip = leaf();
-        let parent = quality(sum, mass, self.lambda);
+        let objective = |s: f64, w: f64| {
+            if self.poisson {
+                if s <= 0. {
+                    0.
+                } else {
+                    s * (s / w).ln()
+                }
+            } else {
+                quality(s, w, self.lambda)
+            }
+        };
+        let parent = objective(sum, mass);
         let mut best = None;
         let mut improvement = self.gamma + 1e-12;
         for feature in cols {
@@ -206,8 +230,8 @@ impl Criterion<'_> {
                 if lo >= hi {
                     continue;
                 }
-                let gain = quality(left_sum, left_mass, self.lambda)
-                    + quality(sum - left_sum, mass - left_mass, self.lambda)
+                let gain = objective(left_sum, left_mass)
+                    + objective(sum - left_sum, mass - left_mass)
                     - parent;
                 if gain > improvement {
                     improvement = gain;
@@ -311,6 +335,7 @@ impl Trees {
                 sum: &target,
                 mass: &weights,
                 hessian: None,
+                poisson: numeric && cta,
                 mtry,
                 depth: if cta { opt.cta_depth } else { opt.depth },
                 min: if cta { opt.cta_min_leaf } else { opt.min_leaf },
@@ -327,7 +352,9 @@ impl Trees {
                     _ => (0..n).map(|_| rng.index(n)).collect(),
                 };
                 let mut tree = criterion.fit(&mut rng, &mut indices, 0);
-                if cta && !numeric {
+                if cta && numeric {
+                    tree = poisson::prune(tree, &criterion, &d.labels, opt, seed);
+                } else if cta {
                     let pos = target.iter().sum::<f64>();
                     tree.prune(
                         &d.features,
@@ -379,6 +406,7 @@ impl Trees {
                     sum: &gradient,
                     mass: if second { &hessian } else { &weights },
                     hessian: Some(&hessian),
+                    poisson: false,
                     mtry: if second { opt.mtry.unwrap_or(p) } else { p },
                     depth: if second { opt.depth } else { opt.gbm_depth },
                     min: if second {

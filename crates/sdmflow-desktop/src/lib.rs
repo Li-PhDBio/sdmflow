@@ -1,3 +1,4 @@
+pub mod atlas;
 pub mod maxent_runner;
 pub mod project;
 use sdmflow_engine::{
@@ -29,7 +30,7 @@ pub struct Summary {
     pub preview: Vec<u32>,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Debug)]
 struct Grid {
     width: u32,
     height: u32,

@@ -122,7 +122,12 @@ pub(super) fn project(
             return Err("投影产生非有限值".into());
         }
         let kept = b.selected.iter().map(|&j| pred[j]).collect::<Vec<_>>();
-        let value = p.aggregate(&kept, &b.weights, &thresholds)?;
+        let value = match (&b.reference, p.ensemble.as_str()) {
+            (Some(weights), "EMwmean") if !weights.is_empty() => {
+                weights.iter().zip(&kept).map(|(w, v)| w * v).sum()
+            }
+            _ => p.aggregate(&kept, &b.weights, &thresholds)?,
+        };
         let mut values = vec![(i + 2).to_string()];
         values.extend(pred.iter().map(f64::to_string));
         values.push(value.to_string());

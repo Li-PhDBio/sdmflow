@@ -17,7 +17,7 @@ svg{width:100%;height:auto;display:block;font:12px "Segoe UI",sans-serif;fill:#4
 small{color:#52686b}figure{margin:0}figcaption{color:#135d5a;font-weight:600}
 @media print{body{background:white;padding:0}details>summary{list-style:none}details:not([open])>*{display:block}}
 "#;
-fn esc(v: &str) -> String {
+pub(super) fn esc(v: &str) -> String {
     v.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -29,7 +29,7 @@ fn fmt(x: &serde_json::Value) -> String {
         .map(|v| format!("{v:.4}"))
         .unwrap_or_else(|| "NA".into())
 }
-fn boxplot(groups: &[(String, Vec<f64>)]) -> String {
+pub(super) fn boxplot(groups: &[(String, Vec<f64>)]) -> String {
     let width = 560;
     let h = groups.len() * 32 + 42;
     let min = groups
@@ -89,7 +89,7 @@ fn boxplot(groups: &[(String, Vec<f64>)]) -> String {
     );
     s
 }
-fn line(points: &[(f64, f64)], dots: bool) -> String {
+pub(super) fn line(points: &[(f64, f64)], dots: bool) -> String {
     let mut minx = f64::INFINITY;
     let mut miny = minx;
     let mut maxx = f64::NEG_INFINITY;
@@ -132,7 +132,13 @@ fn line(points: &[(f64, f64)], dots: bool) -> String {
     s
 }
 
-pub(super) fn write_all(p: &Project, root: &Path, rows: &[Record], fit: &Trained) -> Result<()> {
+pub(super) fn write_all(
+    p: &Project,
+    root: &Path,
+    rows: &[Record],
+    fit: &Trained,
+    odmap: &str,
+) -> Result<()> {
     let names = &fit.bundle.names;
     let mut doc = format!(
         r#"<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline'"><title>Sdmflow 本地结果</title><style>{CSS}</style><header><b>SDMFLOW &nbsp; / &nbsp; MODEL RESULTS</b><h1>物种分布建模结果</h1><p>{} 条记录　{} 个环境变量　{} 个模型　{} 个投影情景</p><span>{}　·　{}　·　{}　·　seed {}</span></header>"#,
@@ -212,6 +218,7 @@ pub(super) fn write_all(p: &Project, root: &Path, rows: &[Record], fit: &Trained
     ])?;
     for (i, name) in names.iter().enumerate() {
         let mut errors = vec![];
+        let mut indices = vec![];
         for (obs, &value) in rows.iter().zip(&fit.oof[i]) {
             if !value.is_finite() {
                 continue;
@@ -223,6 +230,7 @@ pub(super) fn write_all(p: &Project, root: &Path, rows: &[Record], fit: &Trained
             };
             residuals.serialize((name, obs.id, obs.fold, obs.y, value, residual))?;
             errors.push((value, residual));
+            indices.push((obs.source.unwrap_or(obs.id as usize)) as f64);
         }
         let g = fit
             .bundle
@@ -240,9 +248,33 @@ pub(super) fn write_all(p: &Project, root: &Path, rows: &[Record], fit: &Trained
         let caption = if p.factor() {
             "预测类别与误分类标记"
         } else {
-            "预测值与残差"
+            "折外拟合值与残差"
         };
         let _=write!(doc,"<details open><summary>{}　变量分析与模型诊断</summary><div class=grid><figure><figcaption>置换重要性 · 1 − r</figcaption>{}</figure><figure><figcaption>{caption}</figcaption>{}</figure>",esc(name),boxplot(&g),line(&errors,true));
+        if !p.factor() {
+            let mut r2 = BTreeMap::<String, Vec<f64>>::new();
+            for record in csv::Reader::from_path(root.join("fit_statistics.csv"))?.records() {
+                let record = record?;
+                if &record[0] != name || &record[1] == "allRun" {
+                    continue;
+                }
+                for (i, key) in [(4, "R²"), (5, "调整 R²")] {
+                    if let Ok(score) = record[i].parse::<f64>() {
+                        let ds = match &record[2] {
+                            "calibration" => "校准",
+                            "validation" => "验证",
+                            _ => "外部",
+                        };
+                        r2.entry(format!("{ds} {key}")).or_default().push(score)
+                    }
+                }
+            }
+            doc.push_str(&super::diagnostics::panels(
+                &errors,
+                &indices,
+                &r2.into_iter().collect::<Vec<_>>(),
+            )?);
+        }
         for v in &fit.bundle.variables {
             if let Some(points) = curves.remove(&(name.clone(), v.clone())) {
                 let _ = write!(
@@ -253,7 +285,7 @@ pub(super) fn write_all(p: &Project, root: &Path, rows: &[Record], fit: &Trained
                 );
             }
         }
-        doc.push_str("</div><small>曲线固定其余环境变量于样本均值。残差图至多展示 450 条记录，完整明细见 residuals.csv。</small></details>");
+        let _=write!(doc,"</div><small>其他连续变量固定策略为 {}，分类变量固定为众数。散点图至多展示 450 条记录。逐折预测与残差见 model_analysis.csv。</small></details>",esc(&p.curve_fixed));
     }
     residuals.flush()?;
     for name in p.scenarios.keys() {
@@ -295,6 +327,7 @@ pub(super) fn write_all(p: &Project, root: &Path, rows: &[Record], fit: &Trained
             "</p><small>统计单位为两期共同有效像元。面积见 range.json。</small></section>",
         );
     }
+    doc.push_str(odmap);
     doc.push_str("</html>");
     fs::write(root.join("report.html"), doc)?;
     Ok(())
@@ -305,6 +338,7 @@ pub(super) fn surfaces(
     base: &[f64],
     factors: &BTreeMap<usize, Vec<f64>>,
     progress: &super::Progress,
+    resolution: usize,
 ) -> Result<()> {
     let mut csv = csv::Writer::from_path(stage.join("bivariate.csv"))?;
     csv.write_record(["model", "x_variable", "y_variable", "x", "y", "prediction"])?;
@@ -314,8 +348,14 @@ pub(super) fn surfaces(
     let values = |i: usize| {
         factors.get(&i).cloned().unwrap_or_else(|| {
             let (lo, hi) = bundle.ranges[i];
-            (0..=20)
-                .map(|k| lo + (hi - lo) * k as f64 / 20.)
+            (0..resolution)
+                .map(|k| {
+                    if k + 1 == resolution {
+                        hi
+                    } else {
+                        lo + (hi - lo) * k as f64 / (resolution - 1) as f64
+                    }
+                })
                 .collect::<Vec<_>>()
         })
     };

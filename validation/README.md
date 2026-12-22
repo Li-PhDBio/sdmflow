@@ -33,4 +33,15 @@
 - partitions.R 为 6 种样本规模各生成 40 行固定分区。Rust 测试核对完整的四分块分配，对连续分层核对不处于切点且位于环境训练范围内的行。恰好位于切点或观测范围外的记录，两个程序可能采用不同约定。
 - reference_run.R 读取 real_data.R 的输入目录，并在第二个全新输出目录中运行 BIOMOD_Modeling、BIOMOD_EnsembleModeling、BIOMOD_Projection 和 BIOMOD_EnsembleForecasting。全数据重训模型没有独立验证成绩，参考端需要明确以校准成绩选择这些模型。check_ensemble.R 的两个参数为该输出目录和原生结果目录。检查 mean、median、EMcv、EMciInf 和 EMciSup。连续值容差 1e-6，百分数变异系数容差 1e-5，取整置信区间逐值一致。
 - response_matrix.py 使用 nonbinary.R 的输出，对 38 种额外响应与算法组合检查分值范围、有限性和导出。这个矩阵不证明各组合与参考程序数值等价。
-- benchmark_windows.py 依次接收 Windows 可执行文件、独立参考环境的 Rscript.exe、已生成 comparison.json 的输入目录和空目录。程序启动四轮独立进程，交替执行顺序。首轮单列，后续三轮取中位数。记录进程耗时、峰值工作集、进程 I/O 计数和退出时的结果总大小。包含运行时加载和启动成本，不等同于算法内核耗时或物理磁盘流量。两端均使用相同的输入栅格、五折、GLM 和 SRE，结果格式和中间文件保留策略存在差异。不得外推为其他数据规模的提速承诺。
+- benchmark_windows.py 依次接收 Windows 可执行文件、独立参考环境的 Rscript.exe、已生成 comparison.json 的输入目录和空目录。程序启动四轮独立进程，交替执行顺序。首轮单列，后续三轮取中位数。记录进程耗时、峰值工作集、进程 I/O 计数、退出时的结果总大小及临时目录逻辑字节的采样峰值。临时目录按约 25 毫秒采样，短暂文件可能漏测。包含运行时加载和启动成本，不等同于算法内核耗时或物理磁盘流量。两端均使用相同的输入栅格、五折、GLM 和 SRE，结果格式和中间文件保留策略存在差异。不得外推为其他数据规模的提速承诺。
+
+## 0.8.0 新增核验
+
+下列参考脚本限独立验证环境。每个输出目录应新建且为空。Python 使用 3.11 或更新版本并启用断言。GuloGulo 基准目录由 real_data.R 生成，情景参考目录由 reference_run.R 生成。验证时保持源 CSV、变量顺序、折号和种子一致。
+
+1. 运行 metric_reference.R 并传入空目录。按文件名核对生成的 metric_inputs.csv 和 metric_scores.csv 与 fixtures 下的两个样例。执行引擎 biomod 测试，检验 8 组分布、16 项指标、三种固定阈值与一次阈值搜索，绝对容差 1e-8。SRE 的二元参照编码仅允许一套完整的 0 与 1 或 0 与 1000。
+2. fold_reference.R 接收基准目录和折参考目录。fold_workflows.py 接收应用程序、基准目录和折运行目录。check_folds.R 接收基准目录、折参考目录和折运行目录。核对 190 项并写入 comparison.csv。针对二元折集合模型的三种分组检查两期掩膜、均值、中位数、置信区间、变异系数、投票和加权均值。SRE 单独成组时另查加权图层全为 NoData。
+3. analysis_reference.R 接收情景参考目录和分析参考目录。check_analysis.py 依次接收应用程序、基准目录、分析参考目录和新的分析输出目录。曲线预测容差 1e-6，参考表中取整后的预测容差 0.000501，原始标签与残差恒等式容差 1e-12。按输入行编号统计标签冲突，避免按观测类别排序造成误配。
+4. abundance_reference.R 接收新的丰度参考目录和算法名列表。先运行 GLM CTA MARS GAM RF GBM XGBOOST。check_abundance.py 接收应用程序、丰度参考目录、新的本地工作目录和相同算法列表。DataSTOC 保持每个样点的两期记录同折。GLM 和 CTA 逐值比较，其余算法比较全数据与留出数据的相关系数及 RMSE 相对差。缺失结果直接报错。
+5. 默认 DNN 参考应与受控验证分开。abundance_network.R 接收含 stoc.csv 的丰度参考目录和新的网络参考目录，使用训练折标准化、显式损失及固定结构，核查参考后端实际参数。成功完成 18 个拟合后生成 controlled.txt。使用 check_abundance.py 指定网络参考目录并单列 DNN。所有模型的阈值见 docs/compatibility.md。
+6. windows_offline.ps1 在不需要开发工具的 PowerShell 会话中接收 Application、Data 和 Output 三个路径，分别指向已安装程序、GuloGulo 基准目录和不存在的输出目录。仅向子进程提供 Windows 基本环境及本地临时目录。清空 PATH 后检查 14 个算法、逐折模型目录、输出摘要、逆序图层重载、重组及源文件摘要。脚本不修改主机的网络或持久环境设置，执行本脚本不能等同于独立干净系统或物理断网验证。

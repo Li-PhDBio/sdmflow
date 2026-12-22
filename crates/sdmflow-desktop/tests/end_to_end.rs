@@ -278,6 +278,14 @@ fn configured_real_absences_and_scenarios() {
         fs::read(out.join("current/mean.tif")).unwrap(),
         fs::read(reload.join("current/mean.tif")).unwrap()
     );
+    let restored = sdmflow_desktop::project::restore(&out).unwrap().unwrap();
+    assert_eq!(restored.metrics, res.metrics);
+    assert_eq!(restored.presences, res.presences);
+    assert!(restored.width > 0 && !restored.preview.is_empty());
+    let map_bytes = fs::read(out.join("current/probability.tif")).unwrap();
+    fs::write(out.join("current/probability.tif"), b"corrupt").unwrap();
+    assert!(sdmflow_desktop::project::restore(&out).is_err());
+    fs::write(out.join("current/probability.tif"), map_bytes).unwrap();
     let saved_bytes = fs::read(out.join("models.json")).unwrap();
     fs::write(out.join("models.json"), "{}").unwrap();
     assert!(sdmflow_desktop::project::forecast(
@@ -522,6 +530,7 @@ fn tabular_predictors_work_without_fake_coordinates() {
     configured.interactions = 1;
     configured.curve_fixed = "median".into();
     configured.bivariate = true;
+    configured.surface_points = 21;
     let advanced = root.join("polynomial");
     execute(&configured, &advanced).unwrap();
     let lines = fs::read_to_string(advanced.join("bivariate.csv")).unwrap();

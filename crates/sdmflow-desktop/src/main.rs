@@ -4,6 +4,27 @@ use std::path::PathBuf;
 fn main() {
     let mut args = std::env::args_os().skip(1);
     if let Some(flag) = args.next() {
+        if flag == "--assemble" {
+            let (Some(source), Some(settings), Some(out)) = (args.next(), args.next(), args.next())
+            else {
+                std::process::exit(2)
+            };
+            let paths = args.map(PathBuf::from).collect::<Vec<_>>();
+            let project = sdmflow_desktop::project::Project::load(settings.as_ref());
+            if let Err(e) = project.and_then(|p| {
+                sdmflow_desktop::project::reassemble(
+                    source.as_ref(),
+                    &p,
+                    &paths,
+                    out.as_ref(),
+                    &Default::default(),
+                )
+            }) {
+                eprintln!("{e}");
+                std::process::exit(1)
+            }
+            return;
+        }
         if flag == "--forecast" {
             let (Some(file), Some(out)) = (args.next(), args.next()) else {
                 std::process::exit(2)
@@ -56,6 +77,8 @@ fn main() {
 
 #[cfg(windows)]
 mod native {
+    mod maps;
+    mod protocol;
     use sdmflow_desktop::Summary;
     use std::{
         cell::RefCell,
@@ -79,6 +102,10 @@ mod native {
         form: Project,
         advanced: bool,
         learning: bool,
+        assembly: bool,
+        reporting: bool,
+        loading_field: bool,
+        atlas: Option<maps::Browser>,
         output: Option<PathBuf>,
         result: Option<Summary>,
         task: Option<JoinHandle<Result<Summary, String>>>,
@@ -109,6 +136,30 @@ mod native {
         ("Accuracy", "准确率"),
         ("F1", "F1"),
     ];
+    const LOSSES: &[(&str, &str)] = &[("scaled", "缩放后拟合"), ("mse", "均方误差")];
+    const SOURCES: &[(&str, &str)] = &[
+        ("full", "全数据模型"),
+        ("folds", "各验证折模型"),
+        ("both", "全部拟合"),
+    ];
+    const BY_SCORE: &[(&str, &str)] = &[
+        ("auto", "随响应类型"),
+        ("AUCroc", "AUCroc"),
+        ("TSS", "TSS"),
+        ("KAPPA", "Kappa"),
+        ("ACCURACY", "ACCURACY"),
+        ("RMSE", "RMSE"),
+        ("MAE", "MAE"),
+        ("Accuracy", "分类准确率"),
+        ("F1", "F1"),
+        ("user", "自定义分数"),
+    ];
+    const SUBSETS: &[(&str, &str)] = &[
+        ("auto", "优先验证集"),
+        ("calibration", "校准集"),
+        ("validation", "验证折"),
+        ("evaluation", "外部评估集"),
+    ];
     const MODELS: &[&str] = &[
         "GLM", "SRE", "CTA", "RF", "RFd", "GBM", "XGBOOST", "GAM", "MARS", "FDA", "ANN", "DNN",
         "MAXNET", "MAXENT",
@@ -129,6 +180,9 @@ mod native {
         ("strat_x", "按经度分层"),
         ("strat_y", "按纬度分层"),
         ("user", "CSV 折表"),
+        ("calibration", "训练掩码矩阵"),
+        ("strat_both", "经纬双向分层"),
+        ("env_all", "逐变量环境分层"),
         ("env:1", "第一变量分层"),
     ];
     const WEIGHT: &[(&str, &str)] = &[
@@ -174,6 +228,14 @@ mod native {
         let mut buf = vec![0u16; 65536];
         let multi = matches!(id, 2 | 8);
         let (pattern, caption) = match id {
+            110 => (
+                "Sdmflow\0layers.json;project.json;runs.json;assembly.json\0",
+                "选择已有结果目录中的项目或图层索引",
+            ),
+            102 => (
+                "Sdmflow\0catalog.json;runs.json\0",
+                "选择已保存的模型目录或批次索引",
+            ),
             48 => ("Sdmflow\0models.json\0", "选择已保存的 models.json"),
             51 => ("CSV\0*.csv\0", "独立验证表，不得与训练像元重叠"),
             1 => ("CSV\0*.csv\0", "选择单一物种的记录表"),
@@ -230,7 +292,16 @@ mod native {
         }
     }
     unsafe fn set_form(hwnd: HWND, p: &Project) {
+        APP.with(|a| a.borrow_mut().form.odmap = p.odmap.clone());
         for (id, opts, v) in [
+            (113, LOSSES, p.parameters.regression_loss.as_str()),
+            (95, SOURCES, p.member_source.as_str()),
+            (
+                96,
+                BY_SCORE,
+                p.selection_metric.as_deref().unwrap_or("auto"),
+            ),
+            (97, SUBSETS, p.selection_dataset.as_str()),
             (93, ALIGN, p.alignment.as_str()),
             (89, BALANCE, p.balance.as_str()),
             (90, TUNE_SCORE, p.tuning_metric.as_deref().unwrap_or("auto")),
@@ -247,6 +318,26 @@ mod native {
             SendMessageW(GetDlgItem(hwnd, id), CB_SETCURSEL, selected, 0);
         }
         for (id, value) in [
+            (
+                98,
+                p.score_threshold.map(|x| x.to_string()).unwrap_or_default(),
+            ),
+            (
+                99,
+                p.weight_decay.map(|x| x.to_string()).unwrap_or_default(),
+            ),
+            (100, p.chosen_members.join(", ")),
+            (
+                101,
+                if p.user_scores.is_empty() {
+                    String::new()
+                } else {
+                    serde_json::to_string(&p.user_scores).unwrap_or_default()
+                },
+            ),
+            (112, p.tree.cta_xval.to_string()),
+            (114, p.curve_points.to_string()),
+            (115, p.surface_points.to_string()),
             (44, p.pa_repetitions.to_string()),
             (45, p.cv_repetitions.to_string()),
             (46, p.training_fraction.to_string()),
@@ -338,8 +429,12 @@ mod native {
     unsafe fn read_form(hwnd: HWND) -> Result<Project, String> {
         let mut p = APP.with(|a| a.borrow().form.clone());
         let text = |id| {
-            let mut buf = [0u16; 1025];
-            let n = GetWindowTextW(GetDlgItem(hwnd, id), buf.as_mut_ptr(), 1025);
+            let mut buf = vec![
+                0u16;
+                (GetWindowTextLengthW(GetDlgItem(hwnd, id)).clamp(0, 65534) + 1)
+                    as usize
+            ];
+            let n = GetWindowTextW(GetDlgItem(hwnd, id), buf.as_mut_ptr(), buf.len() as i32);
             String::from_utf16_lossy(&buf[..n.max(0) as usize])
                 .trim()
                 .to_string()
@@ -358,6 +453,35 @@ mod native {
         p.ensemble = param(17, ENS)?;
         p.em_by = param(53, GROUP)?;
         let err = "参数含无效数字，请检查折数、阈值和采样设置";
+        p.tree.cta_xval = text(112).parse().map_err(|_| err)?;
+        p.parameters.regression_loss = param(113, LOSSES)?;
+        p.curve_points = text(114).parse().map_err(|_| err)?;
+        p.surface_points = text(115).parse().map_err(|_| err)?;
+        p.member_source = param(95, SOURCES)?;
+        p.selection_dataset = param(97, SUBSETS)?;
+        let score = param(96, BY_SCORE)?;
+        p.selection_metric = (score != "auto").then_some(score);
+        p.score_threshold = if text(98).is_empty() {
+            None
+        } else {
+            Some(text(98).parse().map_err(|_| err)?)
+        };
+        p.weight_decay = if text(99).is_empty() {
+            None
+        } else {
+            Some(text(99).parse().map_err(|_| err)?)
+        };
+        p.chosen_members = text(100)
+            .split([',', '，', '\n'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        p.user_scores = if text(101).is_empty() {
+            Default::default()
+        } else {
+            serde_json::from_str(&text(101)).map_err(|e| format!("自定义分数格式错误 {e}"))?
+        };
         p.folds = text(13).parse().map_err(|_| err)?;
         p.background = text(16).parse().map_err(|_| err)?;
         p.cutoff = text(18).parse().map_err(|_| err)?;
@@ -475,6 +599,13 @@ mod native {
                 c
             };
         for (id, x, y, w, label) in [
+            (104, 751, 86, 91, "看地图"),
+            (110, 853, 86, 106, "打开地图"),
+            (106, 567, 82, 64, "放大"),
+            (107, 638, 82, 64, "缩小"),
+            (108, 711, 82, 75, "复位"),
+            (109, 856, 17, 104, "返回工程"),
+            (111, 796, 82, 162, "下一图层"),
             (54, 124, 17, 64, "高级"),
             (1, 28, 119, 123, "记录 CSV"),
             (2, 160, 119, 136, "当前环境层"),
@@ -495,6 +626,10 @@ mod native {
             control(id, "BUTTON", label, x, y, w, 34, 0);
         }
         for (id, x, y, w, opts) in [
+            (113, 522, 401, 198, LOSSES),
+            (95, 42, 164, 202, SOURCES),
+            (96, 273, 164, 205, BY_SCORE),
+            (97, 505, 164, 204, SUBSETS),
             (93, 522, 474, 198, ALIGN),
             (89, 43, 474, 199, BALANCE),
             (90, 274, 474, 208, TUNE_SCORE),
@@ -522,6 +657,13 @@ mod native {
             }
         }
         for (id, x, y, w) in [
+            (112, 754, 163, 191),
+            (114, 754, 234, 191),
+            (115, 754, 401, 191),
+            (98, 742, 164, 196),
+            (99, 42, 243, 196),
+            (100, 42, 327, 893),
+            (101, 42, 406, 893),
             (44, 28, 587, 95),
             (45, 141, 587, 95),
             (46, 254, 587, 91),
@@ -647,8 +789,73 @@ mod native {
             1024,
             0,
         );
-        for id in 55..=93 {
+        control(94, "BUTTON", "集成成员与筛选", 548, 92, 186, 33, 0);
+        control(102, "BUTTON", "从已有结果重组并投影", 42, 518, 276, 40, 0);
+        control(103, "BUTTON", "清空筛选条件", 342, 518, 180, 40, 0);
+        for id in [100, 101] {
+            SendMessageW(
+                GetDlgItem(hwnd, id),
+                windows_sys::Win32::UI::Controls::EM_SETLIMITTEXT,
+                65534,
+                0,
+            );
+        }
+        control(
+            105,
+            "COMBOBOX",
+            "",
+            22,
+            85,
+            528,
+            435,
+            CBS_DROPDOWNLIST as u32 | WS_VSCROLL,
+        );
+        for id in [105, 106, 107, 108, 109, 111] {
             ShowWindow(GetDlgItem(hwnd, id), SW_HIDE);
+        }
+        for id in 55..=103 {
+            ShowWindow(GetDlgItem(hwnd, id), SW_HIDE);
+        }
+        control(116, "BUTTON", "ODMAP 研究信息", 747, 518, 189, 40, 0);
+        let selector = control(
+            117,
+            "COMBOBOX",
+            "",
+            42,
+            208,
+            585,
+            420,
+            CBS_DROPDOWNLIST as u32 | WS_VSCROLL,
+        );
+        for &(key, title) in protocol::FIELDS {
+            SendMessageW(
+                selector,
+                CB_ADDSTRING,
+                0,
+                wide(&format!("{key:02}   {title}")).as_ptr() as isize,
+            );
+        }
+        SendMessageW(selector, CB_SETCURSEL, 0, 0);
+        let edit = control(
+            118,
+            "EDIT",
+            "",
+            42,
+            301,
+            886,
+            194,
+            WS_VSCROLL | (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32,
+        );
+        SendMessageW(
+            edit,
+            windows_sys::Win32::UI::Controls::EM_SETLIMITTEXT,
+            8192,
+            0,
+        );
+        control(119, "BUTTON", "上一项", 657, 205, 129, 34, 0);
+        control(120, "BUTTON", "下一项", 798, 205, 129, 34, 0);
+        for i in 112..=120 {
+            ShowWindow(GetDlgItem(hwnd, i), SW_HIDE);
         }
         set_form(hwnd, &Project::default());
         update(hwnd)
@@ -723,11 +930,65 @@ mod native {
         panel(dc, 0, 0, 1100, 800, 0xf6f7f7);
         panel(dc, 0, 0, 1100, 68, 0x40331a);
         label(dc, 28, 15, 98, 46, 21, true, 0xffffff, "Sdmflow");
+        if let Some(browser) = &s.atlas {
+            browser.paint(dc);
+            EndPaint(hwnd, &ps);
+            return;
+        }
+        if s.reporting {
+            protocol::paint_editor(dc, &s.form);
+            EndPaint(hwnd, &ps);
+            return;
+        }
+        if s.assembly {
+            panel(dc, 16, 81, 956, 562, 0xffffff);
+            label(dc, 42, 94, 498, 34, 20, true, teal, "按校准任务选择模型");
+            for (x, y, name) in [
+                (42, 136, "纳入哪些拟合"),
+                (273, 136, "选择指标"),
+                (505, 136, "评分来源"),
+                (742, 136, "筛选阈值，可留空"),
+                (42, 215, "权重倍数，空为按比例"),
+            ] {
+                label(dc, x, y, 210, 24, 14, false, gray, name);
+            }
+            label(dc,270,208,650,72,15,false,gray,"默认保留各折模型。选择验证折或全部拟合后，按主页的分组方法另存集成结果。训练折之外的数据不用于确定分折阈值。");
+            label(
+                dc,
+                42,
+                295,
+                903,
+                28,
+                15,
+                false,
+                ink,
+                "成员编号，逗号分隔。留空选择全部。示例  PA1_RUN1_GLM, PA1_RUN3_SRE",
+            );
+            label(
+                dc,
+                42,
+                378,
+                903,
+                28,
+                15,
+                false,
+                ink,
+                r#"自定义分数表，仅在选择对应指标时使用。示例  {"PA1_RUN1_GLM":0.8,"PA1_RUN3_SRE":0.6}"#,
+            );
+            label(dc,42,452,890,56,14,false,gray,"优先验证集会对全数据拟合使用校准分数。按参考规则，SRE 不参与二元加权均值。筛选后没有可用模型时保留失败原因。");
+            label(dc,42,572,894,58,14,false,gray,"重组时先选择此前运行的 catalog.json 或 runs.json，再选择新的环境层或预测表。该操作只加载已有模型，不执行训练。");
+            EndPaint(hwnd, &ps);
+            return;
+        }
         if s.learning {
             panel(dc, 16, 81, 956, 541, 0xffffff);
             label(dc, 42, 95, 665, 30, 19, true, teal, "平滑、样条和最大熵");
             label(dc, 42, 271, 800, 30, 19, true, teal, "神经网络");
             for (x, y, title) in [
+                (754, 138, "丰度树内折数，0 关闭"),
+                (754, 207, "单变量曲线点数"),
+                (522, 375, "数值 DNN 损失"),
+                (754, 375, "双变量每轴点数"),
                 (43, 138, "GAM 平滑惩罚"),
                 (274, 138, "MARS 剪枝惩罚"),
                 (522, 138, "FDA 剪枝惩罚"),
@@ -902,7 +1163,7 @@ mod native {
                     18,
                     true,
                     teal,
-                    "表格预测已完成。逐行预测见 current 目录中的 predictions.csv。",
+                    "结果已生成。请打开结果目录查看逐行预测或各组投影。",
                 );
             } else {
                 let mut bmp = BITMAPINFO::default();
@@ -1064,9 +1325,15 @@ mod native {
         if APP.with(|a| a.borrow().task.is_some()) {
             return Ok(());
         }
+        if (104..=111).contains(&id) {
+            return maps::action(hwnd, id);
+        }
         if id == 92 {
             let defaults = Project::default();
             let vals = [
+                (112, "10".into()),
+                (114, "100".into()),
+                (115, "25".into()),
                 (77, defaults.parameters.smoothing.to_string()),
                 (78, defaults.parameters.mars_penalty.to_string()),
                 (79, defaults.parameters.fda_penalty.to_string()),
@@ -1084,48 +1351,150 @@ mod native {
             for (k, v) in vals {
                 SetWindowTextW(GetDlgItem(hwnd, k), wide(&v).as_ptr());
             }
+            SendMessageW(GetDlgItem(hwnd, 113), CB_SETCURSEL, 0, 0);
             SendMessageW(GetDlgItem(hwnd, 90), CB_SETCURSEL, 0, 0);
             return Ok(());
         }
-        if id == 54 || id == 76 {
-            let (advanced, learning) = APP.with(|a| {
+        if id == 103 {
+            for ctrl in 95..=97 {
+                SendMessageW(GetDlgItem(hwnd, ctrl), CB_SETCURSEL, 0, 0);
+            }
+            for ctrl in 98..=101 {
+                SetWindowTextW(GetDlgItem(hwnd, ctrl), wide("").as_ptr());
+            }
+            return Ok(());
+        }
+        if id == 102 {
+            let form = read_form(hwnd)?;
+            let files = choose(hwnd, 102);
+            let Some(file) = files.first() else {
+                return Ok(());
+            };
+            let source = file.parent().ok_or("索引路径无效")?.to_path_buf();
+            let paths = choose(hwnd, 2);
+            if paths.is_empty() {
+                return Ok(());
+            }
+            let output = source.with_file_name(format!(
+                "Sdmflow-Assembly-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|e| e.to_string())?
+                    .as_millis()
+            ));
+            command(hwnd, 54)?;
+            APP.with(|a| {
+                let mut s = a.borrow_mut();
+                s.result = None;
+                s.output = Some(output.clone());
+                s.progress = Progress::default();
+                let progress = s.progress.clone();
+                s.task = Some(std::thread::spawn(move || {
+                    sdmflow_desktop::project::reassemble(
+                        &source, &form, &paths, &output, &progress,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    Ok(Summary {
+                        presences: 0,
+                        background: 0,
+                        metrics: Default::default(),
+                        width: 0,
+                        height: 0,
+                        preview: vec![],
+                    })
+                }));
+            });
+            return Ok(());
+        }
+        if matches!(id, 117 | 119 | 120) {
+            protocol::select(hwnd, id);
+            return Ok(());
+        }
+        if id == 116 {
+            let show = APP.with(|a| {
+                let mut s = a.borrow_mut();
+                s.reporting = !s.reporting;
+                s.reporting
+            });
+            for i in (95..=103).chain([76, 94]) {
+                ShowWindow(GetDlgItem(hwnd, i), if show { SW_HIDE } else { SW_SHOW });
+            }
+            for i in 117..=120 {
+                ShowWindow(GetDlgItem(hwnd, i), if show { SW_SHOW } else { SW_HIDE });
+            }
+            SetWindowTextW(
+                GetDlgItem(hwnd, 116),
+                wide(if show {
+                    "返回集成设置"
+                } else {
+                    "ODMAP 研究信息"
+                })
+                .as_ptr(),
+            );
+            if show {
+                protocol::select(hwnd, 117);
+            }
+            return Ok(());
+        }
+        if matches!(id, 54 | 76 | 94) {
+            if APP.with(|a| a.borrow().reporting) {
+                command(hwnd, 116)?;
+            }
+            let (advanced, learning, assembly) = APP.with(|a| {
                 let mut s = a.borrow_mut();
                 if id == 54 {
                     s.advanced = !s.advanced;
                     s.learning = false;
+                    s.assembly = false;
+                } else if s.advanced && id == 76 {
+                    s.learning = !s.learning;
+                    s.assembly = false
                 } else if s.advanced {
-                    s.learning = !s.learning
+                    s.assembly = !s.assembly;
+                    s.learning = false
                 }
-                (s.advanced, s.learning)
+                (s.advanced, s.learning, s.assembly)
             });
-            for i in 1..=93 {
+            for i in (1..=103).chain(112..=116) {
                 if i == 54 {
                     continue;
                 }
-                let show = if i < 54 {
-                    !advanced
-                } else if i == 76 {
-                    advanced
-                } else if i < 76 {
-                    advanced && !learning
-                } else {
-                    learning
+                let show = match i {
+                    1..=53 => !advanced,
+                    76 | 94 => advanced,
+                    55..=75 => advanced && !learning && !assembly,
+                    77..=93 | 112..=115 => learning,
+                    _ => assembly,
                 };
                 ShowWindow(GetDlgItem(hwnd, i), if show { SW_SHOW } else { SW_HIDE });
             }
-            SetWindowTextW(
-                GetDlgItem(hwnd, 54),
-                wide(if advanced { "返回" } else { "高级" }).as_ptr(),
-            );
-            SetWindowTextW(
-                GetDlgItem(hwnd, 76),
-                wide(if learning {
-                    "公式与树参数"
-                } else {
-                    "其他模型与调参"
-                })
-                .as_ptr(),
-            );
+            for id in [104, 110] {
+                ShowWindow(
+                    GetDlgItem(hwnd, id),
+                    if advanced { SW_HIDE } else { SW_SHOW },
+                );
+            }
+            for (ctrl, name) in [
+                (54, if advanced { "返回" } else { "高级" }),
+                (
+                    76,
+                    if learning {
+                        "公式与树参数"
+                    } else {
+                        "其他模型与调参"
+                    },
+                ),
+                (
+                    94,
+                    if assembly {
+                        "公式与树参数"
+                    } else {
+                        "集成成员与筛选"
+                    },
+                ),
+            ] {
+                SetWindowTextW(GetDlgItem(hwnd, ctrl), wide(name).as_ptr());
+            }
             return Ok(());
         }
         if matches!(id, 49 | 50) {
@@ -1213,13 +1582,28 @@ mod native {
             }
             if id == 4 {
                 let p = Project::load(&files[0]).map_err(|e| e.to_string())?;
+                let dir = files[0].parent().ok_or("无效工程位置")?.to_owned();
+                let saved = if files[0]
+                    .file_name()
+                    .is_some_and(|n| n.eq_ignore_ascii_case("project.json"))
+                {
+                    sdmflow_desktop::project::restore(&dir).map_err(|e| e.to_string())?
+                } else {
+                    None
+                };
+                let ready = saved.is_some();
                 set_form(hwnd, &p);
                 APP.with(|a| {
                     let mut s = a.borrow_mut();
-                    s.result = None;
                     s.form = p;
+                    s.result = saved;
+                    s.output = ready.then_some(dir);
                 });
-                info("工程已载入，运行前请核对输入和设置。");
+                info(if ready {
+                    "已恢复上次完成的结果。更改设置后需要重新建模。"
+                } else {
+                    "工程已载入，运行前请核对输入和设置。"
+                });
             } else if id == 5 {
                 let p = read_form(hwnd)?;
                 if p.observations.as_os_str().is_empty()
@@ -1327,19 +1711,54 @@ mod native {
         }
         update(hwnd)
     }
+    unsafe fn invalidate_results(hwnd: HWND) {
+        let changed = APP.with(|a| {
+            let Ok(mut s) = a.try_borrow_mut() else {
+                return false;
+            };
+            if s.task.is_some() || s.result.is_none() {
+                return false;
+            }
+            s.result = None;
+            s.output = None;
+            s.status = "设置已变更，请重新运行。已有文件仍保留在原结果目录。".into();
+            true
+        });
+        if changed {
+            update(hwnd)
+        }
+    }
     unsafe fn update(hwnd: HWND) {
         let busy = APP.with(|a| a.borrow().task.is_some());
         let ready = APP.with(|app| {
             let s = app.borrow();
             s.result.is_some() && s.output.is_some()
         });
-        for id in 1..=93 {
+        for id in 1..=120 {
             let c = GetDlgItem(hwnd, id);
             if !c.is_null() {
                 EnableWindow(
                     c,
-                    if matches!(id, 49 | 50) {
-                        (ready && !busy) as i32
+                    if matches!(id, 49 | 50 | 104) {
+                        (ready
+                            && !busy
+                            && APP.with(|a| {
+                                let s = a.borrow();
+                                let Some(path) = s.output.as_ref() else {
+                                    return false;
+                                };
+                                match id {
+                                    50 => {
+                                        path.join("report.html").is_file()
+                                            || path.join("runs.json").is_file()
+                                    }
+                                    104 => {
+                                        s.result.as_ref().is_some_and(|r| r.width != 0)
+                                            || path.join("ensembles").is_dir()
+                                    }
+                                    _ => true,
+                                }
+                            })) as i32
                     } else if id == 10 {
                         busy as i32
                     } else {
@@ -1354,7 +1773,28 @@ mod native {
     unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         match msg {
             WM_PAINT => APP.with(|a| paint(hwnd, &a.borrow())),
+            WM_MOUSEWHEEL | WM_LBUTTONUP | WM_LBUTTONDOWN | WM_MOUSEMOVE
+                if APP.with(|a| a.borrow().atlas.is_some()) =>
+            {
+                maps::on_mouse(hwnd, msg, w, l)
+            }
+            WM_COMMAND if w >> 16 == CBN_SELCHANGE as usize && w & 65535 == 117 => apply(hwnd, 117),
+            WM_COMMAND if w >> 16 == EN_CHANGE as usize && w & 65535 == 118 => protocol::edit(hwnd),
+            WM_COMMAND if w >> 16 == CBN_SELCHANGE as usize && w & 65535 == 105 => apply(hwnd, 105),
+            WM_COMMAND
+                if (w >> 16 == EN_CHANGE as usize
+                    || w >> 16 == CBN_SELCHANGE as usize
+                    || w >> 16 == 0)
+                    && matches!(w&65535,11..=47|53|55..=75|77..=93|95..=101|103|112..=115)
+                    && w & 65535 != 11 =>
+            {
+                invalidate_results(hwnd);
+                if w >> 16 == 0 {
+                    apply(hwnd, w & 65535)
+                }
+            }
             WM_COMMAND if w >> 16 == CBN_SELCHANGE as usize && w & 65535 == 11 => {
+                invalidate_results(hwnd);
                 let idx = SendMessageW(GetDlgItem(hwnd, 11), CB_GETCURSEL, 0, 0) as usize;
                 let binary = idx < 2;
                 let factor = idx == 5 || idx == 6;
@@ -1419,6 +1859,9 @@ mod native {
             WM_TIMER => {
                 let changed = APP.with(|a| {
                     let mut s = a.borrow_mut();
+                    if let Some(browser) = s.atlas.as_mut() {
+                        return browser.poll();
+                    }
                     if !s.task.as_ref().is_some_and(|task| task.is_finished()) {
                         if s.task.is_some() {
                             let status = s.progress.current();
@@ -1536,6 +1979,57 @@ mod native {
             }
             let original = read_form(hwnd).unwrap();
             assert_eq!(original.alignment, "strict");
+            assert_eq!(original.member_source, "full");
+            let mut chosen = original.clone();
+            chosen.selection_metric = Some("TSS".into());
+            chosen.selection_dataset = "validation".into();
+            chosen.member_source = "folds".into();
+            chosen.score_threshold = Some(0.7);
+            chosen.tree.cta_xval = 5;
+            chosen.parameters.regression_loss = "mse".into();
+            chosen.curve_points = 33;
+            chosen.surface_points = 17;
+            chosen.odmap.insert(1, "高山样地".into());
+            chosen.weight_decay = Some(1.6);
+            chosen.chosen_members = vec!["PA1_RUN2_GLM".into()];
+            set_form(hwnd, &chosen);
+            let read = read_form(hwnd).unwrap();
+            assert_eq!(read.member_source, "folds");
+            assert_eq!(read.score_threshold, Some(0.7));
+            assert_eq!(read.tree.cta_xval, 5);
+            assert_eq!(read.parameters.regression_loss, "mse");
+            assert_eq!((read.curve_points, read.surface_points), (33, 17));
+            assert_eq!(read.odmap, chosen.odmap);
+            assert_eq!(read.weight_decay, Some(1.6));
+            assert_eq!(read.selection_metric, chosen.selection_metric);
+            assert_eq!(read.chosen_members, chosen.chosen_members);
+            set_form(hwnd, &original);
+            SendMessageW(hwnd, WM_COMMAND, 54, 0);
+            SendMessageW(hwnd, WM_COMMAND, 94, 0);
+            assert!(APP.with(|a| a.borrow().assembly));
+            SendMessageW(hwnd, WM_COMMAND, 116, 0);
+            assert_eq!(SendMessageW(GetDlgItem(hwnd, 117), CB_GETCOUNT, 0, 0), 41);
+            SendMessageW(
+                GetDlgItem(hwnd, 118),
+                windows_sys::Win32::UI::Controls::EM_REPLACESEL,
+                1,
+                wide("样地研究").as_ptr() as isize,
+            );
+            SendMessageW(hwnd, WM_COMMAND, 120, 0);
+            SendMessageW(
+                GetDlgItem(hwnd, 118),
+                windows_sys::Win32::UI::Controls::EM_REPLACESEL,
+                1,
+                wide("研究组").as_ptr() as isize,
+            );
+            SendMessageW(hwnd, WM_COMMAND, 119, 0);
+            let edited = read_form(hwnd).unwrap();
+            assert_eq!(edited.odmap[&1], "样地研究");
+            assert_eq!(edited.odmap[&2], "研究组");
+            SendMessageW(hwnd, WM_COMMAND, 116, 0);
+            set_form(hwnd, &original);
+            SendMessageW(hwnd, WM_COMMAND, 54, 0);
+            assert!(!APP.with(|a| a.borrow().assembly));
             assert_eq!(original.folds, 5);
             assert_eq!(original.pa_repetitions, 1);
             assert_eq!(original.cv_repetitions, 1);
@@ -1545,7 +2039,7 @@ mod native {
             assert_eq!(original.parameters.dnn_layers, vec![16, 8]);
             assert_eq!(original.parameters.maxent_iterations, 500);
             assert!(original.grid.is_empty());
-            for id in 54..=93 {
+            for id in 54..=103 {
                 assert!(!GetDlgItem(hwnd, id).is_null());
             }
             SendMessageW(hwnd, WM_COMMAND, 54, 0);
@@ -1613,6 +2107,66 @@ mod native {
             });
             assert_eq!(std::fs::read_to_string(&source).unwrap(), rows);
             SendMessageW(hwnd, WM_PAINT, 0, 0);
+            assert!(sdmflow_desktop::project::restore(
+                &APP.with(|a| a.borrow().output.clone().unwrap())
+            )
+            .unwrap()
+            .is_some());
+            for id in 104..=111 {
+                assert!(!GetDlgItem(hwnd, id).is_null());
+            }
+            for id in 95..=103 {
+                assert!(!GetDlgItem(hwnd, id).is_null());
+            }
+            SetWindowTextW(GetDlgItem(hwnd, 19), wide("729").as_ptr());
+            SendMessageW(hwnd, WM_COMMAND, ((EN_CHANGE as usize) << 16) | 19, 0);
+            assert!(APP.with(|app| app.borrow().result.is_none()));
+            let file = temp.path().join("raster");
+            std::fs::create_dir(&file).unwrap();
+            {
+                let mut enc = tiff::encoder::TiffEncoder::new(
+                    std::fs::File::create(file.join("probability.tif")).unwrap(),
+                )
+                .unwrap();
+                let mut layer = enc
+                    .new_image::<tiff::encoder::colortype::Gray32Float>(6, 4)
+                    .unwrap();
+                use tiff::tags::Tag;
+                layer
+                    .encoder()
+                    .write_tag(Tag::ModelPixelScaleTag, &[1., 1., 0.][..])
+                    .unwrap();
+                layer
+                    .encoder()
+                    .write_tag(Tag::ModelTiepointTag, &[0., 0., 0., 100., 4., 0.][..])
+                    .unwrap();
+                layer
+                    .encoder()
+                    .write_tag(
+                        Tag::GeoKeyDirectoryTag,
+                        &[
+                            1u16, 1, 0, 3, 1024, 0, 1, 2, 1025, 0, 1, 1, 2048, 0, 1, 4326,
+                        ][..],
+                    )
+                    .unwrap();
+                layer.write_data(&[0.4f32; 24]).unwrap();
+            }
+            std::fs::write(file.join("layers.json"), r#"{"outputs":["probability"]}"#).unwrap();
+            APP.with(|a| a.borrow_mut().output = Some(file));
+            SendMessageW(hwnd, WM_COMMAND, 104, 0);
+            assert!(APP.with(|a| a.borrow().atlas.is_some()));
+            SendMessageW(hwnd, WM_COMMAND, 106, 0);
+            let started = std::time::Instant::now();
+            while !APP.with(|a| a.borrow().atlas.as_ref().is_some_and(|m| m.is_ready()))
+                && started.elapsed().as_secs() < 6
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                SendMessageW(hwnd, WM_TIMER, 1, 0);
+            }
+            assert!(APP.with(|a| a.borrow().atlas.as_ref().unwrap().is_ready()));
+            SendMessageW(hwnd, WM_PAINT, 0, 0);
+            SendMessageW(hwnd, WM_COMMAND, 109, 0);
+            assert!(APP.with(|a| a.borrow().atlas.is_none()));
             DestroyWindow(hwnd);
             DeleteObject(font);
             return;

@@ -31,6 +31,9 @@ for i in range(4):
         wd=out/f"{key}{i}"
         wd.mkdir()
         env={**os.environ,"OMP_NUM_THREADS":"1","OPENBLAS_NUM_THREADS":"1","MKL_NUM_THREADS":"1"}
+        temp=wd/"scratch"
+        temp.mkdir()
+        env.update(TEMP=str(temp),TMP=str(temp),TMPDIR=str(temp))
         if key=='R':
             cmd=[str(rscript),'--vanilla',str(script),str(base),str(wd)]
         else:
@@ -43,10 +46,22 @@ for i in range(4):
             mem.cb=c.sizeof(mem)
             io=IO()
             peak=0
+            scratch_peak=0
+            sampled=t-.025
             while True:
                 handle=w.HANDLE(int(p._handle))
                 if ps.GetProcessMemoryInfo(handle,c.byref(mem),c.sizeof(mem)):peak=max(peak,mem.peak)
                 if not kernel.GetProcessIoCounters(handle,c.byref(io)):raise c.WinError(c.get_last_error())
+                if time.perf_counter()-sampled>=.025:
+                    sampled=time.perf_counter()
+                    used=0
+                    for file in temp.rglob("*"):
+                        try:
+                            if file.is_file():
+                                used+=file.stat().st_size
+                        except FileNotFoundError:
+                            continue
+                    scratch_peak=max(scratch_peak,used)
                 if p.poll() is not None:break
                 if time.perf_counter()-t>1200:
                     p.kill()
@@ -58,7 +73,7 @@ for i in range(4):
         target=wd/"future-pred.csv" if key=="R" else wd/"result/future/probability.tif"
         assert target.is_file() and target.stat().st_size>0
         size=sum(file.stat().st_size for file in wd.rglob("*") if file.is_file())
-        row=dict(run=i,engine=key,elapsed_s=elapsed,peak_working_set=peak,read_bytes=io.read_bytes,write_bytes=io.write_bytes,disk_at_exit=size)
+        row=dict(run=i,engine=key,elapsed_s=elapsed,peak_working_set=peak,read_bytes=io.read_bytes,write_bytes=io.write_bytes,disk_at_exit=size,sampled_temp_peak=scratch_peak)
         print(row,flush=True)
         data.append(row)
         with (out/"observations.csv").open("w",newline="") as f:
