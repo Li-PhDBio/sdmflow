@@ -66,7 +66,7 @@ impl Default for CvConfig {
             k_folds: 5,
             block_size_m: 200_000.0, // 200 km
             hexagon: true,
-            buffer_m: 100_000.0,     // 100 km
+            buffer_m: 100_000.0,       // 100 km
             autocor_range_m: 50_000.0, // 50 km
             scale: true,
             iteration: 100,
@@ -174,7 +174,10 @@ pub fn random_kfold(records: &[CvRecord], config: &CvConfig) -> (Vec<FoldAssignm
 
 // ── Spatial block k-fold ───────────────────────────────────────────────────────
 
-pub fn spatial_block_kfold(records: &[CvRecord], config: &CvConfig) -> (Vec<FoldAssignment>, CvReport) {
+pub fn spatial_block_kfold(
+    records: &[CvRecord],
+    config: &CvConfig,
+) -> (Vec<FoldAssignment>, CvReport) {
     let block_size_deg = config.block_size_m / 111_325.0;
 
     // Assign records to blocks
@@ -192,7 +195,8 @@ pub fn spatial_block_kfold(records: &[CvRecord], config: &CvConfig) -> (Vec<Fold
     seed_shuffle(&mut blocks, config.seed);
 
     let k = config.k_folds as usize;
-    let best_assignment = find_balanced_fold_assignment(&blocks, &block_map, k, config.iteration, config.seed);
+    let best_assignment =
+        find_balanced_fold_assignment(&blocks, &block_map, k, config.iteration, config.seed);
 
     let mut assignments = Vec::new();
     let mut fold_counts = vec![0u64; k];
@@ -281,7 +285,11 @@ pub fn cluster_environmental(
     env_values: &[Vec<f64>],
     config: &CvConfig,
 ) -> (Vec<FoldAssignment>, CvReport) {
-    assert_eq!(records.len(), env_values.len(), "records and env_values must have same length");
+    assert_eq!(
+        records.len(),
+        env_values.len(),
+        "records and env_values must have same length"
+    );
 
     let k = config.k_folds as usize;
 
@@ -343,7 +351,12 @@ pub fn buffer_loo(records: &[CvRecord], config: &CvConfig) -> (Vec<FoldAssignmen
 
         let mut train_count = 0u64;
         for j in 0..n {
-            let d = haversine_km(test_lon, test_lat, records[j].longitude, records[j].latitude);
+            let d = haversine_km(
+                test_lon,
+                test_lat,
+                records[j].longitude,
+                records[j].latitude,
+            );
             let d_deg = d * 1000.0 / 111_325.0;
             if d_deg > buffer_deg || i == j {
                 // This point is in the training set for fold i
@@ -402,7 +415,12 @@ pub fn nndm_loo(records: &[CvRecord], config: &CvConfig) -> (Vec<FoldAssignment>
             if i == j {
                 continue;
             }
-            let d_km = haversine_km(test_lon, test_lat, records[j].longitude, records[j].latitude);
+            let d_km = haversine_km(
+                test_lon,
+                test_lat,
+                records[j].longitude,
+                records[j].latitude,
+            );
             let d_m = d_km * 1000.0;
             if d_m > phi_m {
                 train_count += 1;
@@ -469,8 +487,10 @@ pub fn estimate_autocor_range(records: &[CvRecord], response: &[f64], n_bins: us
             }
 
             let d_km = haversine_km(
-                records[i].longitude, records[i].latitude,
-                records[j].longitude, records[j].latitude,
+                records[i].longitude,
+                records[i].latitude,
+                records[j].longitude,
+                records[j].latitude,
             );
             let d_m = d_km * 1000.0;
             let gamma = 0.5 * (response[i] - response[j]).powi(2);
@@ -503,7 +523,10 @@ pub fn estimate_autocor_range(records: &[CvRecord], response: &[f64], n_bins: us
     let mut bin_means = Vec::new();
     for i in 0..n_bins {
         if bin_counts[i] > 0 {
-            bin_means.push((i as f64 * bin_width + bin_width / 2.0, bin_sums[i] / bin_counts[i] as f64));
+            bin_means.push((
+                i as f64 * bin_width + bin_width / 2.0,
+                bin_sums[i] / bin_counts[i] as f64,
+            ));
         }
     }
 
@@ -514,7 +537,11 @@ pub fn estimate_autocor_range(records: &[CvRecord], response: &[f64], n_bins: us
     // Estimate range: find where semivariance reaches 95% of sill
     // Sill = variance of response
     let mean_response: f64 = response.iter().sum::<f64>() / n as f64;
-    let sill: f64 = response.iter().map(|v| (v - mean_response).powi(2)).sum::<f64>() / n as f64;
+    let sill: f64 = response
+        .iter()
+        .map(|v| (v - mean_response).powi(2))
+        .sum::<f64>()
+        / n as f64;
 
     if sill <= 0.0 {
         return 50_000.0;
@@ -656,7 +683,13 @@ fn kmeans(points: &[[f64; 2]], k: usize, max_iter: usize, nstart: usize, seed: u
 
 /// K-means for N-dimensional data.
 #[allow(clippy::needless_range_loop)]
-fn kmeans_nd(points: &[Vec<f64>], k: usize, max_iter: usize, nstart: usize, seed: u64) -> Vec<usize> {
+fn kmeans_nd(
+    points: &[Vec<f64>],
+    k: usize,
+    max_iter: usize,
+    nstart: usize,
+    seed: u64,
+) -> Vec<usize> {
     let n = points.len();
     if n == 0 || k == 0 {
         return vec![];
@@ -860,7 +893,10 @@ fn check_spatial_leakage(
     let mut fold_records: std::collections::HashMap<u32, Vec<usize>> =
         std::collections::HashMap::new();
     for a in assignments {
-        fold_records.entry(a.fold_id).or_default().push(a.record_index as usize);
+        fold_records
+            .entry(a.fold_id)
+            .or_default()
+            .push(a.record_index as usize);
     }
 
     let mut details = Vec::new();
@@ -958,7 +994,11 @@ mod tests {
     use super::*;
 
     fn make_cv_rec(idx: u64, lon: f64, lat: f64) -> CvRecord {
-        CvRecord { index: idx, longitude: lon, latitude: lat }
+        CvRecord {
+            index: idx,
+            longitude: lon,
+            latitude: lat,
+        }
     }
 
     // -- Basic CV tests --
@@ -968,7 +1008,10 @@ mod tests {
         let records: Vec<CvRecord> = (0..100)
             .map(|i| make_cv_rec(i, -73.0 + (i as f64) * 0.1, 4.0 + (i as f64) * 0.1))
             .collect();
-        let config = CvConfig { k_folds: 5, ..Default::default() };
+        let config = CvConfig {
+            k_folds: 5,
+            ..Default::default()
+        };
         let (assignments, report) = random_kfold(&records, &config);
         assert_eq!(assignments.len(), 100);
         assert_eq!(report.k_folds, 5);
@@ -1001,7 +1044,10 @@ mod tests {
             make_cv_rec(4, -70.1, 7.1),
             make_cv_rec(5, -70.2, 7.2),
         ];
-        let config = CvConfig { k_folds: 2, ..Default::default() };
+        let config = CvConfig {
+            k_folds: 2,
+            ..Default::default()
+        };
         let (assignments, report) = cluster_spatial(&records, &config);
         assert_eq!(assignments.len(), 6);
         assert_eq!(report.k_folds, 2);
@@ -1025,7 +1071,11 @@ mod tests {
             vec![20.0, 500.0],
             vec![20.1, 501.0],
         ];
-        let config = CvConfig { k_folds: 2, scale: true, ..Default::default() };
+        let config = CvConfig {
+            k_folds: 2,
+            scale: true,
+            ..Default::default()
+        };
         let (assignments, report) = cluster_environmental(&records, &env_values, &config);
         assert_eq!(assignments.len(), 4);
         assert_eq!(report.k_folds, 2);
@@ -1040,7 +1090,10 @@ mod tests {
             make_cv_rec(1, -74.0, 5.0),
             make_cv_rec(2, -75.0, 6.0),
         ];
-        let config = CvConfig { buffer_m: 50_000.0, ..Default::default() };
+        let config = CvConfig {
+            buffer_m: 50_000.0,
+            ..Default::default()
+        };
         let (assignments, report) = buffer_loo(&records, &config);
         assert_eq!(assignments.len(), 3);
         assert_eq!(report.k_folds, 3); // LOO = n folds
@@ -1089,10 +1142,22 @@ mod tests {
         assert_eq!(cv_report.k_folds, 3);
 
         // Compute M
-        let lon_min = presences.iter().map(|r| r.longitude).fold(f64::INFINITY, f64::min);
-        let lon_max = presences.iter().map(|r| r.longitude).fold(f64::NEG_INFINITY, f64::max);
-        let lat_min = presences.iter().map(|r| r.latitude).fold(f64::INFINITY, f64::min);
-        let lat_max = presences.iter().map(|r| r.latitude).fold(f64::NEG_INFINITY, f64::max);
+        let lon_min = presences
+            .iter()
+            .map(|r| r.longitude)
+            .fold(f64::INFINITY, f64::min);
+        let lon_max = presences
+            .iter()
+            .map(|r| r.longitude)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let lat_min = presences
+            .iter()
+            .map(|r| r.latitude)
+            .fold(f64::INFINITY, f64::min);
+        let lat_max = presences
+            .iter()
+            .map(|r| r.latitude)
+            .fold(f64::NEG_INFINITY, f64::max);
         let buffer_deg = 0.5;
         let m_extent = pa::StudyAreaExtent {
             xmin: lon_min - buffer_deg,
@@ -1102,7 +1167,11 @@ mod tests {
         };
 
         // Generate background within M
-        let pa_config = pa::PaConfig { n_points: 500, seed: 42, ..Default::default() };
+        let pa_config = pa::PaConfig {
+            n_points: 500,
+            seed: 42,
+            ..Default::default()
+        };
         let (bg_points, _) = pa::generate_random(&m_extent, &pa_config);
 
         assert_eq!(bg_points.len(), 500);
@@ -1118,11 +1187,17 @@ mod tests {
             .map(|i| make_cv_rec(i, -75.0 + (i as f64) * 0.1, 2.0 + (i as f64) * 0.1))
             .collect();
 
-        let cv_config = CvConfig { k_folds: 5, ..Default::default() };
+        let cv_config = CvConfig {
+            k_folds: 5,
+            ..Default::default()
+        };
         let (assignments, _) = cluster_spatial(&presences, &cv_config);
 
         let m_extent = pa::StudyAreaExtent {
-            xmin: -76.0, ymin: 1.0, xmax: -70.0, ymax: 7.0,
+            xmin: -76.0,
+            ymin: 1.0,
+            xmax: -70.0,
+            ymax: 7.0,
         };
 
         // Build cluster → presence mapping
@@ -1130,15 +1205,32 @@ mod tests {
             std::collections::HashMap::new();
         for a in &assignments {
             let rec = &presences[a.record_index as usize];
-            cluster_presences.entry(a.fold_id).or_default().push((rec.longitude, rec.latitude));
+            cluster_presences
+                .entry(a.fold_id)
+                .or_default()
+                .push((rec.longitude, rec.latitude));
         }
 
         for (cluster_id, cps) in &cluster_presences {
-            if cps.is_empty() { continue; }
-            let c_lon_min = cps.iter().map(|(lon, _)| *lon).fold(f64::INFINITY, f64::min);
-            let c_lon_max = cps.iter().map(|(lon, _)| *lon).fold(f64::NEG_INFINITY, f64::max);
-            let c_lat_min = cps.iter().map(|(_, lat)| *lat).fold(f64::INFINITY, f64::min);
-            let c_lat_max = cps.iter().map(|(_, lat)| *lat).fold(f64::NEG_INFINITY, f64::max);
+            if cps.is_empty() {
+                continue;
+            }
+            let c_lon_min = cps
+                .iter()
+                .map(|(lon, _)| *lon)
+                .fold(f64::INFINITY, f64::min);
+            let c_lon_max = cps
+                .iter()
+                .map(|(lon, _)| *lon)
+                .fold(f64::NEG_INFINITY, f64::max);
+            let c_lat_min = cps
+                .iter()
+                .map(|(_, lat)| *lat)
+                .fold(f64::INFINITY, f64::min);
+            let c_lat_max = cps
+                .iter()
+                .map(|(_, lat)| *lat)
+                .fold(f64::NEG_INFINITY, f64::max);
 
             let cluster_extent = pa::StudyAreaExtent {
                 xmin: c_lon_min.max(m_extent.xmin),
@@ -1146,27 +1238,58 @@ mod tests {
                 xmax: c_lon_max.min(m_extent.xmax),
                 ymax: c_lat_max.min(m_extent.ymax),
             };
-            if cluster_extent.xmin >= cluster_extent.xmax || cluster_extent.ymin >= cluster_extent.ymax {
+            if cluster_extent.xmin >= cluster_extent.xmax
+                || cluster_extent.ymin >= cluster_extent.ymax
+            {
                 continue;
             }
 
-            let pa_config = pa::PaConfig { n_points: 20, seed: 42 + *cluster_id as u64, ..Default::default() };
+            let pa_config = pa::PaConfig {
+                n_points: 20,
+                seed: 42 + *cluster_id as u64,
+                ..Default::default()
+            };
             let (bg, _) = pa::generate_random(&cluster_extent, &pa_config);
 
             for p in &bg {
-                assert!(p.longitude >= m_extent.xmin && p.longitude <= m_extent.xmax,
-                    "Cluster {} BG lon {} outside M", cluster_id, p.longitude);
-                assert!(p.latitude >= m_extent.ymin && p.latitude <= m_extent.ymax,
-                    "Cluster {} BG lat {} outside M", cluster_id, p.latitude);
+                assert!(
+                    p.longitude >= m_extent.xmin && p.longitude <= m_extent.xmax,
+                    "Cluster {} BG lon {} outside M",
+                    cluster_id,
+                    p.longitude
+                );
+                assert!(
+                    p.latitude >= m_extent.ymin && p.latitude <= m_extent.ymax,
+                    "Cluster {} BG lat {} outside M",
+                    cluster_id,
+                    p.latitude
+                );
             }
         }
     }
 
     #[test]
     fn test_disk_background_within_m() {
-        let presences = vec![(-73.0, 4.0), (-73.5, 4.5), (-72.0, 5.0), (-71.5, 5.5), (-74.0, 3.5)];
-        let m_extent = pa::StudyAreaExtent { xmin: -76.0, ymin: 2.0, xmax: -70.0, ymax: 7.0 };
-        let config = pa::PaConfig { strategy: pa::PaStrategy::Disk, n_points: 200, disk_buffer_km: 50.0, seed: 42, ..Default::default() };
+        let presences = vec![
+            (-73.0, 4.0),
+            (-73.5, 4.5),
+            (-72.0, 5.0),
+            (-71.5, 5.5),
+            (-74.0, 3.5),
+        ];
+        let m_extent = pa::StudyAreaExtent {
+            xmin: -76.0,
+            ymin: 2.0,
+            xmax: -70.0,
+            ymax: 7.0,
+        };
+        let config = pa::PaConfig {
+            strategy: pa::PaStrategy::Disk,
+            n_points: 200,
+            disk_buffer_km: 50.0,
+            seed: 42,
+            ..Default::default()
+        };
         let (bg_points, _) = pa::generate_disk(&presences, &m_extent, &config);
         for p in &bg_points {
             assert!(p.longitude >= m_extent.xmin && p.longitude <= m_extent.xmax);
@@ -1176,8 +1299,18 @@ mod tests {
 
     #[test]
     fn test_stratified_background_within_m() {
-        let m_extent = pa::StudyAreaExtent { xmin: -80.0, ymin: 0.0, xmax: -60.0, ymax: 10.0 };
-        let config = pa::PaConfig { strategy: pa::PaStrategy::SpatialStratified, n_points: 300, seed: 42, ..Default::default() };
+        let m_extent = pa::StudyAreaExtent {
+            xmin: -80.0,
+            ymin: 0.0,
+            xmax: -60.0,
+            ymax: 10.0,
+        };
+        let config = pa::PaConfig {
+            strategy: pa::PaStrategy::SpatialStratified,
+            n_points: 300,
+            seed: 42,
+            ..Default::default()
+        };
         let (bg_points, _) = pa::generate_spatial_stratified(&m_extent, &config, 6, 5);
         assert_eq!(bg_points.len(), 300);
         for p in &bg_points {
@@ -1189,22 +1322,49 @@ mod tests {
     #[test]
     fn test_leakage_detected_for_close_points() {
         let presences = vec![
-            CvRecord { index: 0, longitude: -73.000, latitude: 4.000 },
-            CvRecord { index: 1, longitude: -73.001, latitude: 4.001 },
+            CvRecord {
+                index: 0,
+                longitude: -73.000,
+                latitude: 4.000,
+            },
+            CvRecord {
+                index: 1,
+                longitude: -73.001,
+                latitude: 4.001,
+            },
         ];
-        let (_, report) = buffer_loo(&presences, &CvConfig { buffer_m: 1000.0, ..Default::default() });
+        let (_, report) = buffer_loo(
+            &presences,
+            &CvConfig {
+                buffer_m: 1000.0,
+                ..Default::default()
+            },
+        );
         assert!(report.leakage_detected);
     }
 
     #[test]
     fn test_no_leakage_for_far_points() {
         let presences = vec![
-            CvRecord { index: 0, longitude: -80.0, latitude: 0.0 },
-            CvRecord { index: 1, longitude: -70.0, latitude: 10.0 },
+            CvRecord {
+                index: 0,
+                longitude: -80.0,
+                latitude: 0.0,
+            },
+            CvRecord {
+                index: 1,
+                longitude: -70.0,
+                latitude: 10.0,
+            },
         ];
-        let (_, report) = spatial_block_kfold(&presences, &CvConfig {
-            block_size_m: 500_000.0, k_folds: 2, ..Default::default()
-        });
+        let (_, report) = spatial_block_kfold(
+            &presences,
+            &CvConfig {
+                block_size_m: 500_000.0,
+                k_folds: 2,
+                ..Default::default()
+            },
+        );
         assert!(!report.leakage_detected);
     }
 
@@ -1218,10 +1378,22 @@ mod tests {
 
     /// Helper: compute M from presence points + buffer in degrees.
     fn compute_m(presences: &[CvRecord], buffer_deg: f64) -> pa::StudyAreaExtent {
-        let lon_min = presences.iter().map(|r| r.longitude).fold(f64::INFINITY, f64::min);
-        let lon_max = presences.iter().map(|r| r.longitude).fold(f64::NEG_INFINITY, f64::max);
-        let lat_min = presences.iter().map(|r| r.latitude).fold(f64::INFINITY, f64::min);
-        let lat_max = presences.iter().map(|r| r.latitude).fold(f64::NEG_INFINITY, f64::max);
+        let lon_min = presences
+            .iter()
+            .map(|r| r.longitude)
+            .fold(f64::INFINITY, f64::min);
+        let lon_max = presences
+            .iter()
+            .map(|r| r.longitude)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let lat_min = presences
+            .iter()
+            .map(|r| r.latitude)
+            .fold(f64::INFINITY, f64::min);
+        let lat_max = presences
+            .iter()
+            .map(|r| r.latitude)
+            .fold(f64::NEG_INFINITY, f64::max);
         pa::StudyAreaExtent {
             xmin: lon_min - buffer_deg,
             ymin: lat_min - buffer_deg,
@@ -1234,11 +1406,19 @@ mod tests {
     fn assert_in_m(p: &pa::BackgroundPoint, m: &pa::StudyAreaExtent, label: &str) {
         assert!(
             p.longitude >= m.xmin && p.longitude <= m.xmax,
-            "{}: lon {} outside M [{}, {}]", label, p.longitude, m.xmin, m.xmax
+            "{}: lon {} outside M [{}, {}]",
+            label,
+            p.longitude,
+            m.xmin,
+            m.xmax
         );
         assert!(
             p.latitude >= m.ymin && p.latitude <= m.ymax,
-            "{}: lat {} outside M [{}, {}]", label, p.latitude, m.ymin, m.ymax
+            "{}: lat {} outside M [{}, {}]",
+            label,
+            p.latitude,
+            m.ymin,
+            m.ymax
         );
     }
 
@@ -1246,11 +1426,19 @@ mod tests {
     fn assert_record_in_m(r: &CvRecord, m: &pa::StudyAreaExtent, label: &str) {
         assert!(
             r.longitude >= m.xmin && r.longitude <= m.xmax,
-            "{}: lon {} outside M [{}, {}]", label, r.longitude, m.xmin, m.xmax
+            "{}: lon {} outside M [{}, {}]",
+            label,
+            r.longitude,
+            m.xmin,
+            m.xmax
         );
         assert!(
             r.latitude >= m.ymin && r.latitude <= m.ymax,
-            "{}: lat {} outside M [{}, {}]", label, r.latitude, m.ymin, m.ymax
+            "{}: lat {} outside M [{}, {}]",
+            label,
+            r.latitude,
+            m.ymin,
+            m.ymax
         );
     }
 
@@ -1302,22 +1490,25 @@ mod tests {
 
             // All records assigned
             assert_eq!(
-                assignments.len(), presences.len(),
-                "{:?}: not all records assigned", strategy
+                assignments.len(),
+                presences.len(),
+                "{:?}: not all records assigned",
+                strategy
             );
 
             // All assigned records are within M
             for a in &assignments {
                 let rec = &presences[a.record_index as usize];
-                assert_record_in_m(rec, &m, &format!("{:?} record {}", strategy, a.record_index));
+                assert_record_in_m(
+                    rec,
+                    &m,
+                    &format!("{:?} record {}", strategy, a.record_index),
+                );
             }
 
             // All folds have records
             for (i, count) in report.records_per_fold.iter().enumerate() {
-                assert!(
-                    *count > 0,
-                    "{:?}: fold {} has 0 records", strategy, i
-                );
+                assert!(*count > 0, "{:?}: fold {} has 0 records", strategy, i);
             }
         }
 
@@ -1338,7 +1529,10 @@ mod tests {
         }
 
         // Disk
-        let presences_xy: Vec<(f64, f64)> = presences.iter().map(|r| (r.longitude, r.latitude)).collect();
+        let presences_xy: Vec<(f64, f64)> = presences
+            .iter()
+            .map(|r| (r.longitude, r.latitude))
+            .collect();
         let pa_config_disk = pa::PaConfig {
             strategy: pa::PaStrategy::Disk,
             n_points: n_bg,
@@ -1378,17 +1572,34 @@ mod tests {
             std::collections::HashMap::new();
         for a in &assignments {
             let rec = &presences[a.record_index as usize];
-            cluster_points.entry(a.fold_id).or_default().push((rec.longitude, rec.latitude));
+            cluster_points
+                .entry(a.fold_id)
+                .or_default()
+                .push((rec.longitude, rec.latitude));
         }
 
         for (cluster_id, cps) in &cluster_points {
-            if cps.is_empty() { continue; }
+            if cps.is_empty() {
+                continue;
+            }
 
             // Cluster extent ∩ M
-            let c_lon_min = cps.iter().map(|(lon, _)| *lon).fold(f64::INFINITY, f64::min);
-            let c_lon_max = cps.iter().map(|(lon, _)| *lon).fold(f64::NEG_INFINITY, f64::max);
-            let c_lat_min = cps.iter().map(|(_, lat)| *lat).fold(f64::INFINITY, f64::min);
-            let c_lat_max = cps.iter().map(|(_, lat)| *lat).fold(f64::NEG_INFINITY, f64::max);
+            let c_lon_min = cps
+                .iter()
+                .map(|(lon, _)| *lon)
+                .fold(f64::INFINITY, f64::min);
+            let c_lon_max = cps
+                .iter()
+                .map(|(lon, _)| *lon)
+                .fold(f64::NEG_INFINITY, f64::max);
+            let c_lat_min = cps
+                .iter()
+                .map(|(_, lat)| *lat)
+                .fold(f64::INFINITY, f64::min);
+            let c_lat_max = cps
+                .iter()
+                .map(|(_, lat)| *lat)
+                .fold(f64::NEG_INFINITY, f64::max);
 
             let cluster_extent = pa::StudyAreaExtent {
                 xmin: c_lon_min.max(m.xmin),
@@ -1397,15 +1608,41 @@ mod tests {
                 ymax: c_lat_max.min(m.ymax),
             };
 
-            if cluster_extent.xmin >= cluster_extent.xmax || cluster_extent.ymin >= cluster_extent.ymax {
+            if cluster_extent.xmin >= cluster_extent.xmax
+                || cluster_extent.ymin >= cluster_extent.ymax
+            {
                 continue;
             }
 
             // Cluster extent must be within M
-            assert!(cluster_extent.xmin >= m.xmin, "Cluster {} xmin {} < M xmin {}", cluster_id, cluster_extent.xmin, m.xmin);
-            assert!(cluster_extent.xmax <= m.xmax, "Cluster {} xmax {} > M xmax {}", cluster_id, cluster_extent.xmax, m.xmax);
-            assert!(cluster_extent.ymin >= m.ymin, "Cluster {} ymin {} < M ymin {}", cluster_id, cluster_extent.ymin, m.ymin);
-            assert!(cluster_extent.ymax <= m.ymax, "Cluster {} ymax {} > M ymax {}", cluster_id, cluster_extent.ymax, m.ymax);
+            assert!(
+                cluster_extent.xmin >= m.xmin,
+                "Cluster {} xmin {} < M xmin {}",
+                cluster_id,
+                cluster_extent.xmin,
+                m.xmin
+            );
+            assert!(
+                cluster_extent.xmax <= m.xmax,
+                "Cluster {} xmax {} > M xmax {}",
+                cluster_id,
+                cluster_extent.xmax,
+                m.xmax
+            );
+            assert!(
+                cluster_extent.ymin >= m.ymin,
+                "Cluster {} ymin {} < M ymin {}",
+                cluster_id,
+                cluster_extent.ymin,
+                m.ymin
+            );
+            assert!(
+                cluster_extent.ymax <= m.ymax,
+                "Cluster {} ymax {} > M ymax {}",
+                cluster_id,
+                cluster_extent.ymax,
+                m.ymax
+            );
 
             // Generate BG within cluster extent ∩ M
             let pa_config = pa::PaConfig {
@@ -1421,12 +1658,18 @@ mod tests {
                 assert!(
                     p.longitude >= cluster_extent.xmin && p.longitude <= cluster_extent.xmax,
                     "Cluster {} BG lon {} outside cluster [{}, {}]",
-                    cluster_id, p.longitude, cluster_extent.xmin, cluster_extent.xmax
+                    cluster_id,
+                    p.longitude,
+                    cluster_extent.xmin,
+                    cluster_extent.xmax
                 );
                 assert!(
                     p.latitude >= cluster_extent.ymin && p.latitude <= cluster_extent.ymax,
                     "Cluster {} BG lat {} outside cluster [{}, {}]",
-                    cluster_id, p.latitude, cluster_extent.ymin, cluster_extent.ymax
+                    cluster_id,
+                    p.latitude,
+                    cluster_extent.ymin,
+                    cluster_extent.ymax
                 );
             }
         }
@@ -1460,7 +1703,7 @@ mod tests {
             scale: true,
             ..Default::default()
         };
-        let (assignments, report) = cluster_environmental(&presences, &env_values, &config);
+        let (assignments, _report) = cluster_environmental(&presences, &env_values, &config);
 
         assert_eq!(assignments.len(), 6);
         for a in &assignments {
@@ -1469,7 +1712,11 @@ mod tests {
         }
 
         // Generate BG within M
-        let pa_config = pa::PaConfig { n_points: 200, seed: 42, ..Default::default() };
+        let pa_config = pa::PaConfig {
+            n_points: 200,
+            seed: 42,
+            ..Default::default()
+        };
         let (bg, _) = pa::generate_random(&m, &pa_config);
         for p in &bg {
             assert_in_m(p, &m, "EnvCluster BG");
@@ -1493,7 +1740,7 @@ mod tests {
             buffer_m: 50_000.0,
             ..Default::default()
         };
-        let (assignments, report) = buffer_loo(&presences, &config);
+        let (assignments, _report) = buffer_loo(&presences, &config);
 
         assert_eq!(assignments.len(), 5);
         for a in &assignments {
@@ -1502,7 +1749,11 @@ mod tests {
         }
 
         // BG within M
-        let pa_config = pa::PaConfig { n_points: 100, seed: 42, ..Default::default() };
+        let pa_config = pa::PaConfig {
+            n_points: 100,
+            seed: 42,
+            ..Default::default()
+        };
         let (bg, _) = pa::generate_random(&m, &pa_config);
         for p in &bg {
             assert_in_m(p, &m, "BufferLOO BG");

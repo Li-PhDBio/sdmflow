@@ -196,7 +196,9 @@ impl WorkflowState {
         use std::io::{self, Write as _};
 
         println!("\n=== Random Seed Configuration ===");
-        println!("All stochastic operations (CV, PA, thinning, model training) will use this seed.");
+        println!(
+            "All stochastic operations (CV, PA, thinning, model training) will use this seed."
+        );
         println!("Set a fixed seed for reproducibility, or press Enter for default.");
         print!("Random seed [42]: ");
         io::stdout().flush().ok();
@@ -237,8 +239,7 @@ impl WorkflowState {
 
     /// Update the timestamp.
     pub fn touch(&mut self) {
-        self.updated_at = chrono::Local::now()
-            .to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+        self.updated_at = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
     }
 }
 
@@ -371,10 +372,7 @@ pub fn update_after_train(
 }
 
 /// Update state after ensemble.
-pub fn update_after_ensemble(
-    state: &mut WorkflowState,
-    ensemble_method: &str,
-) {
+pub fn update_after_ensemble(state: &mut WorkflowState, ensemble_method: &str) {
     if let Some(ref mut m) = state.model {
         m.ensemble_method = Some(ensemble_method.to_string());
     }
@@ -432,8 +430,11 @@ pub fn state_to_odmap(state: &WorkflowState) -> crate::odmap::OdmapAudit {
     // O
     if let Some(ref occ) = state.occurrence {
         audit.occurrence.total_records = occ.total_records;
-        audit.occurrence.records_after_cleaning = occ.records_after_cleaning.unwrap_or(occ.total_records);
-        audit.occurrence.records_after_thinning = occ.records_after_thinning.unwrap_or(occ.records_after_cleaning.unwrap_or(occ.total_records));
+        audit.occurrence.records_after_cleaning =
+            occ.records_after_cleaning.unwrap_or(occ.total_records);
+        audit.occurrence.records_after_thinning = occ
+            .records_after_thinning
+            .unwrap_or(occ.records_after_cleaning.unwrap_or(occ.total_records));
         audit.occurrence.coordinate_system = occ.coordinate_system.clone();
         audit.occurrence.temporal_extent = occ.temporal_extent.clone();
         audit.occurrence.cleaning_issues = occ.cleaning_issues.clone();
@@ -470,22 +471,30 @@ pub fn state_to_odmap(state: &WorkflowState) -> crate::odmap::OdmapAudit {
 
     // A
     if let Some(ref algo) = state.algorithm {
-        audit.algorithm.algorithms = algo.algorithms.iter().map(|a| AlgorithmEntry {
-            name: a.name.clone(),
-            package: a.package.clone(),
-            version: a.version.clone(),
-            parameters: a.parameters.clone(),
-        }).collect();
+        audit.algorithm.algorithms = algo
+            .algorithms
+            .iter()
+            .map(|a| AlgorithmEntry {
+                name: a.name.clone(),
+                package: a.package.clone(),
+                version: a.version.clone(),
+                parameters: a.parameters.clone(),
+            })
+            .collect();
     }
 
     // P
     if let Some(ref proj) = state.projection {
         audit.projection.current_climate = proj.current_climate.clone();
-        audit.projection.future_scenarios = proj.future_scenarios.iter().map(|s| ScenarioEntry {
-            scenario: s.scenario.clone(),
-            time_period: s.time_period.clone(),
-            climate_data_source: s.climate_data_source.clone(),
-        }).collect();
+        audit.projection.future_scenarios = proj
+            .future_scenarios
+            .iter()
+            .map(|s| ScenarioEntry {
+                scenario: s.scenario.clone(),
+                time_period: s.time_period.clone(),
+                climate_data_source: s.climate_data_source.clone(),
+            })
+            .collect();
         audit.projection.projection_type = proj.projection_type.clone();
         audit.projection.extrapolation_mask = proj.extrapolation_mask;
     }
@@ -510,9 +519,17 @@ pub fn print_progress(state: &WorkflowState) {
     ];
     let current_idx = stage_order.iter().position(|s| s == current).unwrap_or(0);
 
-    let labels = ["Import", "Clean", "CV/PA", "Train", "Ensemble", "Project", "Report"];
+    let labels = [
+        "Import", "Clean", "CV/PA", "Train", "Ensemble", "Project", "Report",
+    ];
     for (i, label) in labels.iter().enumerate() {
-        let status = if i < current_idx { "✓" } else if i == current_idx { "→" } else { "○" };
+        let status = if i < current_idx {
+            "✓"
+        } else if i == current_idx {
+            "→"
+        } else {
+            "○"
+        };
         println!("  {} {}", status, label);
     }
 
@@ -538,7 +555,12 @@ pub fn print_progress(state: &WorkflowState) {
         println!("\nM: {} models trained", model.models.len());
         for m in &model.models {
             if let Some(auc) = m.mean_auc {
-                println!("   {}: AUC={:.3}, TSS={:.3}", m.name, auc, m.mean_tss.unwrap_or(0.0));
+                println!(
+                    "   {}: AUC={:.3}, TSS={:.3}",
+                    m.name,
+                    auc,
+                    m.mean_tss.unwrap_or(0.0)
+                );
             }
         }
     }
@@ -597,8 +619,18 @@ mod tests {
     fn test_update_after_cv() {
         let mut state = WorkflowState::new("Test sp");
         update_after_cv(
-            &mut state, "ClusterSpatial", 5, Some(200000.0), None,
-            "Random", 10000, "auto_buffer", Some(0.5), None, None, None,
+            &mut state,
+            "ClusterSpatial",
+            5,
+            Some(200000.0),
+            None,
+            "Random",
+            10000,
+            "auto_buffer",
+            Some(0.5),
+            None,
+            None,
+            None,
         );
 
         assert_eq!(state.current_stage, WorkflowStage::CvConfigured);
@@ -611,8 +643,16 @@ mod tests {
     fn test_update_after_train() {
         let mut state = WorkflowState::new("Test sp");
         update_after_train(
-            &mut state, "GLM", None, 0.85, 0.6, 0.5, 5,
-            Some(vec![("bio1".to_string(), 0.35)]), None, None,
+            &mut state,
+            "GLM",
+            None,
+            0.85,
+            0.6,
+            0.5,
+            5,
+            Some(vec![("bio1".to_string(), 0.35)]),
+            None,
+            None,
         );
 
         assert_eq!(state.current_stage, WorkflowStage::ModelTrained);
@@ -652,20 +692,69 @@ mod tests {
         let mut state = WorkflowState::new("Tuta absoluta");
 
         // Import
-        update_after_import(&mut state, "occurrences.csv", 1035, "EPSG:4326", "manifest.yaml");
+        update_after_import(
+            &mut state,
+            "occurrences.csv",
+            1035,
+            "EPSG:4326",
+            "manifest.yaml",
+        );
         state.save(dir.path()).unwrap();
 
         // Clean
-        update_after_clean(&mut state, 618, Some(222), Some("DistanceBased".to_string()), Some(10.0), vec![], "cleaned.csv");
+        update_after_clean(
+            &mut state,
+            618,
+            Some(222),
+            Some("DistanceBased".to_string()),
+            Some(10.0),
+            vec![],
+            "cleaned.csv",
+        );
         state.save(dir.path()).unwrap();
 
         // CV
-        update_after_cv(&mut state, "ClusterSpatial", 5, Some(200000.0), None, "Random", 10000, "auto_buffer", Some(0.5), None, Some("cv_blocks.geojson".to_string()), Some("background.csv".to_string()));
+        update_after_cv(
+            &mut state,
+            "ClusterSpatial",
+            5,
+            Some(200000.0),
+            None,
+            "Random",
+            10000,
+            "auto_buffer",
+            Some(0.5),
+            None,
+            Some("cv_blocks.geojson".to_string()),
+            Some("background.csv".to_string()),
+        );
         state.save(dir.path()).unwrap();
 
         // Train
-        update_after_train(&mut state, "GLM", None, 0.85, 0.6, 0.5, 5, Some(vec![("bio1".to_string(), 0.35)]), None, None);
-        update_after_train(&mut state, "RF", None, 0.90, 0.7, 0.6, 5, Some(vec![("bio1".to_string(), 0.30)]), None, None);
+        update_after_train(
+            &mut state,
+            "GLM",
+            None,
+            0.85,
+            0.6,
+            0.5,
+            5,
+            Some(vec![("bio1".to_string(), 0.35)]),
+            None,
+            None,
+        );
+        update_after_train(
+            &mut state,
+            "RF",
+            None,
+            0.90,
+            0.7,
+            0.6,
+            5,
+            Some(vec![("bio1".to_string(), 0.30)]),
+            None,
+            None,
+        );
         state.save(dir.path()).unwrap();
 
         // Ensemble
@@ -673,7 +762,16 @@ mod tests {
         state.save(dir.path()).unwrap();
 
         // Projection
-        update_after_projection(&mut state, "SSP245", Some("2041-2060".to_string()), Some("WorldClim".to_string()), Some(1500000.0), Some(-12.5), Some(150.0), Some("projection_ssp245.tif".to_string()));
+        update_after_projection(
+            &mut state,
+            "SSP245",
+            Some("2041-2060".to_string()),
+            Some("WorldClim".to_string()),
+            Some(1500000.0),
+            Some(-12.5),
+            Some(150.0),
+            Some("projection_ssp245.tif".to_string()),
+        );
         state.save(dir.path()).unwrap();
 
         // Verify final state
@@ -684,14 +782,31 @@ mod tests {
         assert!(loaded.model.is_some());
         assert!(loaded.projection.is_some());
         assert_eq!(loaded.model.as_ref().unwrap().models.len(), 2);
-        assert_eq!(loaded.projection.as_ref().unwrap().future_scenarios.len(), 1);
+        assert_eq!(
+            loaded.projection.as_ref().unwrap().future_scenarios.len(),
+            1
+        );
     }
 
     #[test]
     fn test_state_to_odmap() {
         let mut state = WorkflowState::new("Tuta absoluta");
-        update_after_import(&mut state, "occurrences.csv", 1035, "EPSG:4326", "manifest.yaml");
-        update_after_clean(&mut state, 618, Some(222), Some("DistanceBased".to_string()), Some(10.0), vec![], "cleaned.csv");
+        update_after_import(
+            &mut state,
+            "occurrences.csv",
+            1035,
+            "EPSG:4326",
+            "manifest.yaml",
+        );
+        update_after_clean(
+            &mut state,
+            618,
+            Some(222),
+            Some("DistanceBased".to_string()),
+            Some(10.0),
+            vec![],
+            "cleaned.csv",
+        );
 
         let odmap = state_to_odmap(&state);
         assert_eq!(odmap.species, "Tuta absoluta");

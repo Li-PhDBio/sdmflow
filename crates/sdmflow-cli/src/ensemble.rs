@@ -73,12 +73,13 @@ pub struct EnsembleResult {
 
 /// Apply ensemble method to a matrix of model predictions.
 /// `predictions`: rows = samples, columns = models (each cell is probability).
-pub fn ensemble_predict(
-    predictions: &[Vec<f64>],
-    config: &EnsembleConfig,
-) -> EnsembleResult {
+pub fn ensemble_predict(predictions: &[Vec<f64>], config: &EnsembleConfig) -> EnsembleResult {
     let n_samples = predictions.len();
-    let n_models = if n_samples > 0 { predictions[0].len() } else { 0 };
+    let n_models = if n_samples > 0 {
+        predictions[0].len()
+    } else {
+        0
+    };
 
     if n_samples == 0 || n_models == 0 {
         return EnsembleResult {
@@ -143,8 +144,15 @@ fn ensemble_median(predictions: &[Vec<f64>], config: &EnsembleConfig) -> Ensembl
 }
 
 fn ensemble_wmean(predictions: &[Vec<f64>], config: &EnsembleConfig) -> EnsembleResult {
-    let n_models = if !predictions.is_empty() { predictions[0].len() } else { 0 };
-    let weights = config.weights.clone().unwrap_or_else(|| vec![1.0 / n_models as f64; n_models]);
+    let n_models = if !predictions.is_empty() {
+        predictions[0].len()
+    } else {
+        0
+    };
+    let weights = config
+        .weights
+        .clone()
+        .unwrap_or_else(|| vec![1.0 / n_models as f64; n_models]);
     let w_sum: f64 = weights.iter().sum();
 
     let probability: Vec<f64> = predictions
@@ -169,7 +177,11 @@ fn ensemble_wmean(predictions: &[Vec<f64>], config: &EnsembleConfig) -> Ensemble
 }
 
 fn ensemble_ca(predictions: &[Vec<f64>], config: &EnsembleConfig) -> EnsembleResult {
-    let n_models = if !predictions.is_empty() { predictions[0].len() } else { 0 };
+    let n_models = if !predictions.is_empty() {
+        predictions[0].len()
+    } else {
+        0
+    };
 
     let model_binaries: Vec<Vec<bool>> = predictions
         .iter()
@@ -242,7 +254,11 @@ fn ensemble_ci(predictions: &[Vec<f64>], config: &EnsembleConfig) -> EnsembleRes
 }
 
 fn ensemble_mode(predictions: &[Vec<f64>], config: &EnsembleConfig) -> EnsembleResult {
-    let n_models = if !predictions.is_empty() { predictions[0].len() } else { 0 };
+    let n_models = if !predictions.is_empty() {
+        predictions[0].len()
+    } else {
+        0
+    };
 
     let model_binaries: Vec<Vec<bool>> = predictions
         .iter()
@@ -273,7 +289,11 @@ fn ensemble_mode(predictions: &[Vec<f64>], config: &EnsembleConfig) -> EnsembleR
 }
 
 fn ensemble_freq(predictions: &[Vec<f64>], config: &EnsembleConfig) -> EnsembleResult {
-    let n_models = if !predictions.is_empty() { predictions[0].len() } else { 0 };
+    let n_models = if !predictions.is_empty() {
+        predictions[0].len()
+    } else {
+        0
+    };
 
     let model_binaries: Vec<Vec<bool>> = predictions
         .iter()
@@ -311,7 +331,11 @@ pub fn apply_metric_filter(
                 FilterType::LessEqual => metric_value <= metric_threshold,
                 FilterType::Between(min, max) => metric_value >= min && metric_value <= max,
             };
-            if passes { Some(p) } else { None }
+            if passes {
+                Some(p)
+            } else {
+                None
+            }
         })
         .collect()
 }
@@ -340,7 +364,10 @@ mod tests {
     #[test]
     fn test_ensemble_mean() {
         let pred = mock_predictions();
-        let config = EnsembleConfig { method: EnsembleMethod::EMmean, ..Default::default() };
+        let config = EnsembleConfig {
+            method: EnsembleMethod::EMmean,
+            ..Default::default()
+        };
         let result = ensemble_predict(&pred, &config);
 
         assert_eq!(result.probability.len(), 4);
@@ -353,7 +380,10 @@ mod tests {
     #[test]
     fn test_ensemble_median() {
         let pred = mock_predictions();
-        let config = EnsembleConfig { method: EnsembleMethod::EMmedian, ..Default::default() };
+        let config = EnsembleConfig {
+            method: EnsembleMethod::EMmedian,
+            ..Default::default()
+        };
         let result = ensemble_predict(&pred, &config);
 
         assert_eq!(result.probability.len(), 4);
@@ -377,7 +407,11 @@ mod tests {
     #[test]
     fn test_ensemble_ca() {
         let pred = mock_predictions();
-        let config = EnsembleConfig { method: EnsembleMethod::EMca, threshold: 0.5, ..Default::default() };
+        let config = EnsembleConfig {
+            method: EnsembleMethod::EMca,
+            threshold: 0.5,
+            ..Default::default()
+        };
         let result = ensemble_predict(&pred, &config);
 
         // Sample 0: 3/3 models vote positive → 1.0
@@ -394,7 +428,10 @@ mod tests {
     #[test]
     fn test_ensemble_cv() {
         let pred = mock_predictions();
-        let config = EnsembleConfig { method: EnsembleMethod::EMcv, ..Default::default() };
+        let config = EnsembleConfig {
+            method: EnsembleMethod::EMcv,
+            ..Default::default()
+        };
         let result = ensemble_predict(&pred, &config);
 
         assert!(result.uncertainty.is_some());
@@ -408,7 +445,10 @@ mod tests {
     #[test]
     fn test_ensemble_ci() {
         let pred = mock_predictions();
-        let config = EnsembleConfig { method: EnsembleMethod::EMci, ..Default::default() };
+        let config = EnsembleConfig {
+            method: EnsembleMethod::EMci,
+            ..Default::default()
+        };
         let result = ensemble_predict(&pred, &config);
 
         assert!(result.uncertainty.is_some());
@@ -420,7 +460,11 @@ mod tests {
     #[test]
     fn test_ensemble_mode() {
         let pred = mock_predictions();
-        let config = EnsembleConfig { method: EnsembleMethod::EMmode, threshold: 0.5, ..Default::default() };
+        let config = EnsembleConfig {
+            method: EnsembleMethod::EMmode,
+            threshold: 0.5,
+            ..Default::default()
+        };
         let result = ensemble_predict(&pred, &config);
 
         // Sample 0: 3/3 positive → mode = true
@@ -432,7 +476,11 @@ mod tests {
     #[test]
     fn test_ensemble_freq() {
         let pred = mock_predictions();
-        let config = EnsembleConfig { method: EnsembleMethod::EMfreq, threshold: 0.5, ..Default::default() };
+        let config = EnsembleConfig {
+            method: EnsembleMethod::EMfreq,
+            threshold: 0.5,
+            ..Default::default()
+        };
         let result = ensemble_predict(&pred, &config);
 
         // Sample 0: 3/3 positive → freq = 1.0
@@ -445,15 +493,15 @@ mod tests {
     fn test_metric_filter() {
         let prob = vec![0.8, 0.3, 0.6, 0.1];
         let filtered = apply_metric_filter(&prob, 0.85, 0.7, FilterType::GreaterEqual);
-        assert_eq!(filtered[0], Some(0.8));  // 0.85 >= 0.7
-        assert_eq!(filtered[1], Some(0.3));  // 0.85 >= 0.7
+        assert_eq!(filtered[0], Some(0.8)); // 0.85 >= 0.7
+        assert_eq!(filtered[1], Some(0.3)); // 0.85 >= 0.7
     }
 
     #[test]
     fn test_metric_filter_reject() {
         let prob = vec![0.8, 0.3, 0.6, 0.1];
         let filtered = apply_metric_filter(&prob, 0.5, 0.7, FilterType::GreaterEqual);
-        assert_eq!(filtered[0], None);  // 0.5 < 0.7
+        assert_eq!(filtered[0], None); // 0.5 < 0.7
         assert_eq!(filtered[1], None);
     }
 
@@ -468,7 +516,10 @@ mod tests {
     #[test]
     fn test_single_model() {
         let pred = vec![vec![0.7], vec![0.3]];
-        let config = EnsembleConfig { method: EnsembleMethod::EMmean, ..Default::default() };
+        let config = EnsembleConfig {
+            method: EnsembleMethod::EMmean,
+            ..Default::default()
+        };
         let result = ensemble_predict(&pred, &config);
         assert!((result.probability[0] - 0.7).abs() < 0.01);
         assert!((result.probability[1] - 0.3).abs() < 0.01);

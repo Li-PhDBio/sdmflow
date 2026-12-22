@@ -45,18 +45,16 @@ pub struct ParamSpace {
 pub fn glm_param_space() -> ParamSpace {
     ParamSpace {
         model_name: "GLM".to_string(),
-        params: vec![
-            ParamSpec {
-                name: "alpha".to_string(),
-                param_type: ParamType::Float {
-                    min: 0.0001,
-                    max: 1.0,
-                    log_scale: true,
-                },
-                default: serde_json::json!(0.001),
-                description: "L2 regularization strength".to_string(),
+        params: vec![ParamSpec {
+            name: "alpha".to_string(),
+            param_type: ParamType::Float {
+                min: 0.0001,
+                max: 1.0,
+                log_scale: true,
             },
-        ],
+            default: serde_json::json!(0.001),
+            description: "L2 regularization strength".to_string(),
+        }],
     }
 }
 
@@ -94,7 +92,10 @@ pub fn rf_param_space() -> ParamSpace {
         params: vec![
             ParamSpec {
                 name: "n_trees".to_string(),
-                param_type: ParamType::Int { min: 100, max: 2000 },
+                param_type: ParamType::Int {
+                    min: 100,
+                    max: 2000,
+                },
                 default: serde_json::json!(500),
                 description: "Number of trees".to_string(),
             },
@@ -122,11 +123,7 @@ pub fn rf_param_space() -> ParamSpace {
 
 /// Get all parameter spaces.
 pub fn all_param_spaces() -> Vec<ParamSpace> {
-    vec![
-        glm_param_space(),
-        cta_param_space(),
-        rf_param_space(),
-    ]
+    vec![glm_param_space(), cta_param_space(), rf_param_space()]
 }
 
 // ── Parameter combination ──────────────────────────────────────────────────────
@@ -173,11 +170,7 @@ pub struct TuneReport {
 // ── Tuning execution ───────────────────────────────────────────────────────────
 
 /// Sample a stratified subset of training data.
-pub fn sample_subset(
-    data: &TrainingData,
-    fraction: f64,
-    seed: u64,
-) -> TrainingData {
+pub fn sample_subset(data: &TrainingData, fraction: f64, seed: u64) -> TrainingData {
     let n = data.n_samples();
     let subset_n = ((n as f64) * fraction).ceil().max(10.0) as usize;
 
@@ -193,8 +186,14 @@ pub fn sample_subset(
 
     let features: Vec<Vec<f64>> = indices.iter().map(|&i| data.features[i].clone()).collect();
     let labels: Vec<f64> = indices.iter().map(|&i| data.labels[i]).collect();
-    let weights = data.weights.as_ref().map(|w| indices.iter().map(|&i| w[i]).collect());
-    let fold_ids = data.fold_ids.as_ref().map(|f| indices.iter().map(|&i| f[i]).collect());
+    let weights = data
+        .weights
+        .as_ref()
+        .map(|w| indices.iter().map(|&i| w[i]).collect());
+    let fold_ids = data
+        .fold_ids
+        .as_ref()
+        .map(|f| indices.iter().map(|&i| f[i]).collect());
 
     TrainingData {
         features,
@@ -211,7 +210,11 @@ pub fn grid_search_combinations(space: &ParamSpace, max_per_param: usize) -> Vec
 
     for spec in &space.params {
         let values = match &spec.param_type {
-            ParamType::Float { min, max, log_scale } => {
+            ParamType::Float {
+                min,
+                max,
+                log_scale,
+            } => {
                 let n = max_per_param.min(5);
                 let mut vals = Vec::new();
                 for i in 0..n {
@@ -228,7 +231,9 @@ pub fn grid_search_combinations(space: &ParamSpace, max_per_param: usize) -> Vec
             ParamType::Int { min, max } => {
                 let n = max_per_param.min((*max - *min + 1) as usize);
                 let step = ((*max - *min) as f64 / (n - 1).max(1) as f64).ceil() as i64;
-                (0..n).map(|i| serde_json::json!(min + i as i64 * step)).collect()
+                (0..n)
+                    .map(|i| serde_json::json!(min + i as i64 * step))
+                    .collect()
             }
             ParamType::Categorical { choices } => choices.clone(),
         };
@@ -267,7 +272,11 @@ pub fn random_search_combinations(
 
         for spec in &space.params {
             let val = match &spec.param_type {
-                ParamType::Float { min, max, log_scale } => {
+                ParamType::Float {
+                    min,
+                    max,
+                    log_scale,
+                } => {
                     let t = xorshift_double(&mut rng);
                     let v = if *log_scale {
                         (min.ln() + t * (max.ln() - min.ln())).exp()
@@ -304,17 +313,27 @@ pub fn random_search_combinations(
 pub fn format_for_agent(report: &TuneReport) -> String {
     let mut output = String::new();
 
-    output.push_str(&format!("# Hyperparameter Tuning Report: {}\n\n", report.model_name));
+    output.push_str(&format!(
+        "# Hyperparameter Tuning Report: {}\n\n",
+        report.model_name
+    ));
     output.push_str(&format!("Subset size: {} samples\n", report.subset_size));
     output.push_str(&format!("CV folds: {}\n", report.k_folds));
-    output.push_str(&format!("Combinations tested: {}\n\n", report.n_combinations));
+    output.push_str(&format!(
+        "Combinations tested: {}\n\n",
+        report.n_combinations
+    ));
 
     output.push_str("## Results (sorted by AUC)\n\n");
     output.push_str("| Rank | AUC | TSS | Std AUC | Params |\n");
     output.push_str("|------|-----|-----|---------|--------|\n");
 
     let mut sorted = report.results.clone();
-    sorted.sort_by(|a, b| b.mean_auc.partial_cmp(&a.mean_auc).unwrap_or(std::cmp::Ordering::Equal));
+    sorted.sort_by(|a, b| {
+        b.mean_auc
+            .partial_cmp(&a.mean_auc)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
 
     for (i, r) in sorted.iter().enumerate().take(10) {
         output.push_str(&format!(
@@ -328,8 +347,14 @@ pub fn format_for_agent(report: &TuneReport) -> String {
     }
 
     output.push_str("\n## Best Parameters\n");
-    output.push_str(&format!("AUC: {:.4}, TSS: {:.4}\n", report.best_auc, report.best_tss));
-    output.push_str(&format!("```json\n{}\n```\n", serde_json::to_string_pretty(&report.best_params).unwrap_or_default()));
+    output.push_str(&format!(
+        "AUC: {:.4}, TSS: {:.4}\n",
+        report.best_auc, report.best_tss
+    ));
+    output.push_str(&format!(
+        "```json\n{}\n```\n",
+        serde_json::to_string_pretty(&report.best_params).unwrap_or_default()
+    ));
 
     output.push_str(&format!("\n## Recommendation\n{}\n", report.recommendation));
 
@@ -428,19 +453,17 @@ mod tests {
             n_combinations: 3,
             subset_size: 100,
             k_folds: 5,
-            results: vec![
-                TuneResult {
-                    params: serde_json::json!({"alpha": 0.001}),
-                    mean_auc: 0.85,
-                    mean_tss: 0.6,
-                    std_auc: 0.03,
-                    std_tss: 0.05,
-                    fold_aucs: vec![0.84, 0.86],
-                    fold_tsss: vec![0.58, 0.62],
-                    train_time_ms: 50,
-                    source: "grid".to_string(),
-                },
-            ],
+            results: vec![TuneResult {
+                params: serde_json::json!({"alpha": 0.001}),
+                mean_auc: 0.85,
+                mean_tss: 0.6,
+                std_auc: 0.03,
+                std_tss: 0.05,
+                fold_aucs: vec![0.84, 0.86],
+                fold_tsss: vec![0.58, 0.62],
+                train_time_ms: 50,
+                source: "grid".to_string(),
+            }],
             best_params: serde_json::json!({"alpha": 0.001}),
             best_auc: 0.85,
             best_tss: 0.6,

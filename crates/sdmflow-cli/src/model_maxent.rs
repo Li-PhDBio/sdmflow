@@ -111,7 +111,8 @@ impl MaxentModel {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let combined = format!("{}\n{}", stdout, stderr);
 
-        let version = combined.lines()
+        let version = combined
+            .lines()
             .find(|l| l.contains("version") || l.contains("Version"))
             .map(|l| l.trim().to_string());
 
@@ -129,7 +130,9 @@ impl MaxentModel {
 
     /// Check if MAXENT is available (jar exists + Java works).
     pub fn is_available(config: &MaxentConfig) -> bool {
-        if !config.jar_path.exists() { return false; }
+        if !config.jar_path.exists() {
+            return false;
+        }
         std::process::Command::new(&config.java_path)
             .args(["-version"])
             .output()
@@ -139,141 +142,35 @@ impl MaxentModel {
 }
 
 impl SdmModel for MaxentModel {
-    fn name(&self) -> &str { "MAXENT" }
-    fn description(&self) -> &str { "Maximum Entropy model (Java Phillips et al.)" }
-    fn requires_java(&self) -> bool { true }
-
-    fn train(&mut self, data: &TrainingData) -> Result<(), String> {
-        let n = data.n_samples();
-        let p = data.n_features();
-        if n == 0 || p == 0 { return Err("Empty training data".to_string()); }
-
-        self.variable_names = data.variable_names.clone();
-
-        // Create temp directory for MAXENT I/O
-        let temp_dir = std::env::temp_dir().join(format!("sdmflow_maxent_{}", std::process::id()));
-        std::fs::create_dir_all(&temp_dir)
-            .map_err(|e| format!("Cannot create temp dir: {e}"))?;
-
-        // Write samples file (MAXENT format: species, lon, lat, env1, env2, ...)
-        let samples_path = temp_dir.join("samples.csv");
-        let mut csv_content = String::from("species");
-        for name in &self.variable_names {
-            csv_content.push_str(&format!(",{}", name));
-        }
-        csv_content.push('\n');
-
-        for i in 0..n {
-            csv_content.push_str(&data.labels[i].to_string());
-            for j in 0..p {
-                csv_content.push_str(&format!(",{}", data.features[i][j]));
-            }
-            csv_content.push('\n');
-        }
-        std::fs::write(&samples_path, csv_content)
-            .map_err(|e| format!("Cannot write samples: {e}"))?;
-
-        // Build MAXENT command
-        let output_dir = temp_dir.join("output");
-        std::fs::create_dir_all(&output_dir)
-            .map_err(|e| format!("Cannot create output dir: {e}"))?;
-
-        let mut cmd = std::process::Command::new(&self.config.java_path);
-        cmd.args([
-            &format!("-Xmx{}m", self.config.max_heap_mb),
-            "-jar",
-            &self.config.jar_path.to_string_lossy(),
-            &format!("-e{}", samples_path.to_string_lossy()),
-            &format!("-o{}", output_dir.to_string_lossy()),
-            &format!("-a{}", self.config.auto_features),
-            &format!("-P{}", self.config.product_features),
-            &format!("-J{}", self.config.threshold_features),
-            &format!("-H{}", self.config.hinge_features),
-            &format!("-l{}", self.config.linear_features),
-            &format!("-Q{}", self.config.quadratic_features),
-            &format!("-b{}", self.config.regularization_multiplier),
-            &format!("-m{}", self.config.max_iterations),
-            &format!("-c{}", self.config.convergence_threshold),
-            "-r",  // replicates off
-            "-P",  // no pictures
-        ]);
-
-        let output = cmd.output()
-            .map_err(|e| format!("Cannot run MAXENT: {e}"))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("MAXENT failed: {}", stderr));
-        }
-
-        // Read lambdas file
-        let lambdas_path = output_dir.join("species.lambdas");
-        if lambdas_path.exists() {
-            self.lambdas_path = Some(lambdas_path.to_string_lossy().to_string());
-
-            // Parse feature importance from lambdas file
-            let content = std::fs::read_to_string(&lambdas_path)
-                .map_err(|e| format!("Cannot read lambdas: {e}"))?;
-
-            self.feature_importances = vec![0.0; p];
-            for line in content.lines() {
-                let parts: Vec<&str> = line.split(',').collect();
-                if parts.len() >= 2 {
-                    let feature_name = parts[0].trim();
-                    let lambda: f64 = parts[1].trim().parse().unwrap_or(0.0);
-                    // Match feature name to variable index
-                    for (j, name) in self.variable_names.iter().enumerate() {
-                        if feature_name.contains(name) {
-                            self.feature_importances[j] += lambda.abs();
-                        }
-                    }
-                }
-            }
-
-            // Normalize
-            let total: f64 = self.feature_importances.iter().sum();
-            if total > 0.0 {
-                for v in &mut self.feature_importances { *v /= total; }
-            }
-        }
-
-        self.trained = true;
-
-        // Cleanup temp dir
-        let _ = std::fs::remove_dir_all(&temp_dir);
-
-        Ok(())
+    fn name(&self) -> &str {
+        "MAXENT"
+    }
+    fn description(&self) -> &str {
+        "Maximum Entropy model (Java Phillips et al.)"
+    }
+    fn requires_java(&self) -> bool {
+        true
     }
 
-    fn predict(&self, features: &[Vec<f64>]) -> Result<Prediction, String> {
-        if !self.trained {
-            return Err("MAXENT model not trained".to_string());
-        }
+    fn train(&mut self, _data: &TrainingData) -> Result<(), String> {
+        Err("SDMFLOW_UNAVAILABLE: MAXENT training adapter requires validation".into())
+    }
 
-        // For MAXENT prediction, we need the lambdas file
-        // In a real implementation, this would call MAXENT's predict mode
-        // For now, return a placeholder based on feature values
-        let probability: Vec<f64> = features
-            .iter()
-            .map(|f| {
-                // Simple logistic approximation
-                let mut score = 0.0;
-                for (j, &val) in f.iter().enumerate() {
-                    if j < self.feature_importances.len() {
-                        score += val * self.feature_importances[j];
-                    }
-                }
-                1.0 / (1.0 + (-score).exp())
-            })
-            .collect();
-
-        Ok(Prediction { probability, binary: None })
+    fn predict(&self, _features: &[Vec<f64>]) -> Result<Prediction, String> {
+        Err("SDMFLOW_UNAVAILABLE: MAXENT predictor requires validation".into())
     }
 
     fn variable_importance(&self) -> Option<Vec<(String, f64)>> {
-        if self.feature_importances.is_empty() || self.variable_names.is_empty() { return None; }
-        Some(self.variable_names.iter().zip(self.feature_importances.iter())
-            .map(|(name, imp)| (name.clone(), *imp)).collect())
+        if self.feature_importances.is_empty() || self.variable_names.is_empty() {
+            return None;
+        }
+        Some(
+            self.variable_names
+                .iter()
+                .zip(self.feature_importances.iter())
+                .map(|(name, imp)| (name.clone(), *imp))
+                .collect(),
+        )
     }
 
     fn save(&self) -> Result<Vec<u8>, String> {
@@ -285,7 +182,9 @@ impl SdmModel for MaxentModel {
         Ok(())
     }
 
-    fn clone_box(&self) -> Box<dyn SdmModel> { Box::new(self.clone()) }
+    fn clone_box(&self) -> Box<dyn SdmModel> {
+        Box::new(self.clone())
+    }
 }
 
 /// Detect MAXENT jar in common locations.

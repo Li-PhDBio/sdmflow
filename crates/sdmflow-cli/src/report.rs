@@ -77,14 +77,10 @@ pub struct ReportData {
 }
 
 /// Generate all configured report formats.
-pub fn generate_reports(
-    data: &ReportData,
-    config: &ReportConfig,
-) -> Result<Vec<String>, String> {
+pub fn generate_reports(data: &ReportData, config: &ReportConfig) -> Result<Vec<String>, String> {
     use std::fs;
 
-    fs::create_dir_all(&config.output_dir)
-        .map_err(|e| format!("Cannot create report dir: {e}"))?;
+    fs::create_dir_all(&config.output_dir).map_err(|e| format!("Cannot create report dir: {e}"))?;
 
     let mut files = Vec::new();
 
@@ -104,8 +100,8 @@ pub fn generate_reports(
             }
             ReportFormat::Json => {
                 let path = format!("{}/odmap_report.json", config.output_dir);
-                let content = serde_json::to_string_pretty(data)
-                    .map_err(|e| format!("JSON error: {e}"))?;
+                let content =
+                    serde_json::to_string_pretty(data).map_err(|e| format!("JSON error: {e}"))?;
                 fs::write(&path, content).map_err(|e| format!("Write error: {e}"))?;
                 path
             }
@@ -131,7 +127,9 @@ fn generate_html(data: &ReportData, config: &ReportConfig) -> Result<String, Str
     html.push_str(&format!("<title>{}</title>\n", config.title));
     html.push_str("<style>\n");
     html.push_str("body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 1200px; margin: 0 auto; padding: 20px; background: #f5f5f5; }\n");
-    html.push_str("h1 { color: #2c3e50; border-bottom: 3px solid #3498db; padding-bottom: 10px; }\n");
+    html.push_str(
+        "h1 { color: #2c3e50; border-bottom: 3px solid #3498db; padding-bottom: 10px; }\n",
+    );
     html.push_str("h2 { color: #34495e; margin-top: 30px; }\n");
     html.push_str("table { border-collapse: collapse; width: 100%; margin: 15px 0; background: white; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }\n");
     html.push_str("th, td { border: 1px solid #ddd; padding: 10px; text-align: left; }\n");
@@ -147,11 +145,17 @@ fn generate_html(data: &ReportData, config: &ReportConfig) -> Result<String, Str
 
     // Title
     html.push_str(&format!("<h1>{}</h1>\n", config.title));
-    html.push_str(&format!("<p><em>Generated: {}</em></p>\n", data.generated_at));
+    html.push_str(&format!(
+        "<p><em>Generated: {}</em></p>\n",
+        data.generated_at
+    ));
 
     // O section: Occurrence
     html.push_str("<h2>O — Occurrence Data</h2>\n");
-    html.push_str(&format!("<p><strong>Species:</strong> {}</p>\n", data.odmap.species));
+    html.push_str(&format!(
+        "<p><strong>Species:</strong> {}</p>\n",
+        data.odmap.species
+    ));
     html.push_str("<div class=\"metrics\">\n");
     html.push_str(&format!("<div class=\"metric\"><div class=\"metric-value\">{}</div><div class=\"metric-label\">Total Records</div></div>\n", data.odmap.occurrence.total_records));
     html.push_str(&format!("<div class=\"metric\"><div class=\"metric-value\">{}</div><div class=\"metric-label\">After Cleaning</div></div>\n", data.odmap.occurrence.records_after_cleaning));
@@ -181,8 +185,20 @@ fn generate_html(data: &ReportData, config: &ReportConfig) -> Result<String, Str
     if !data.models.is_empty() {
         html.push_str("<table>\n<tr><th>Model</th><th>AUC</th><th>TSS</th><th>Kappa</th></tr>\n");
         for m in &data.models {
-            let auc_class = if m.mean_auc >= 0.8 { "good" } else if m.mean_auc >= 0.7 { "warning" } else { "bad" };
-            let tss_class = if m.mean_tss >= 0.6 { "good" } else if m.mean_tss >= 0.4 { "warning" } else { "bad" };
+            let auc_class = if m.mean_auc >= 0.8 {
+                "good"
+            } else if m.mean_auc >= 0.7 {
+                "warning"
+            } else {
+                "bad"
+            };
+            let tss_class = if m.mean_tss >= 0.6 {
+                "good"
+            } else if m.mean_tss >= 0.4 {
+                "warning"
+            } else {
+                "bad"
+            };
             html.push_str(&format!(
                 "<tr><td>{}</td><td class=\"{}\">{:.3}</td><td class=\"{}\">{:.3}</td><td>{:.3}</td></tr>\n",
                 m.model_name, auc_class, m.mean_auc, tss_class, m.mean_tss, m.mean_kappa
@@ -209,7 +225,10 @@ fn generate_html(data: &ReportData, config: &ReportConfig) -> Result<String, Str
         html.push_str(&format!("<p><strong>Tuning:</strong> {}</p>\n", tuning));
     }
     if !data.odmap.model.evaluation_metrics.is_empty() {
-        html.push_str(&format!("<p><strong>Metrics:</strong> {}</p>\n", data.odmap.model.evaluation_metrics.join(", ")));
+        html.push_str(&format!(
+            "<p><strong>Metrics:</strong> {}</p>\n",
+            data.odmap.model.evaluation_metrics.join(", ")
+        ));
     }
     if let Some(ref ensemble) = data.odmap.model.ensemble_method {
         html.push_str(&format!("<p><strong>Ensemble:</strong> {}</p>\n", ensemble));
@@ -222,7 +241,11 @@ fn generate_html(data: &ReportData, config: &ReportConfig) -> Result<String, Str
         for s in &data.scenarios {
             html.push_str(&format!(
                 "<tr><td>{}</td><td>{}</td><td>{:.0}</td><td>{:+.1}%</td><td>{:.1}</td></tr>\n",
-                s.scenario, s.time_period, s.mean_suitable_area_km2, s.change_from_current_pct, s.centroid_shift_km
+                s.scenario,
+                s.time_period,
+                s.mean_suitable_area_km2,
+                s.change_from_current_pct,
+                s.centroid_shift_km
             ));
         }
         html.push_str("</table>\n");
@@ -241,12 +264,28 @@ fn generate_markdown(data: &ReportData, config: &ReportConfig) -> Result<String,
     // O
     md.push_str("## O — Occurrence Data\n\n");
     md.push_str(&format!("- **Species:** {}\n", data.odmap.species));
-    md.push_str(&format!("- **Total records:** {}\n", data.odmap.occurrence.total_records));
-    md.push_str(&format!("- **After cleaning:** {}\n", data.odmap.occurrence.records_after_cleaning));
-    md.push_str(&format!("- **After thinning:** {}\n", data.odmap.occurrence.records_after_thinning));
-    md.push_str(&format!("- **CRS:** {}\n", data.odmap.occurrence.coordinate_system));
+    md.push_str(&format!(
+        "- **Total records:** {}\n",
+        data.odmap.occurrence.total_records
+    ));
+    md.push_str(&format!(
+        "- **After cleaning:** {}\n",
+        data.odmap.occurrence.records_after_cleaning
+    ));
+    md.push_str(&format!(
+        "- **After thinning:** {}\n",
+        data.odmap.occurrence.records_after_thinning
+    ));
+    md.push_str(&format!(
+        "- **CRS:** {}\n",
+        data.odmap.occurrence.coordinate_system
+    ));
     if let Some(ref strategy) = data.odmap.occurrence.thinning_strategy {
-        md.push_str(&format!("- **Thinning:** {} ({:.0} km)\n", strategy, data.odmap.occurrence.thinning_distance_km.unwrap_or(0.0)));
+        md.push_str(&format!(
+            "- **Thinning:** {} ({:.0} km)\n",
+            strategy,
+            data.odmap.occurrence.thinning_distance_km.unwrap_or(0.0)
+        ));
     }
 
     // D
@@ -267,7 +306,10 @@ fn generate_markdown(data: &ReportData, config: &ReportConfig) -> Result<String,
         md.push_str("| Model | AUC | TSS | Kappa |\n");
         md.push_str("|-------|-----|-----|-------|\n");
         for m in &data.models {
-            md.push_str(&format!("| {} | {:.3} | {:.3} | {:.3} |\n", m.model_name, m.mean_auc, m.mean_tss, m.mean_kappa));
+            md.push_str(&format!(
+                "| {} | {:.3} | {:.3} | {:.3} |\n",
+                m.model_name, m.mean_auc, m.mean_tss, m.mean_kappa
+            ));
         }
 
         if !data.models[0].variable_importance.is_empty() {
@@ -297,8 +339,14 @@ fn generate_markdown(data: &ReportData, config: &ReportConfig) -> Result<String,
         md.push_str("| Scenario | Time | Area (km²) | Change | Centroid Shift |\n");
         md.push_str("|----------|------|------------|--------|----------------|\n");
         for s in &data.scenarios {
-            md.push_str(&format!("| {} | {} | {:.0} | {:+.1}% | {:.1} km |\n",
-                s.scenario, s.time_period, s.mean_suitable_area_km2, s.change_from_current_pct, s.centroid_shift_km));
+            md.push_str(&format!(
+                "| {} | {} | {:.0} | {:+.1}% | {:.1} km |\n",
+                s.scenario,
+                s.time_period,
+                s.mean_suitable_area_km2,
+                s.change_from_current_pct,
+                s.centroid_shift_km
+            ));
         }
     }
 
@@ -313,10 +361,22 @@ fn generate_csv(data: &ReportData) -> Result<String, String> {
 
     // O
     csv.push_str(&format!("O,species,{}\n", data.odmap.species));
-    csv.push_str(&format!("O,total_records,{}\n", data.odmap.occurrence.total_records));
-    csv.push_str(&format!("O,records_after_cleaning,{}\n", data.odmap.occurrence.records_after_cleaning));
-    csv.push_str(&format!("O,records_after_thinning,{}\n", data.odmap.occurrence.records_after_thinning));
-    csv.push_str(&format!("O,coordinate_system,{}\n", data.odmap.occurrence.coordinate_system));
+    csv.push_str(&format!(
+        "O,total_records,{}\n",
+        data.odmap.occurrence.total_records
+    ));
+    csv.push_str(&format!(
+        "O,records_after_cleaning,{}\n",
+        data.odmap.occurrence.records_after_cleaning
+    ));
+    csv.push_str(&format!(
+        "O,records_after_thinning,{}\n",
+        data.odmap.occurrence.records_after_thinning
+    ));
+    csv.push_str(&format!(
+        "O,coordinate_system,{}\n",
+        data.odmap.occurrence.coordinate_system
+    ));
 
     // D
     if let Some(ref pa) = data.odmap.design.pa_strategy {
@@ -335,9 +395,18 @@ fn generate_csv(data: &ReportData) -> Result<String, String> {
 
     // P - scenarios
     for s in &data.scenarios {
-        csv.push_str(&format!("P,{}_area_km2,{:.0}\n", s.scenario, s.mean_suitable_area_km2));
-        csv.push_str(&format!("P,{}_change_pct,{:+.1}\n", s.scenario, s.change_from_current_pct));
-        csv.push_str(&format!("P,{}_centroid_shift_km,{:.1}\n", s.scenario, s.centroid_shift_km));
+        csv.push_str(&format!(
+            "P,{}_area_km2,{:.0}\n",
+            s.scenario, s.mean_suitable_area_km2
+        ));
+        csv.push_str(&format!(
+            "P,{}_change_pct,{:+.1}\n",
+            s.scenario, s.change_from_current_pct
+        ));
+        csv.push_str(&format!(
+            "P,{}_centroid_shift_km,{:.1}\n",
+            s.scenario, s.centroid_shift_km
+        ));
     }
 
     Ok(csv)
@@ -425,8 +494,7 @@ pub fn mess_qml() -> &'static str {
 pub fn save_qml_files(output_dir: &str) -> Result<Vec<String>, String> {
     use std::fs;
 
-    fs::create_dir_all(output_dir)
-        .map_err(|e| format!("Cannot create dir: {e}"))?;
+    fs::create_dir_all(output_dir).map_err(|e| format!("Cannot create dir: {e}"))?;
 
     let files = vec![
         ("suitability.qml", suitability_qml()),
@@ -474,15 +542,13 @@ mod tests {
                     variable_importance: vec![],
                 },
             ],
-            scenarios: vec![
-                ScenarioSummary {
-                    scenario: "SSP245".to_string(),
-                    time_period: "2041-2060".to_string(),
-                    mean_suitable_area_km2: 1500000.0,
-                    change_from_current_pct: -12.5,
-                    centroid_shift_km: 150.0,
-                },
-            ],
+            scenarios: vec![ScenarioSummary {
+                scenario: "SSP245".to_string(),
+                time_period: "2041-2060".to_string(),
+                mean_suitable_area_km2: 1500000.0,
+                change_from_current_pct: -12.5,
+                centroid_shift_km: 150.0,
+            }],
             generated_at: "2026-06-01T12:00:00Z".to_string(),
         }
     }

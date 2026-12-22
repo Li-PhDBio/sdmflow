@@ -21,6 +21,7 @@ pub struct InspectorResponse {
     pub ok: bool,
     pub error: Option<String>,
     pub metadata: Option<RawMetadata>,
+    #[serde(default)]
     pub review_codes: Vec<String>,
 }
 

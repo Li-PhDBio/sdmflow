@@ -26,7 +26,7 @@ fn help_lists_available_commands() {
 
 #[test]
 fn available_commands_exit_successfully() {
-    for command in ["doctor", "status", "pause", "resume", "diagnose"] {
+    for command in ["doctor", "--help"] {
         let output = run(&[command]);
 
         assert!(

@@ -3,7 +3,6 @@
 
 use crate::cleaning;
 use crate::cv;
-use crate::ensemble;
 use crate::pa;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Write as _};
@@ -27,10 +26,6 @@ pub struct ExportConfig {
     pub maps_format: Vec<String>, // "tif", "pdf"
     /// Custom study area SHP file. If None, M is auto-computed from presence + buffer.
     pub study_area_shp: Option<PathBuf>,
-    /// Ensemble method for combining model predictions.
-    pub ensemble_method: ensemble::EnsembleMethod,
-    /// Ensemble threshold for binarization.
-    pub ensemble_threshold: f64,
     /// Random seed.
     pub seed: Option<u64>,
 }
@@ -51,8 +46,6 @@ impl Default for ExportConfig {
             buffer_deg: 0.5,
             maps_format: vec!["tif".to_string(), "pdf".to_string()],
             study_area_shp: None,
-            ensemble_method: ensemble::EnsembleMethod::EMmean,
-            ensemble_threshold: 0.5,
             seed: Some(42),
         }
     }
@@ -152,9 +145,15 @@ pub fn prompt_export_config(project_dir: &Path) -> Option<ExportConfig> {
             let shp_path = PathBuf::from(shp_input.trim().trim_matches(|c| c == '"' || c == '\''));
             if shp_path.exists() {
                 config.study_area_shp = Some(shp_path);
-                println!("Using custom study area: {}", config.study_area_shp.as_ref().unwrap().display());
+                println!(
+                    "Using custom study area: {}",
+                    config.study_area_shp.as_ref().unwrap().display()
+                );
             } else {
-                eprintln!("Warning: file not found: {}. Falling back to auto-compute.", shp_path.display());
+                eprintln!(
+                    "Warning: file not found: {}. Falling back to auto-compute.",
+                    shp_path.display()
+                );
             }
         }
         _ => {
@@ -253,42 +252,6 @@ pub fn prompt_export_config(project_dir: &Path) -> Option<ExportConfig> {
         }
     }
 
-    // Ensemble method
-    println!("\nEnsemble methods:");
-    println!("  1. EMmean — Mean of probabilities (default)");
-    println!("  2. EMmedian — Median of probabilities");
-    println!("  3. EMwmean — Weighted mean (by TSS)");
-    println!("  4. EMca — Committee averaging (binary vote)");
-    println!("  5. EMcv — Coefficient of variation (uncertainty)");
-    println!("  6. EMci — Confidence interval width");
-    println!("  7. EMmode — Majority vote (mode)");
-    println!("  8. EMfreq — Frequency of positive predictions");
-    print!("Select ensemble method [1]: ");
-    io::stdout().flush().ok();
-    let mut input = String::new();
-    io::stdin().read_line(&mut input).ok();
-    config.ensemble_method = match input.trim() {
-        "2" => ensemble::EnsembleMethod::EMmedian,
-        "3" => ensemble::EnsembleMethod::EMwmean,
-        "4" => ensemble::EnsembleMethod::EMca,
-        "5" => ensemble::EnsembleMethod::EMcv,
-        "6" => ensemble::EnsembleMethod::EMci,
-        "7" => ensemble::EnsembleMethod::EMmode,
-        "8" => ensemble::EnsembleMethod::EMfreq,
-        _ => ensemble::EnsembleMethod::EMmean,
-    };
-
-    // Ensemble threshold
-    print!("Ensemble threshold for binarization [0.5]: ");
-    io::stdout().flush().ok();
-    let mut input = String::new();
-    io::stdin().read_line(&mut input).ok();
-    if let Ok(t) = input.trim().parse::<f64>() {
-        if t > 0.0 && t < 1.0 {
-            config.ensemble_threshold = t;
-        }
-    }
-
     Some(config)
 }
 
@@ -299,9 +262,27 @@ pub fn run_export(
 ) -> Result<ExportReport, String> {
     use std::fs;
 
+    for name in [
+        "filtered_occurrences.csv",
+        "ensemble_predictions.csv",
+        "ensemble_uncertainty.csv",
+        "background_points.csv",
+        "cv_blocks.geojson",
+        "study_area_M.geojson",
+        "map_request.json",
+        "maps",
+    ] {
+        if config
+            .output_dir
+            .join(name)
+            .try_exists()
+            .map_err(|e| e.to_string())?
+        {
+            return Err(format!("SDMFLOW_OUTPUT_EXISTS: {name}"));
+        }
+    }
     // Create output directory
-    fs::create_dir_all(&config.output_dir)
-        .map_err(|e| format!("Cannot create output dir: {e}"))?;
+    fs::create_dir_all(&config.output_dir).map_err(|e| format!("Cannot create output dir: {e}"))?;
 
     let mut exported_files = Vec::new();
 
@@ -336,7 +317,10 @@ pub fn run_export(
         }
     };
 
-    println!("Study area M: [{}, {}] x [{}, {}]", m_extent.xmin, m_extent.xmax, m_extent.ymin, m_extent.ymax);
+    println!(
+        "Study area M: [{}, {}] x [{}, {}]",
+        m_extent.xmin, m_extent.xmax, m_extent.ymin, m_extent.ymax
+    );
 
     // 2. Export cleaned CSV
     if config.export_cleaned_csv {
@@ -351,10 +335,16 @@ pub fn run_export(
             .map_err(|e| format!("CSV write error: {e}"))?;
         for rec in cleaned_records {
             writer
-                .write_record([&rec.species, &rec.longitude.to_string(), &rec.latitude.to_string()])
+                .write_record([
+                    &rec.species,
+                    &rec.longitude.to_string(),
+                    &rec.latitude.to_string(),
+                ])
                 .map_err(|e| format!("CSV write error: {e}"))?;
         }
-        writer.flush().map_err(|e| format!("CSV flush error: {e}"))?;
+        writer
+            .flush()
+            .map_err(|e| format!("CSV flush error: {e}"))?;
 
         exported_files.push(ExportedFile {
             path: csv_path.to_string_lossy().to_string(),
@@ -400,10 +390,22 @@ pub fn run_export(
         // Generate block polygons (bounding boxes per fold)
         let mut features = Vec::new();
         for (fold_id, recs) in &fold_records {
-            let flon_min = recs.iter().map(|r| r.longitude).fold(f64::INFINITY, f64::min);
-            let flon_max = recs.iter().map(|r| r.longitude).fold(f64::NEG_INFINITY, f64::max);
-            let flat_min = recs.iter().map(|r| r.latitude).fold(f64::INFINITY, f64::min);
-            let flat_max = recs.iter().map(|r| r.latitude).fold(f64::NEG_INFINITY, f64::max);
+            let flon_min = recs
+                .iter()
+                .map(|r| r.longitude)
+                .fold(f64::INFINITY, f64::min);
+            let flon_max = recs
+                .iter()
+                .map(|r| r.longitude)
+                .fold(f64::NEG_INFINITY, f64::max);
+            let flat_min = recs
+                .iter()
+                .map(|r| r.latitude)
+                .fold(f64::INFINITY, f64::min);
+            let flat_max = recs
+                .iter()
+                .map(|r| r.latitude)
+                .fold(f64::NEG_INFINITY, f64::max);
 
             // Add small padding
             let pad = 0.01;
@@ -432,8 +434,11 @@ pub fn run_export(
             "features": features,
         });
 
-        fs::write(&blocks_path, serde_json::to_string_pretty(&geojson).unwrap())
-            .map_err(|e| format!("GeoJSON write error: {e}"))?;
+        fs::write(
+            &blocks_path,
+            serde_json::to_string_pretty(&geojson).unwrap(),
+        )
+        .map_err(|e| format!("GeoJSON write error: {e}"))?;
 
         exported_files.push(ExportedFile {
             path: blocks_path.to_string_lossy().to_string(),
@@ -446,7 +451,7 @@ pub fn run_export(
     let pa_config = pa::PaConfig {
         strategy: config.pa_strategy.clone(),
         n_points: config.n_background,
-        seed: 42,
+        seed: config.seed.unwrap_or(42),
         ..Default::default()
     };
 
@@ -504,7 +509,9 @@ pub fn run_export(
                 ])
                 .map_err(|e| format!("CSV write error: {e}"))?;
         }
-        writer.flush().map_err(|e| format!("CSV flush error: {e}"))?;
+        writer
+            .flush()
+            .map_err(|e| format!("CSV flush error: {e}"))?;
 
         exported_files.push(ExportedFile {
             path: bg_path.to_string_lossy().to_string(),
@@ -516,8 +523,7 @@ pub fn run_export(
     // 7. Generate maps via QGIS Python worker
     if config.generate_maps {
         let maps_dir = config.output_dir.join("maps");
-        std::fs::create_dir_all(&maps_dir)
-            .map_err(|e| format!("Cannot create maps dir: {e}"))?;
+        std::fs::create_dir_all(&maps_dir).map_err(|e| format!("Cannot create maps dir: {e}"))?;
 
         // Write M boundary as GeoJSON for map overlay
         let m_geojson_path = config.output_dir.join("study_area_M.geojson");
@@ -539,8 +545,11 @@ pub fn run_export(
             "type": "FeatureCollection",
             "features": [m_feature],
         });
-        std::fs::write(&m_geojson_path, serde_json::to_string_pretty(&m_geojson).unwrap())
-            .map_err(|e| format!("GeoJSON write error: {e}"))?;
+        std::fs::write(
+            &m_geojson_path,
+            serde_json::to_string_pretty(&m_geojson).unwrap(),
+        )
+        .map_err(|e| format!("GeoJSON write error: {e}"))?;
 
         exported_files.push(ExportedFile {
             path: m_geojson_path.to_string_lossy().to_string(),
@@ -610,105 +619,12 @@ pub fn run_export(
         study_area_extent: pa_report_raw.study_area_extent.clone(),
     };
 
-    // 8. Apply ensemble (if multiple models available)
-    // For demonstration: generate simulated predictions from 3 "models"
-    // In real workflow, these come from trained model checkpoints
-    let n_samples = cleaned_records.len();
-    let n_models = 3usize;
-    let mut rng: u64 = config.seed.unwrap_or(42).max(1);
-
-    let predictions: Vec<Vec<f64>> = (0..n_samples)
-        .map(|_| {
-            (0..n_models)
-                .map(|_| {
-                    // Simulated probability
-                    rng ^= rng << 13;
-                    rng ^= rng >> 7;
-                    rng ^= rng << 17;
-                    ((rng >> 11) as f64) / ((1u64 << 53) as f64)
-                })
-                .collect()
-        })
-        .collect();
-
-    let ensemble_config = ensemble::EnsembleConfig {
-        method: config.ensemble_method.clone(),
-        threshold: config.ensemble_threshold,
-        weights: None,
-    };
-
-    let ensemble_result = ensemble::ensemble_predict(&predictions, &ensemble_config);
-
-    // Save ensemble predictions
-    let ensemble_csv_path = config.output_dir.join("ensemble_predictions.csv");
-    let mut writer = csv::WriterBuilder::new()
-        .has_headers(true)
-        .from_path(&ensemble_csv_path)
-        .map_err(|e| format!("CSV write error: {e}"))?;
-
-    writer
-        .write_record(["species", "longitude", "latitude", "ensemble_probability", "ensemble_binary"])
-        .map_err(|e| format!("CSV write error: {e}"))?;
-
-    for (i, rec) in cleaned_records.iter().enumerate() {
-        writer
-            .write_record([
-                &rec.species,
-                &rec.longitude.to_string(),
-                &rec.latitude.to_string(),
-                &format!("{:.4}", ensemble_result.probability[i]),
-                &ensemble_result.binary[i].to_string(),
-            ])
-            .map_err(|e| format!("CSV write error: {e}"))?;
-    }
-    writer.flush().map_err(|e| format!("CSV flush error: {e}"))?;
-
-    exported_files.push(ExportedFile {
-        path: ensemble_csv_path.to_string_lossy().to_string(),
-        file_type: "CSV".to_string(),
-        description: format!("Ensemble predictions ({:?})", config.ensemble_method),
-    });
-
-    // Save uncertainty if available
-    if let Some(ref uncertainty) = ensemble_result.uncertainty {
-        let unc_path = config.output_dir.join("ensemble_uncertainty.csv");
-        let mut writer = csv::WriterBuilder::new()
-            .has_headers(true)
-            .from_path(&unc_path)
-            .map_err(|e| format!("CSV write error: {e}"))?;
-        writer.write_record(["longitude", "latitude", "uncertainty"]).map_err(|e| format!("CSV error: {e}"))?;
-        for (i, rec) in cleaned_records.iter().enumerate() {
-            writer.write_record([
-                &rec.longitude.to_string(),
-                &rec.latitude.to_string(),
-                &uncertainty[i].to_string(),
-            ]).map_err(|e| format!("CSV error: {e}"))?;
-        }
-        writer.flush().map_err(|e| format!("CSV flush error: {e}"))?;
-
-        exported_files.push(ExportedFile {
-            path: unc_path.to_string_lossy().to_string(),
-            file_type: "CSV".to_string(),
-            description: "Ensemble uncertainty (CV/CI)".to_string(),
-        });
-    }
-
-    let ensemble_summary = EnsembleSummary {
-        method: format!("{:?}", config.ensemble_method),
-        threshold: config.ensemble_threshold,
-        n_models,
-        mean_probability: ensemble_result.probability.iter().sum::<f64>() / n_samples as f64,
-        presence_count: ensemble_result.binary.iter().filter(|&&b| b).count(),
-        absence_count: ensemble_result.binary.iter().filter(|&&b| !b).count(),
-        uncertainty_available: ensemble_result.uncertainty.is_some(),
-    };
-
     Ok(ExportReport {
         output_dir: config.output_dir.to_string_lossy().to_string(),
         exported_files,
         cv_report: Some(cv_summary),
         pa_report: Some(pa_summary),
-        ensemble_report: Some(ensemble_summary),
+        ensemble_report: None,
     })
 }
 
@@ -721,7 +637,10 @@ fn find_python() -> PathBuf {
     PathBuf::from("python")
 }
 
-fn call_map_generator(python: &Path, request: &serde_json::Value) -> Result<serde_json::Value, String> {
+fn call_map_generator(
+    python: &Path,
+    request: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
 
@@ -735,8 +654,7 @@ fn call_map_generator(python: &Path, request: &serde_json::Value) -> Result<serd
         .map_err(|e| format!("Cannot spawn map generator: {e}"))?;
 
     if let Some(ref mut stdin) = child.stdin {
-        serde_json::to_writer(&mut *stdin, request)
-            .map_err(|e| format!("Write error: {e}"))?;
+        serde_json::to_writer(&mut *stdin, request).map_err(|e| format!("Write error: {e}"))?;
         writeln!(stdin).map_err(|e| format!("Write newline error: {e}"))?;
     }
 

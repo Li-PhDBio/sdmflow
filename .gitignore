@@ -14,3 +14,9 @@ Thumbs.db
 /artifacts/
 /scratch/
 /diagnostics/
+
+/validation/runs/
+/validation/local/
+/packaging/stage/
+*.Rhistory
+*.RData

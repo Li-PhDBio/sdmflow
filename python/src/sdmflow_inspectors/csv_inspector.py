@@ -27,11 +27,6 @@ def _find_column(columns: list[str], patterns: list[str]) -> str | None:
     for pattern in patterns:
         if pattern in lower_cols:
             return lower_cols[pattern]
-    # Partial match
-    for pattern in patterns:
-        for lc, orig in lower_cols.items():
-            if pattern in lc:
-                return orig
     return None
 
 

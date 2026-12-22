@@ -147,7 +147,12 @@ pub fn projection_report(
     n_models: usize,
     ensemble_method: &str,
 ) -> ProjectionReport {
-    let chunks = generate_chunks(meta.width, meta.height, config.chunk_rows, config.chunk_cols);
+    let chunks = generate_chunks(
+        meta.width,
+        meta.height,
+        config.chunk_rows,
+        config.chunk_cols,
+    );
     let total_pixels = meta.width * meta.height;
     let chunk_count = chunks.len();
 
@@ -236,7 +241,11 @@ pub fn compute_mess(
                 }
             } else {
                 // Zero range: check if value matches
-                if (val - train_min).abs() < 1e-10 { 100.0 } else { -100.0 }
+                if (val - train_min).abs() < 1e-10 {
+                    100.0
+                } else {
+                    -100.0
+                }
             };
 
             variable_contributions[i][j] = similarity;

@@ -134,11 +134,7 @@ fn classify_file(path: &Path, _sha: Option<&str>) -> (Role, ImportStatus, Vec<St
             (role, ImportStatus::ReviewRequired, vec![])
         }
         // COG / cloud-optimized
-        "cog" => (
-            Role::PredictorRaster,
-            ImportStatus::ReviewRequired,
-            vec![],
-        ),
+        "cog" => (Role::PredictorRaster, ImportStatus::ReviewRequired, vec![]),
 
         // Vector formats
         "shp" | "gpkg" | "geojson" | "json" | "kml" | "kmz" | "gdb" => {

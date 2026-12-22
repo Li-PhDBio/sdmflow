@@ -63,9 +63,9 @@ pub fn thin_distance(records: &[ThinRecord], distance_km: f64) -> (Vec<usize>, T
     let mut kept_coords: Vec<(f64, f64)> = Vec::new();
 
     for (i, rec) in records.iter().enumerate() {
-        let too_close = kept_coords.iter().any(|(lon, lat)| {
-            haversine_km(rec.longitude, rec.latitude, *lon, *lat) < distance_km
-        });
+        let too_close = kept_coords
+            .iter()
+            .any(|(lon, lat)| haversine_km(rec.longitude, rec.latitude, *lon, *lat) < distance_km);
 
         if !too_close {
             kept.push(i);
@@ -172,7 +172,7 @@ mod tests {
             make_thin(1, -74.0, 5.0),
             make_thin(2, -75.0, 6.0),
         ];
-        let (kept, report) = thin_distance(&records, 10.0);
+        let (_kept, report) = thin_distance(&records, 10.0);
         assert_eq!(report.output_count, 3);
     }
 
@@ -183,16 +183,13 @@ mod tests {
             make_thin(1, 73.01, 4.51), // same 0.5° cell
             make_thin(2, 74.0, 5.0),   // different cell
         ];
-        let (kept, report) = thin_grid_cell(&records, 0.5);
+        let (_kept, report) = thin_grid_cell(&records, 0.5);
         assert_eq!(report.output_count, 2);
     }
 
     #[test]
     fn test_grid_cell_preserves_first() {
-        let records = vec![
-            make_thin(0, 73.0, 4.5),
-            make_thin(1, 73.01, 4.51),
-        ];
+        let records = vec![make_thin(0, 73.0, 4.5), make_thin(1, 73.01, 4.51)];
         let (kept, _) = thin_grid_cell(&records, 0.5);
         assert_eq!(kept, vec![0]); // first record in cell is kept
     }

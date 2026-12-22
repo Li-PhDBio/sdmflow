@@ -32,6 +32,8 @@ impl Default for GlmConfig {
 /// Trained GLM model.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GlmModel {
+    #[serde(default)]
+    config: GlmConfig,
     /// Coefficients (intercept + one per feature).
     pub coefficients: Vec<f64>,
     /// Feature names.
@@ -41,8 +43,9 @@ pub struct GlmModel {
 }
 
 impl GlmModel {
-    pub fn new(_config: &GlmConfig) -> Self {
+    pub fn new(config: &GlmConfig) -> Self {
         Self {
+            config: config.clone(),
             coefficients: Vec::new(),
             variable_names: Vec::new(),
             intercept: 0.0,
@@ -83,12 +86,36 @@ impl SdmModel for GlmModel {
             return Err("Empty training data".to_string());
         }
 
-        self.variable_names = data.variable_names.clone();
+        if data.features.len() != n
+            || data
+                .features
+                .iter()
+                .any(|r| r.len() != p || r.iter().any(|v| !v.is_finite()))
+            || data.labels.iter().any(|&y| y != 0.0 && y != 1.0)
+            || data
+                .weights
+                .as_ref()
+                .is_some_and(|w| w.len() != n || w.iter().any(|&v| !v.is_finite() || v < 0.0))
+            || !self.config.alpha.is_finite()
+            || self.config.alpha < 0.0
+            || !self.config.tol.is_finite()
+            || self.config.tol <= 0.0
+        {
+            return Err("SDMFLOW_INVALID_TRAINING_DATA".into());
+        }
+        for class in [0.0, 1.0] {
+            if !(0..n).any(|i| {
+                data.labels[i] == class && data.weights.as_ref().map_or(true, |w| w[i] > 0.0)
+            }) {
+                return Err("SDMFLOW_SINGLE_CLASS".into());
+            }
+        }
 
         // Initialize coefficients to zero
         let mut beta = vec![0.0f64; p + 1]; // +1 for intercept
 
-        let config = GlmConfig::default();
+        let config = &self.config;
+        let mut converged = false;
 
         // IRLS (Iteratively Reweighted Least Squares)
         for _iter in 0..config.max_iter {
@@ -112,6 +139,9 @@ impl SdmModel for GlmModel {
                 let mu_i = mu[i].clamp(1e-10, 1.0 - 1e-10);
                 w[i] = mu_i * (1.0 - mu_i);
                 z[i] = eta[i] + (data.labels[i] - mu_i) / w[i];
+                if let Some(weights) = &data.weights {
+                    w[i] *= weights[i];
+                }
             }
 
             // Solve weighted least squares: (X'WX + alpha*I) * beta = X'Wz
@@ -155,10 +185,15 @@ impl SdmModel for GlmModel {
             beta = new_beta;
 
             if delta < config.tol {
+                converged = true;
                 break;
             }
         }
 
+        if !converged {
+            return Err("SDMFLOW_GLM_NOT_CONVERGED".into());
+        }
+        self.variable_names = data.variable_names.clone();
         self.intercept = beta[0];
         self.coefficients = beta[1..].to_vec();
 
@@ -166,10 +201,14 @@ impl SdmModel for GlmModel {
     }
 
     fn predict(&self, features: &[Vec<f64>]) -> Result<Prediction, String> {
-        let probability: Vec<f64> = features
-            .iter()
-            .map(|f| self.predict_single(f))
-            .collect();
+        if self.coefficients.is_empty()
+            || features.iter().any(|row| {
+                row.len() != self.coefficients.len() || row.iter().any(|x| !x.is_finite())
+            })
+        {
+            return Err("SDMFLOW_INVALID_PREDICTORS".into());
+        }
+        let probability: Vec<f64> = features.iter().map(|f| self.predict_single(f)).collect();
 
         Ok(Prediction {
             probability,
@@ -320,7 +359,12 @@ mod tests {
     #[test]
     fn test_glm_variable_importance() {
         let data = TrainingData {
-            features: vec![vec![1.0, 2.0], vec![3.0, 4.0], vec![5.0, 6.0], vec![7.0, 8.0]],
+            features: vec![
+                vec![1.0, 2.0],
+                vec![3.0, 4.0],
+                vec![5.0, 6.0],
+                vec![7.0, 8.0],
+            ],
             labels: vec![1.0, 1.0, 0.0, 0.0],
             weights: None,
             variable_names: vec!["bio1".to_string(), "bio2".to_string()],
@@ -339,7 +383,12 @@ mod tests {
     #[test]
     fn test_glm_save_load() {
         let data = TrainingData {
-            features: vec![vec![1.0, 2.0], vec![3.0, 4.0], vec![5.0, 6.0], vec![7.0, 8.0]],
+            features: vec![
+                vec![1.0, 2.0],
+                vec![3.0, 4.0],
+                vec![5.0, 6.0],
+                vec![7.0, 8.0],
+            ],
             labels: vec![1.0, 1.0, 0.0, 0.0],
             weights: None,
             variable_names: vec!["x1".to_string(), "x2".to_string()],
@@ -380,4 +429,21 @@ mod tests {
         assert!(!model.requires_java());
         assert!(!model.supports_gpu());
     }
+}
+
+#[test]
+fn weighted_intercept_and_invalid_weights() {
+    let mut d = TrainingData {
+        features: vec![vec![0.]; 2],
+        labels: vec![1., 0.],
+        weights: Some(vec![3., 1.]),
+        variable_names: vec!["x".into()],
+        fold_ids: None,
+    };
+    let mut m = GlmModel::new(&GlmConfig::default());
+    m.train(&d).unwrap();
+    assert!((m.predict_single(&[0.]) - 0.75).abs() < 1e-8);
+    assert!(m.predict(&[vec![]]).is_err());
+    d.weights = Some(vec![1., -1.]);
+    assert!(m.train(&d).is_err());
 }

@@ -263,12 +263,7 @@ fn detect_disks_windows() -> Vec<DiskInfo> {
         let mut total_free: u64 = 0;
 
         let success = unsafe {
-            GetDiskFreeSpaceExW(
-                wide.as_ptr(),
-                &mut free_avail,
-                &mut total,
-                &mut total_free,
-            )
+            GetDiskFreeSpaceExW(wide.as_ptr(), &mut free_avail, &mut total, &mut total_free)
         };
 
         if success != 0 && total > 0 {
@@ -399,10 +394,7 @@ mod tests {
     fn test_detect_memory() {
         let mem = detect_memory();
         assert!(mem.total_bytes > 0, "total_bytes should be > 0");
-        assert!(
-            mem.available_bytes > 0,
-            "available_bytes should be > 0"
-        );
+        assert!(mem.available_bytes > 0, "available_bytes should be > 0");
     }
 
     #[test]

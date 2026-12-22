@@ -99,9 +99,7 @@ fn parse_java_major(version_str: &str) -> Option<u32> {
 /// Detect Python installation.
 fn detect_python() -> Option<PythonInfo> {
     // Try python3 first, then python
-    let (python_cmd, output) = if let Ok(out) = Command::new("python3")
-        .args(["--version"])
-        .output()
+    let (python_cmd, output) = if let Ok(out) = Command::new("python3").args(["--version"]).output()
     {
         ("python3", out)
     } else {
@@ -207,11 +205,7 @@ fn detect_gdal() -> Option<GdalInfo> {
         }
     };
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let version = stdout
-        .lines()
-        .next()
-        .unwrap_or("unknown")
-        .to_string();
+    let version = stdout.lines().next().unwrap_or("unknown").to_string();
 
     // Get gdalinfo path
     let path = Command::new("where")

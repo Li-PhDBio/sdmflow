@@ -33,6 +33,9 @@ def main(stdin: TextIO = sys.stdin, stdout: TextIO = sys.stdout) -> int:
         stdout.write(json.dumps({"ok": False, "error": f"invalid JSON: {e}"}) + "\n")
         return 1
 
+    if not isinstance(request, dict):
+        stdout.write(json.dumps({"ok": False, "error": "invalid request", "reviewCodes": []}) + "\n")
+        return 1
     operation = request.get("operation")
     if operation != "inspect":
         stdout.write(
@@ -41,7 +44,7 @@ def main(stdin: TextIO = sys.stdin, stdout: TextIO = sys.stdout) -> int:
         return 1
 
     path_str = request.get("path")
-    if not path_str:
+    if not isinstance(path_str, str) or not path_str:
         stdout.write(json.dumps({"ok": False, "error": "missing path"}) + "\n")
         return 1
 

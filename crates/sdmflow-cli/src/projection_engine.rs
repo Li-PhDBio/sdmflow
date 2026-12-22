@@ -87,10 +87,10 @@ pub struct ProjectionSpec {
     pub output_path: String,
     pub binary: bool,
     pub threshold: f64,
-    pub clamp: bool,         // clamp values outside training range
-    pub mess: bool,          // compute MESS
-    pub exdet: bool,         // compute ExDet
-    pub uncertainty: bool,   // compute ensemble uncertainty
+    pub clamp: bool,       // clamp values outside training range
+    pub mess: bool,        // compute MESS
+    pub exdet: bool,       // compute ExDet
+    pub uncertainty: bool, // compute ensemble uncertainty
 }
 
 /// Projection result.
@@ -114,42 +114,82 @@ pub fn predefined_regions() -> Vec<TargetRegion> {
     vec![
         TargetRegion {
             name: "Global".to_string(),
-            extent: Extent { xmin: -180.0, ymin: -90.0, xmax: 180.0, ymax: 90.0 },
+            extent: Extent {
+                xmin: -180.0,
+                ymin: -90.0,
+                xmax: 180.0,
+                ymax: 90.0,
+            },
             source: RegionSource::Predefined,
         },
         TargetRegion {
             name: "China".to_string(),
-            extent: Extent { xmin: 73.0, ymin: 18.0, xmax: 135.0, ymax: 54.0 },
+            extent: Extent {
+                xmin: 73.0,
+                ymin: 18.0,
+                xmax: 135.0,
+                ymax: 54.0,
+            },
             source: RegionSource::Predefined,
         },
         TargetRegion {
             name: "Asia".to_string(),
-            extent: Extent { xmin: 26.0, ymin: -10.0, xmax: 180.0, ymax: 80.0 },
+            extent: Extent {
+                xmin: 26.0,
+                ymin: -10.0,
+                xmax: 180.0,
+                ymax: 80.0,
+            },
             source: RegionSource::Predefined,
         },
         TargetRegion {
             name: "Europe".to_string(),
-            extent: Extent { xmin: -25.0, ymin: 35.0, xmax: 45.0, ymax: 72.0 },
+            extent: Extent {
+                xmin: -25.0,
+                ymin: 35.0,
+                xmax: 45.0,
+                ymax: 72.0,
+            },
             source: RegionSource::Predefined,
         },
         TargetRegion {
             name: "Africa".to_string(),
-            extent: Extent { xmin: -20.0, ymin: -35.0, xmax: 55.0, ymax: 38.0 },
+            extent: Extent {
+                xmin: -20.0,
+                ymin: -35.0,
+                xmax: 55.0,
+                ymax: 38.0,
+            },
             source: RegionSource::Predefined,
         },
         TargetRegion {
             name: "North America".to_string(),
-            extent: Extent { xmin: -170.0, ymin: 15.0, xmax: -50.0, ymax: 75.0 },
+            extent: Extent {
+                xmin: -170.0,
+                ymin: 15.0,
+                xmax: -50.0,
+                ymax: 75.0,
+            },
             source: RegionSource::Predefined,
         },
         TargetRegion {
             name: "South America".to_string(),
-            extent: Extent { xmin: -82.0, ymin: -56.0, xmax: -34.0, ymax: 13.0 },
+            extent: Extent {
+                xmin: -82.0,
+                ymin: -56.0,
+                xmax: -34.0,
+                ymax: 13.0,
+            },
             source: RegionSource::Predefined,
         },
         TargetRegion {
             name: "Oceania".to_string(),
-            extent: Extent { xmin: 110.0, ymin: -47.0, xmax: 180.0, ymax: -10.0 },
+            extent: Extent {
+                xmin: 110.0,
+                ymin: -47.0,
+                xmax: 180.0,
+                ymax: -10.0,
+            },
             source: RegionSource::Predefined,
         },
     ]
@@ -194,14 +234,8 @@ pub fn predefined_climates() -> Vec<ClimateSource> {
 }
 
 /// Compute suitable area in km² from a probability raster.
-pub fn compute_suitable_area(
-    probability: &[f64],
-    threshold: f64,
-    pixel_area_km2: f64,
-) -> f64 {
-    probability.iter()
-        .filter(|&&p| p >= threshold)
-        .count() as f64 * pixel_area_km2
+pub fn compute_suitable_area(probability: &[f64], threshold: f64, pixel_area_km2: f64) -> f64 {
+    probability.iter().filter(|&&p| p >= threshold).count() as f64 * pixel_area_km2
 }
 
 /// Compute centroid of suitable area.
@@ -240,10 +274,7 @@ pub fn compute_centroid(
 }
 
 /// Compute centroid shift between two projections (in km).
-pub fn compute_centroid_shift_km(
-    centroid1: (f64, f64),
-    centroid2: (f64, f64),
-) -> f64 {
+pub fn compute_centroid_shift_km(centroid1: (f64, f64), centroid2: (f64, f64)) -> f64 {
     haversine_km(centroid1.0, centroid1.1, centroid2.0, centroid2.1)
 }
 
@@ -262,7 +293,9 @@ pub fn compare_projections(
     current: &ProjectionResult,
     future: &ProjectionResult,
 ) -> ProjectionComparison {
-    let area_change_pct = if let (Some(curr_area), Some(fut_area)) = (current.suitable_area_km2, future.suitable_area_km2) {
+    let area_change_pct = if let (Some(curr_area), Some(fut_area)) =
+        (current.suitable_area_km2, future.suitable_area_km2)
+    {
         if curr_area > 0.0 {
             ((fut_area - curr_area) / curr_area) * 100.0
         } else {
@@ -328,7 +361,9 @@ pub fn prompt_projection_config() -> Vec<ProjectionSpec> {
             io::stdout().flush().ok();
             let mut input = String::new();
             io::stdin().read_line(&mut input).ok();
-            let region_indices: Vec<usize> = input.trim().split(',')
+            let region_indices: Vec<usize> = input
+                .trim()
+                .split(',')
                 .filter_map(|s| s.trim().parse::<usize>().ok())
                 .map(|i| i - 1)
                 .collect();
@@ -342,7 +377,9 @@ pub fn prompt_projection_config() -> Vec<ProjectionSpec> {
             io::stdout().flush().ok();
             let mut input = String::new();
             io::stdin().read_line(&mut input).ok();
-            let climate_indices: Vec<usize> = input.trim().split(',')
+            let climate_indices: Vec<usize> = input
+                .trim()
+                .split(',')
                 .filter_map(|s| s.trim().parse::<usize>().ok())
                 .map(|i| i - 1)
                 .collect();
@@ -359,7 +396,10 @@ pub fn prompt_projection_config() -> Vec<ProjectionSpec> {
                             scenario,
                             target_region: regions[ri].clone(),
                             climate_source: climates[ci].clone(),
-                            output_path: format!("projection_{}_{}.tif", regions[ri].name, climates[ci].name),
+                            output_path: format!(
+                                "projection_{}_{}.tif",
+                                regions[ri].name, climates[ci].name
+                            ),
                             binary: true,
                             threshold: 0.5,
                             clamp: true,
@@ -391,7 +431,10 @@ pub fn prompt_projection_config() -> Vec<ProjectionSpec> {
             let mut input = String::new();
             io::stdin().read_line(&mut input).ok();
             let region_idx: usize = input.trim().parse::<usize>().unwrap_or(1).saturating_sub(1);
-            let region = regions.get(region_idx).cloned().unwrap_or_else(|| regions[0].clone());
+            let region = regions
+                .get(region_idx)
+                .cloned()
+                .unwrap_or_else(|| regions[0].clone());
 
             // Select climate
             println!("\nClimate scenarios:");
@@ -404,7 +447,10 @@ pub fn prompt_projection_config() -> Vec<ProjectionSpec> {
             let mut input = String::new();
             io::stdin().read_line(&mut input).ok();
             let climate_idx: usize = input.trim().parse::<usize>().unwrap_or(1).saturating_sub(1);
-            let climate = climates.get(climate_idx).cloned().unwrap_or_else(|| climates[0].clone());
+            let climate = climates
+                .get(climate_idx)
+                .cloned()
+                .unwrap_or_else(|| climates[0].clone());
 
             // MESS/ExDet
             print!("Compute MESS? [Y/n]: ");
@@ -426,7 +472,11 @@ pub fn prompt_projection_config() -> Vec<ProjectionSpec> {
             io::stdin().read_line(&mut input).ok();
             let clamp = !matches!(input.trim().to_lowercase().as_str(), "n" | "no");
 
-            let output_name = format!("projection_{}_{}", region.name.replace(" ", "_"), climate.name.replace(" ", "_"));
+            let output_name = format!(
+                "projection_{}_{}",
+                region.name.replace(" ", "_"),
+                climate.name.replace(" ", "_")
+            );
 
             specs.push(ProjectionSpec {
                 scenario,
@@ -477,12 +527,14 @@ mod tests {
     fn test_compute_centroid() {
         // 4x4 grid, threshold 0.5
         let prob = vec![
-            0.1, 0.2, 0.8, 0.9,
-            0.3, 0.7, 0.6, 0.4,
-            0.2, 0.5, 0.3, 0.1,
-            0.1, 0.2, 0.1, 0.1,
+            0.1, 0.2, 0.8, 0.9, 0.3, 0.7, 0.6, 0.4, 0.2, 0.5, 0.3, 0.1, 0.1, 0.2, 0.1, 0.1,
         ];
-        let extent = Extent { xmin: 0.0, ymin: 0.0, xmax: 4.0, ymax: 4.0 };
+        let extent = Extent {
+            xmin: 0.0,
+            ymin: 0.0,
+            xmax: 4.0,
+            ymax: 4.0,
+        };
         let centroid = compute_centroid(&prob, 0.5, 4, 4, &extent);
         assert!(centroid.is_some());
         let (lon, lat) = centroid.unwrap();

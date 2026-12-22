@@ -1,7 +1,6 @@
 # sdmflow TODO
 
-This backlog is ordered by delivery milestones. Checked items are implemented
-and verified. Each milestone should remain independently testable.
+Historical checklist only. Check marks predate the integrity audit. See [the current development plan](docs/development-plan.md) for verified status.
 
 ## M0: Repository Foundation
 

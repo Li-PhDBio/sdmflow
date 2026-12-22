@@ -151,11 +151,7 @@ pub fn generate_disk(
         let lat = py + dy;
 
         // Check within extent
-        if lon >= extent.xmin
-            && lon <= extent.xmax
-            && lat >= extent.ymin
-            && lat <= extent.ymax
-        {
+        if lon >= extent.xmin && lon <= extent.xmax && lat >= extent.ymin && lat <= extent.ymax {
             points.push(BackgroundPoint {
                 index: points.len() as u64,
                 longitude: lon,
@@ -320,7 +316,11 @@ mod tests {
                 let d = ((p.longitude - px).powi(2) + (p.latitude - py).powi(2)).sqrt();
                 d < 1.0 // generous tolerance
             });
-            assert!(near, "Point ({}, {}) not near any presence", p.longitude, p.latitude);
+            assert!(
+                near,
+                "Point ({}, {}) not near any presence",
+                p.longitude, p.latitude
+            );
         }
     }
 
@@ -337,8 +337,16 @@ mod tests {
 
     #[test]
     fn test_deterministic_output() {
-        let config1 = PaConfig { n_points: 50, seed: 42, ..Default::default() };
-        let config2 = PaConfig { n_points: 50, seed: 42, ..Default::default() };
+        let config1 = PaConfig {
+            n_points: 50,
+            seed: 42,
+            ..Default::default()
+        };
+        let config2 = PaConfig {
+            n_points: 50,
+            seed: 42,
+            ..Default::default()
+        };
         let (p1, _) = generate_random(&test_extent(), &config1);
         let (p2, _) = generate_random(&test_extent(), &config2);
         for (a, b) in p1.iter().zip(p2.iter()) {

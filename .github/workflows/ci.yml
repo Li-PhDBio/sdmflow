@@ -17,7 +17,9 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run Rust tests
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
+      - name: Build standalone Windows desktop
+        run: cargo build --release --locked -p sdmflow-desktop
 
   python:
     name: Python pytest

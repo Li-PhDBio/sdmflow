@@ -1,0 +1,363 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub type Measures = BTreeMap<String, Option<f64>>;
+type Result<T> = std::result::Result<T, String>;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Scores {
+    pub cutoff: f64,
+    pub raw: Measures,
+    pub biomod: Measures,
+    pub mpa_cutoff: f64,
+}
+
+fn divided(a: f64, b: f64) -> Option<f64> {
+    let result = a / b;
+    result.is_finite().then_some(result)
+}
+fn pairs(y: &[f64], p: &[f64]) -> Result<()> {
+    if y.is_empty() || y.len() != p.len() || y.iter().chain(p).any(|s| !s.is_finite()) {
+        return Err("SDMFLOW_INVALID_PAIR".into());
+    }
+    Ok(())
+}
+fn check(y: &[f64], p: &[f64]) -> Result<()> {
+    pairs(y, p)?;
+    if y.iter().any(|&v| v != 0. && v != 1.) || p.iter().any(|x| !(0. ..=1.).contains(x)) {
+        return Err("SDMFLOW_INVALID_BINARY".into());
+    }
+    if !y.contains(&0.) || !y.contains(&1.) {
+        return Err("SDMFLOW_SINGLE_CLASS".into());
+    }
+    Ok(())
+}
+
+pub fn threshold(score: f64, cut: f64, filter: bool) -> f64 {
+    if score < cut {
+        0.
+    } else if filter {
+        score
+    } else {
+        1.
+    }
+}
+
+pub fn quantile(sorted: &[f64], q: f64) -> f64 {
+    let pos = (sorted.len() - 1) as f64 * q;
+    let t = pos.fract();
+    sorted[pos.floor() as usize] * (1. - t) + sorted[pos.ceil() as usize] * t
+}
+
+fn rank(values: &[f64]) -> Vec<f64> {
+    let mut ids: Vec<_> = (0..values.len()).collect();
+    ids.sort_by(|&a, &b| values[a].total_cmp(&values[b]));
+    let mut dst = vec![0.; ids.len()];
+    let mut i = 0;
+    while i < ids.len() {
+        let mut end = i + 1;
+        while end < ids.len() && values[ids[i]] == values[ids[end]] {
+            end += 1;
+        }
+        for &j in &ids[i..end] {
+            dst[j] = (i + end - 1) as f64 / 2.;
+        }
+        i = end;
+    }
+    dst
+}
+pub fn correlation(x: &[f64], y: &[f64]) -> Option<f64> {
+    if x.len() != y.len() || x.len() < 2 {
+        return None;
+    }
+    let mx = x.iter().sum::<f64>() / x.len() as f64;
+    let my = y.iter().sum::<f64>() / y.len() as f64;
+    let (mut xx, mut yy, mut xy) = (0., 0., 0.);
+    for (&a, &b) in x.iter().zip(y) {
+        xx += (a - mx).powi(2);
+        yy += (b - my).powi(2);
+        xy += (a - mx) * (b - my);
+    }
+    divided(xy, (xx * yy).sqrt()).map(|c| c.clamp(-1., 1.))
+}
+
+pub fn boyce(available: &[f64], observed: &[f64]) -> Option<f64> {
+    if available.is_empty()
+        || observed.is_empty()
+        || available.iter().chain(observed).any(|x| !x.is_finite())
+    {
+        return None;
+    }
+    let min = available.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = available.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    if max <= min {
+        return None;
+    }
+    let width = (max - min) / 10.;
+    let mut pe = Vec::new();
+    for i in 0..=100 {
+        let lo = min + width * 9. * i as f64 / 100.;
+        let hi = if i == 100 { max } else { lo + width };
+        let count = |v: &[f64]| v.iter().filter(|&&x| x >= lo && x <= hi).count() as f64;
+        if let Some(v) = divided(count(observed), count(available)) {
+            if pe.last() != Some(&v) {
+                pe.push(v)
+            }
+        }
+    }
+    let index = (0..pe.len()).map(|n| n as f64).collect::<Vec<_>>();
+    correlation(&index, &rank(&pe)).map(|r| (r * 1000.).round() / 1000.)
+}
+
+fn pr_gain(y: &[f64], p: &[f64]) -> Option<f64> {
+    let mut ids: Vec<_> = (0..y.len()).collect();
+    ids.sort_by(|&a, &b| p[b].total_cmp(&p[a]));
+    let pos = y.iter().sum::<f64>();
+    let ratio = pos / (y.len() as f64 - pos);
+    let cross = ratio * pos / (1. + ratio);
+    let mut tp = 0.;
+    let mut fp = 0.;
+    let mut area = 0.;
+    let mut at = 0;
+    while at < ids.len() {
+        let start = at;
+        let (old_t, old_f) = (tp, fp);
+        while at < ids.len() && p[ids[at]] == p[ids[start]] {
+            tp += y[ids[at]];
+            fp += 1. - y[ids[at]];
+            at += 1;
+        }
+        if tp <= cross || tp == old_t {
+            continue;
+        }
+        let a = old_t.max(cross);
+        let b = old_f + (a - old_t) * (fp - old_f) / (tp - old_t);
+        let delta = ratio * pos * (1. / a - 1. / tp);
+        area += delta * (2. - ratio * (b / a + fp / tp)) / 2.;
+    }
+    area.is_finite().then_some(area)
+}
+
+pub fn binary(y: &[f64], p: &[f64], cutoff: f64) -> Result<Scores> {
+    check(y, p)?;
+    if !(0. ..=1.).contains(&cutoff) {
+        return Err("SDMFLOW_BAD_THRESHOLD".into());
+    }
+    let mut observed = Vec::new();
+    let (mut tp, mut tn, mut fp, mut miss) = (0., 0., 0., 0.);
+    for (&label, &score) in y.iter().zip(p) {
+        if label == 1. {
+            observed.push(score)
+        }
+        match (label == 1., score >= cutoff) {
+            (true, true) => tp += 1.,
+            (true, false) => miss += 1.,
+            (false, true) => fp += 1.,
+            (false, false) => tn += 1.,
+        }
+    }
+    observed.sort_by(f64::total_cmp);
+    let n = y.len() as f64;
+    let hit_chance = (tp + fp) * (tp + miss) / n;
+    let basic = crate::model_trait::compute_metrics(y, p, cutoff);
+    let raw: Measures = [
+        ("AUCroc", Some(basic.auc)),
+        ("AUCprg", pr_gain(y, p)),
+        ("TSS", Some(basic.tss)),
+        ("KAPPA", Some(basic.kappa)),
+        ("ACCURACY", Some(basic.accuracy)),
+        ("POD", Some(basic.sensitivity)),
+        ("POFD", divided(fp, fp + tn)),
+        ("FAR", divided(fp, tp + fp)),
+        ("SR", divided(tp, tp + fp)),
+        ("BIAS", divided(tp + fp, tp + miss)),
+        ("CSI", divided(tp, tp + fp + miss)),
+        ("ETS", divided(tp - hit_chance, tp + fp + miss - hit_chance)),
+        ("OR", divided(tp * tn, fp * miss)),
+        ("ORSS", divided(tp * tn - fp * miss, tp * tn + fp * miss)),
+        ("BOYCE", boyce(p, &observed)),
+        ("MPA", None),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.into(), v))
+    .collect();
+    let mut biomod = raw.clone();
+    for (key, ideal) in [("POFD", 0.), ("FAR", 0.), ("BIAS", 1.), ("OR", 1e6)] {
+        biomod.insert(key.into(), raw[key].map(|s| 1. - (s - ideal).abs()));
+    }
+    Ok(Scores {
+        cutoff,
+        raw,
+        biomod,
+        mpa_cutoff: quantile(&observed, 0.1),
+    })
+}
+
+pub fn optimal_tss(y: &[f64], p: &[f64], steps: usize) -> Result<(f64, f64)> {
+    check(y, p)?;
+    if !(2..=100000).contains(&steps) {
+        return Err("SDMFLOW_BAD_STEPS".into());
+    }
+    let mut a = Vec::new();
+    let mut b = Vec::new();
+    for (&t, &s) in y.iter().zip(p) {
+        if t == 1. {
+            a.push(s)
+        } else {
+            b.push(s)
+        }
+    }
+    a.sort_by(f64::total_cmp);
+    b.sort_by(f64::total_cmp);
+    let min = a[0].min(b[0]);
+    let max = a[a.len() - 1].max(b[b.len() - 1]);
+    let mut best = f64::NEG_INFINITY;
+    let mut ties = Vec::new();
+    for i in 0..steps {
+        let t = ((min + (max - min) * i as f64 / (steps - 1) as f64) * 1000.).round() / 1000.;
+        let score = b.partition_point(|&s| s < t) as f64 / b.len() as f64
+            - a.partition_point(|&s| s < t) as f64 / a.len() as f64;
+        if score > best + 1e-12 {
+            best = score;
+            ties.clear()
+        }
+        if (score - best).abs() < 1e-12 && ties.last() != Some(&t) {
+            ties.push(t)
+        }
+    }
+    Ok((ties[(ties.len() - 1) / 2], best))
+}
+
+pub fn numeric(y: &[f64], p: &[f64], k: usize) -> Result<Measures> {
+    pairs(y, p)?;
+    let n = y.len();
+    let mut sum = 0.;
+    let mut sq = 0.;
+    let mut max = 0f64;
+    for (&a, &b) in y.iter().zip(p) {
+        sum += (a - b).abs();
+        sq += (a - b).powi(2);
+        max = max.max((a - b).abs());
+    }
+    let mse = sq / n as f64;
+    let r2 = correlation(y, p).map(|r| r * r);
+    let adj = r2.and_then(|r| {
+        if k < n - 1 {
+            Some(1. - (1. - r) * (n - 1) as f64 / (n - 1 - k) as f64)
+        } else {
+            None
+        }
+    });
+    Ok([
+        ("MSE", Some(mse)),
+        ("RMSE", Some(mse.sqrt())),
+        ("MAE", Some(sum / n as f64)),
+        ("Max_error", Some(max)),
+        ("Rsquared", r2),
+        ("Rsquared_aj", adj),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.into(), v))
+    .collect())
+}
+
+pub fn classes(y: &[usize], p: &[usize], k: usize) -> Result<Measures> {
+    if y.len() != p.len()
+        || y.is_empty()
+        || !(2..=65536).contains(&k)
+        || y.iter().chain(p).any(|&i| i >= k)
+    {
+        return Err("SDMFLOW_INVALID_CLASSES".into());
+    }
+    let mut actual = vec![0.; k];
+    let mut predicted = actual.clone();
+    let mut correct = actual.clone();
+    for (&a, &b) in y.iter().zip(p) {
+        actual[a] += 1.;
+        predicted[b] += 1.;
+        if a == b {
+            correct[a] += 1.;
+        }
+    }
+    let mean = |v: &[f64]| -> Option<f64> {
+        let r: Vec<_> = v
+            .iter()
+            .zip(&correct)
+            .filter_map(|(&a, &b)| divided(b, a))
+            .collect();
+        divided(r.iter().sum(), r.len() as f64)
+    };
+    let precision = mean(&predicted);
+    let recall = mean(&actual);
+    let f1 = precision
+        .zip(recall)
+        .and_then(|(p, r)| divided(2. * p * r, p + r));
+    Ok([
+        (
+            "Accuracy",
+            Some(correct.iter().sum::<f64>() / y.len() as f64),
+        ),
+        ("Recall", recall),
+        ("Precision", precision),
+        ("F1", f1),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.into(), v))
+    .collect())
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, Clone)]
+pub struct Range {
+    pub loss: u64,
+    pub stable_abs: u64,
+    pub stable_pres: u64,
+    pub gain: u64,
+}
+impl Range {
+    pub fn observe(&mut self, now: bool, next: bool) -> i8 {
+        match (now, next) {
+            (true, false) => {
+                self.loss += 1;
+                -2
+            }
+            (true, true) => {
+                self.stable_pres += 1;
+                -1
+            }
+            (false, false) => {
+                self.stable_abs += 1;
+                0
+            }
+            (false, true) => {
+                self.gain += 1;
+                1
+            }
+        }
+    }
+    pub fn report(&self) -> Measures {
+        let current = (self.loss + self.stable_pres) as f64;
+        let lost = self.loss as f64;
+        let gained = self.gain as f64;
+        [
+            ("Loss", Some(lost)),
+            ("Stable_Abs", Some(self.stable_abs as f64)),
+            ("Stable_Pres", Some(self.stable_pres as f64)),
+            ("Gain", Some(gained)),
+            ("PercLoss", divided(lost * 100., current)),
+            ("PercGain", divided(gained * 100., current)),
+            (
+                "SpeciesRangeChange",
+                divided((gained - lost) * 100., current),
+            ),
+            ("CurrentRangeSize", Some(current)),
+            ("FutureRangeSize.NoDisp", Some(self.stable_pres as f64)),
+            (
+                "FutureRangeSize.FullDisp",
+                Some(self.stable_pres as f64 + gained),
+            ),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.into(), v))
+        .collect()
+    }
+}

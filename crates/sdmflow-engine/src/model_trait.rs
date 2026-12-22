@@ -168,11 +168,7 @@ pub struct ModelParams {
 // ── Helper: compute evaluation metrics ─────────────────────────────────────────
 
 /// Compute AUC, TSS, kappa, sensitivity, specificity from predictions.
-pub fn compute_metrics(
-    actual: &[f64],
-    predicted: &[f64],
-    threshold: f64,
-) -> EvalMetrics {
+pub fn compute_metrics(actual: &[f64], predicted: &[f64], threshold: f64) -> EvalMetrics {
     let n = actual.len();
     let mut tp = 0.0f64;
     let mut tn = 0.0f64;
@@ -199,22 +195,15 @@ pub fn compute_metrics(
     } else {
         0.0
     };
-    let specificity = if tn + fp > 0.0 {
-        tn / (tn + fp)
-    } else {
-        0.0
-    };
-    let accuracy = if n > 0 {
-        (tp + tn) / n as f64
-    } else {
-        0.0
-    };
+    let specificity = if tn + fp > 0.0 { tn / (tn + fp) } else { 0.0 };
+    let accuracy = if n > 0 { (tp + tn) / n as f64 } else { 0.0 };
 
     // TSS = sensitivity + specificity - 1
     let tss = sensitivity + specificity - 1.0;
 
     // Kappa
-    let expected = ((tp + fp) * (tp + fn_count) + (tn + fp) * (tn + fn_count)) / n.max(1) as f64;
+    let expected =
+        ((tp + fp) * (tp + fn_count) + (tn + fp) * (tn + fn_count)) / (n.max(1) as f64).powi(2);
     let kappa = if 1.0 - expected > 0.0 {
         (accuracy - expected) / (1.0 - expected)
     } else {
@@ -251,7 +240,11 @@ fn compute_auc(actual: &[f64], predicted: &[f64]) -> f64 {
     }
 
     // Sort by predicted ascending (lowest first)
-    let mut pairs: Vec<(f64, f64)> = actual.iter().zip(predicted.iter()).map(|(&a, &p)| (a, p)).collect();
+    let mut pairs: Vec<(f64, f64)> = actual
+        .iter()
+        .zip(predicted.iter())
+        .map(|(&a, &p)| (a, p))
+        .collect();
     pairs.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
 
     // Assign ranks (handle ties with average rank)
@@ -354,5 +347,13 @@ mod tests {
         let (test_f, test_l) = data.test_fold(0);
         assert_eq!(test_f.len(), 2);
         assert_eq!(test_l, vec![1.0, 0.0]);
+    }
+}
+
+#[test]
+fn kappa_known_cases() {
+    let y = [1., 1., 0., 0.];
+    for (p, expected) in [(y, 1.), ([0., 0., 1., 1.], -1.), ([1., 0., 1., 0.], 0.)] {
+        assert!((compute_metrics(&y, &p, 0.5).kappa - expected).abs() < 1e-12);
     }
 }

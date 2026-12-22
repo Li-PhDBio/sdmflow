@@ -245,8 +245,7 @@ pub fn build_tree(
                 0.0
             };
 
-            let weighted_gini =
-                (left_count * left_gini + right_count * right_gini) / n as f64;
+            let weighted_gini = (left_count * left_gini + right_count * right_gini) / n as f64;
 
             if weighted_gini < best_gini {
                 best_gini = weighted_gini;

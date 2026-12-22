@@ -45,8 +45,8 @@ impl Default for AnnConfig {
 /// A single layer's weights and biases.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Layer {
-    weights: Vec<Vec<f64>>,  // [output_dim][input_dim]
-    biases: Vec<f64>,        // [output_dim]
+    weights: Vec<Vec<f64>>, // [output_dim][input_dim]
+    biases: Vec<f64>,       // [output_dim]
 }
 
 /// Trained ANN model.
@@ -76,7 +76,13 @@ impl AnnModel {
 
     fn activate_derivative(output: f64, activation: &Activation) -> f64 {
         match activation {
-            Activation::ReLU => if output > 0.0 { 1.0 } else { 0.0 },
+            Activation::ReLU => {
+                if output > 0.0 {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
             Activation::Sigmoid => output * (1.0 - output),
             Activation::Tanh => 1.0 - output * output,
         }
@@ -110,21 +116,34 @@ impl AnnModel {
             current = new_values;
         }
 
-        (activations, pre_activations.iter().flatten().copied().collect())
+        (
+            activations,
+            pre_activations.iter().flatten().copied().collect(),
+        )
     }
 }
 
 impl SdmModel for AnnModel {
-    fn name(&self) -> &str { "ANN" }
-    fn description(&self) -> &str {
-        if self.config_snapshot.hidden_layers.len() > 1 { "Deep Neural Network" } else { "Artificial Neural Network" }
+    fn name(&self) -> &str {
+        "ANN"
     }
-    fn supports_gpu(&self) -> bool { true }
+    fn description(&self) -> &str {
+        if self.config_snapshot.hidden_layers.len() > 1 {
+            "Deep Neural Network"
+        } else {
+            "Artificial Neural Network"
+        }
+    }
+    fn supports_gpu(&self) -> bool {
+        false
+    }
 
     fn train(&mut self, data: &TrainingData) -> Result<(), String> {
         let n = data.n_samples();
         let p = data.n_features();
-        if n == 0 || p == 0 { return Err("Empty training data".to_string()); }
+        if n == 0 || p == 0 {
+            return Err("Empty training data".to_string());
+        }
 
         self.variable_names = data.variable_names.clone();
         let config = &self.config_snapshot;
@@ -141,7 +160,11 @@ impl SdmModel for AnnModel {
             let (input_dim, output_dim) = (w[0], w[1]);
             let scale = (2.0 / input_dim as f64).sqrt();
             let weights: Vec<Vec<f64>> = (0..output_dim)
-                .map(|_| (0..input_dim).map(|_| (xorshift_double(&mut rng) - 0.5) * scale).collect())
+                .map(|_| {
+                    (0..input_dim)
+                        .map(|_| (xorshift_double(&mut rng) - 0.5) * scale)
+                        .collect()
+                })
                 .collect();
             let biases = vec![0.0; output_dim];
             self.layers.push(Layer { weights, biases });
@@ -162,10 +185,16 @@ impl SdmModel for AnnModel {
                 let batch = &indices[batch_start..batch_end];
 
                 // Accumulate gradients
-                let mut weight_grads: Vec<Vec<Vec<f64>>> = self.layers.iter()
-                    .map(|l| l.weights.iter().map(|w| vec![0.0; w.len()]).collect()).collect();
-                let mut bias_grads: Vec<Vec<f64>> = self.layers.iter()
-                    .map(|l| vec![0.0; l.biases.len()]).collect();
+                let mut weight_grads: Vec<Vec<Vec<f64>>> = self
+                    .layers
+                    .iter()
+                    .map(|l| l.weights.iter().map(|w| vec![0.0; w.len()]).collect())
+                    .collect();
+                let mut bias_grads: Vec<Vec<f64>> = self
+                    .layers
+                    .iter()
+                    .map(|l| vec![0.0; l.biases.len()])
+                    .collect();
 
                 for &idx in batch {
                     let input = &data.features[idx];
@@ -177,7 +206,8 @@ impl SdmModel for AnnModel {
                     let error = output - target;
 
                     // Backward
-                    let mut delta = vec![error * Self::activate_derivative(output, &Activation::Sigmoid)];
+                    let mut delta =
+                        vec![error * Self::activate_derivative(output, &Activation::Sigmoid)];
 
                     for l in (0..self.layers.len()).rev() {
                         let prev_activation = &activations[l];
@@ -198,7 +228,10 @@ impl SdmModel for AnnModel {
                                     new_delta[k] += delta[j] * self.layers[l].weights[j][k];
                                 }
                                 let act_out = activations[l][k];
-                                new_delta[k] *= Self::activate_derivative(act_out, &self.config_snapshot.activation);
+                                new_delta[k] *= Self::activate_derivative(
+                                    act_out,
+                                    &self.config_snapshot.activation,
+                                );
                             }
                             delta = new_delta;
                         }
@@ -209,9 +242,11 @@ impl SdmModel for AnnModel {
                 let batch_size = batch.len() as f64;
                 for l in 0..self.layers.len() {
                     for j in 0..self.layers[l].biases.len() {
-                        self.layers[l].biases[j] -= config.learning_rate * bias_grads[l][j] / batch_size;
+                        self.layers[l].biases[j] -=
+                            config.learning_rate * bias_grads[l][j] / batch_size;
                         for k in 0..self.layers[l].weights[j].len() {
-                            self.layers[l].weights[j][k] -= config.learning_rate * weight_grads[l][j][k] / batch_size;
+                            self.layers[l].weights[j][k] -=
+                                config.learning_rate * weight_grads[l][j][k] / batch_size;
                         }
                     }
                 }
@@ -224,10 +259,13 @@ impl SdmModel for AnnModel {
                     let (_, _) = self.forward(&data.features[i]);
                     let pred = self.forward(&data.features[i]).0.last().unwrap()[0];
                     let target = data.labels[i];
-                    total_loss -= target * pred.max(1e-10).ln() + (1.0 - target) * (1.0 - pred).max(1e-10).ln();
+                    total_loss -= target * pred.max(1e-10).ln()
+                        + (1.0 - target) * (1.0 - pred).max(1e-10).ln();
                 }
                 let avg_loss = total_loss / n as f64;
-                if avg_loss < 0.01 { break; }
+                if avg_loss < 0.01 {
+                    break;
+                }
             }
         }
 
@@ -242,7 +280,10 @@ impl SdmModel for AnnModel {
                 *activations.last().unwrap().first().unwrap()
             })
             .collect();
-        Ok(Prediction { probability, binary: None })
+        Ok(Prediction {
+            probability,
+            binary: None,
+        })
     }
 
     fn save(&self) -> Result<Vec<u8>, String> {
@@ -254,7 +295,9 @@ impl SdmModel for AnnModel {
         Ok(())
     }
 
-    fn clone_box(&self) -> Box<dyn SdmModel> { Box::new(self.clone()) }
+    fn clone_box(&self) -> Box<dyn SdmModel> {
+        Box::new(self.clone())
+    }
 }
 
 fn xorshift_u64(state: &mut u64) -> u64 {
@@ -275,8 +318,14 @@ mod tests {
     fn make_data() -> TrainingData {
         TrainingData {
             features: vec![
-                vec![2.0, 3.0], vec![3.0, 4.0], vec![4.0, 5.0], vec![5.0, 6.0],
-                vec![-2.0, -3.0], vec![-3.0, -4.0], vec![-4.0, -5.0], vec![-5.0, -6.0],
+                vec![2.0, 3.0],
+                vec![3.0, 4.0],
+                vec![4.0, 5.0],
+                vec![5.0, 6.0],
+                vec![-2.0, -3.0],
+                vec![-3.0, -4.0],
+                vec![-4.0, -5.0],
+                vec![-5.0, -6.0],
             ],
             labels: vec![1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0],
             weights: None,
@@ -288,7 +337,11 @@ mod tests {
     #[test]
     fn test_ann_train_predict() {
         let data = make_data();
-        let config = AnnConfig { epochs: 500, learning_rate: 0.05, ..Default::default() };
+        let config = AnnConfig {
+            epochs: 500,
+            learning_rate: 0.05,
+            ..Default::default()
+        };
         let mut model = AnnModel::new(&config);
         model.train(&data).unwrap();
 
@@ -296,7 +349,12 @@ mod tests {
         assert_eq!(pred.probability.len(), 8);
         // Should learn the pattern reasonably well
         for i in 0..4 {
-            assert!(pred.probability[i] > 0.3, "Sample {} should be > 0.3, got {}", i, pred.probability[i]);
+            assert!(
+                pred.probability[i] > 0.3,
+                "Sample {} should be > 0.3, got {}",
+                i,
+                pred.probability[i]
+            );
         }
     }
 
@@ -305,7 +363,10 @@ mod tests {
         let model = AnnModel::new(&AnnConfig::default());
         assert_eq!(model.name(), "ANN");
 
-        let config = AnnConfig { hidden_layers: vec![64, 32], ..Default::default() };
+        let config = AnnConfig {
+            hidden_layers: vec![64, 32],
+            ..Default::default()
+        };
         let model = AnnModel::new(&config);
         assert_eq!(model.description(), "Deep Neural Network");
     }
@@ -329,9 +390,12 @@ mod tests {
 
     #[test]
     fn test_ann_dnn_config() {
-        let config = AnnConfig { hidden_layers: vec![64, 32, 16], ..Default::default() };
+        let config = AnnConfig {
+            hidden_layers: vec![64, 32, 16],
+            ..Default::default()
+        };
         let model = AnnModel::new(&config);
         assert_eq!(model.description(), "Deep Neural Network");
-        assert!(model.supports_gpu());
+        assert!(!model.supports_gpu());
     }
 }

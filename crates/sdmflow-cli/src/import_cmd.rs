@@ -31,7 +31,10 @@ pub fn run_import(
 
     let discovered = scanner::discover_files(&paths, recursive);
     let now = Local::now().to_rfc3339_opts(SecondsFormat::Secs, false);
-    let manifest_id = format!("manifest-{}", Uuid::new_v4().to_string().split('-').next().unwrap());
+    let manifest_id = format!(
+        "manifest-{}",
+        Uuid::new_v4().to_string().split('-').next().unwrap()
+    );
 
     let mut sources = Vec::new();
     let mut review_messages = Vec::new();
@@ -39,7 +42,10 @@ pub fn run_import(
     let mut review_counter: u32 = 0;
 
     for disc in &discovered {
-        let source_id = format!("src-{}", Uuid::new_v4().to_string().split('-').next().unwrap());
+        let source_id = format!(
+            "src-{}",
+            Uuid::new_v4().to_string().split('-').next().unwrap()
+        );
         let mut review_ids = Vec::new();
 
         // Emit review messages from scanner-level codes
@@ -207,7 +213,9 @@ fn describe_code(code: &str) -> String {
         "E-DATA-PATH-NOT-FOUND" => "Path does not exist.".to_string(),
         "E-DATA-COLUMN-NOT-FOUND" => "Required column not found in table.".to_string(),
         "W-DATA-ROLE-NEEDS-CONFIRMATION" => "File role needs manual confirmation.".to_string(),
-        "W-DATA-MAXENT-LOCAL-JAR" => "Local MAXENT JAR detected; confirm distribution terms.".to_string(),
+        "W-DATA-MAXENT-LOCAL-JAR" => {
+            "Local MAXENT JAR detected; confirm distribution terms.".to_string()
+        }
         "I-DATA-IGNORED-AUXILIARY" => "Auxiliary file, ignored for modeling.".to_string(),
         _ => format!("Diagnostic: {code}"),
     }
@@ -215,16 +223,16 @@ fn describe_code(code: &str) -> String {
 
 fn suggest_fix(code: &str) -> Vec<String> {
     match code {
-        "E-DATA-PATH-NOT-FOUND" => vec![
-            "Verify the path is correct and the file exists.".to_string(),
-        ],
+        "E-DATA-PATH-NOT-FOUND" => {
+            vec!["Verify the path is correct and the file exists.".to_string()]
+        }
         "E-DATA-COLUMN-NOT-FOUND" => vec![
             "Check CSV column headers for species/lon/lat.".to_string(),
             "Rename columns or provide a column mapping.".to_string(),
         ],
-        "W-DATA-ROLE-NEEDS-CONFIRMATION" => vec![
-            "Confirm the file role before modeling.".to_string(),
-        ],
+        "W-DATA-ROLE-NEEDS-CONFIRMATION" => {
+            vec!["Confirm the file role before modeling.".to_string()]
+        }
         "W-DATA-MAXENT-LOCAL-JAR" => vec![
             "Confirm local use complies with MAXENT distribution terms.".to_string(),
             "Record the approved SHA-256 in the project configuration.".to_string(),
@@ -249,8 +257,17 @@ mod tests {
 
     #[test]
     fn test_classify_severity() {
-        assert!(matches!(classify_severity("E-DATA-PATH-NOT-FOUND"), Severity::Error));
-        assert!(matches!(classify_severity("W-DATA-MAXENT-LOCAL-JAR"), Severity::Warning));
-        assert!(matches!(classify_severity("I-DATA-IGNORED-AUXILIARY"), Severity::Info));
+        assert!(matches!(
+            classify_severity("E-DATA-PATH-NOT-FOUND"),
+            Severity::Error
+        ));
+        assert!(matches!(
+            classify_severity("W-DATA-MAXENT-LOCAL-JAR"),
+            Severity::Warning
+        ));
+        assert!(matches!(
+            classify_severity("I-DATA-IGNORED-AUXILIARY"),
+            Severity::Info
+        ));
     }
 }

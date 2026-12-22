@@ -16,9 +16,9 @@ pub struct XgbConfig {
     pub max_depth: usize,
     pub learning_rate: f64,
     pub min_samples_leaf: usize,
-    pub subsample: f64,       // row subsampling
-    pub colsample: f64,       // column subsampling
-    pub reg_lambda: f64,      // L2 regularization
+    pub subsample: f64,  // row subsampling
+    pub colsample: f64,  // column subsampling
+    pub reg_lambda: f64, // L2 regularization
     pub seed: u64,
 }
 
@@ -40,7 +40,9 @@ impl Default for XgbConfig {
 /// A single tree node (same structure as CTA but with leaf scores).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 enum XgbNode {
-    Leaf { score: f64 },
+    Leaf {
+        score: f64,
+    },
     Internal {
         feature_index: usize,
         threshold: f64,
@@ -84,13 +86,19 @@ impl XgbModel {
 }
 
 impl SdmModel for XgbModel {
-    fn name(&self) -> &str { "XGBoost" }
-    fn description(&self) -> &str { "Gradient Boosting Decision Trees" }
+    fn name(&self) -> &str {
+        "XGBoost"
+    }
+    fn description(&self) -> &str {
+        "Gradient Boosting Decision Trees"
+    }
 
     fn train(&mut self, data: &TrainingData) -> Result<(), String> {
         let n = data.n_samples();
         let p = data.n_features();
-        if n == 0 || p == 0 { return Err("Empty training data".to_string()); }
+        if n == 0 || p == 0 {
+            return Err("Empty training data".to_string());
+        }
 
         self.variable_names = data.variable_names.clone();
         self.feature_importances = vec![0.0; p];
@@ -122,7 +130,9 @@ impl SdmModel for XgbModel {
                 .collect();
             let active_rows: Vec<usize> = (0..n).filter(|&i| row_mask[i]).collect();
 
-            if active_rows.is_empty() { continue; }
+            if active_rows.is_empty() {
+                continue;
+            }
 
             // Subsample columns
             let col_mask: Vec<bool> = (0..p)
@@ -130,7 +140,9 @@ impl SdmModel for XgbModel {
                 .collect();
             let active_cols: Vec<usize> = (0..p).filter(|&j| col_mask[j]).collect();
 
-            if active_cols.is_empty() { continue; }
+            if active_cols.is_empty() {
+                continue;
+            }
 
             // Build tree on gradient
             let tree = build_xgb_tree(
@@ -158,7 +170,9 @@ impl SdmModel for XgbModel {
         // Normalize importances
         let total: f64 = self.feature_importances.iter().sum();
         if total > 0.0 {
-            for v in &mut self.feature_importances { *v /= total; }
+            for v in &mut self.feature_importances {
+                *v /= total;
+            }
         }
 
         Ok(())
@@ -169,13 +183,23 @@ impl SdmModel for XgbModel {
             .iter()
             .map(|f| Self::sigmoid(self.predict_raw(f)))
             .collect();
-        Ok(Prediction { probability, binary: None })
+        Ok(Prediction {
+            probability,
+            binary: None,
+        })
     }
 
     fn variable_importance(&self) -> Option<Vec<(String, f64)>> {
-        if self.feature_importances.is_empty() || self.variable_names.is_empty() { return None; }
-        Some(self.variable_names.iter().zip(self.feature_importances.iter())
-            .map(|(name, imp)| (name.clone(), *imp)).collect())
+        if self.feature_importances.is_empty() || self.variable_names.is_empty() {
+            return None;
+        }
+        Some(
+            self.variable_names
+                .iter()
+                .zip(self.feature_importances.iter())
+                .map(|(name, imp)| (name.clone(), *imp))
+                .collect(),
+        )
     }
 
     fn save(&self) -> Result<Vec<u8>, String> {
@@ -187,13 +211,20 @@ impl SdmModel for XgbModel {
         Ok(())
     }
 
-    fn clone_box(&self) -> Box<dyn SdmModel> { Box::new(self.clone()) }
+    fn clone_box(&self) -> Box<dyn SdmModel> {
+        Box::new(self.clone())
+    }
 }
 
 fn predict_node(node: &XgbNode, features: &[f64]) -> f64 {
     match node {
         XgbNode::Leaf { score } => *score,
-        XgbNode::Internal { feature_index, threshold, left, right } => {
+        XgbNode::Internal {
+            feature_index,
+            threshold,
+            left,
+            right,
+        } => {
             if features[*feature_index] <= *threshold {
                 predict_node(left, features)
             } else {
@@ -206,7 +237,12 @@ fn predict_node(node: &XgbNode, features: &[f64]) -> f64 {
 fn count_splits(node: &XgbNode, importances: &mut [f64]) {
     match node {
         XgbNode::Leaf { .. } => {}
-        XgbNode::Internal { feature_index, left, right, .. } => {
+        XgbNode::Internal {
+            feature_index,
+            left,
+            right,
+            ..
+        } => {
             importances[*feature_index] += 1.0;
             count_splits(left, importances);
             count_splits(right, importances);
@@ -241,7 +277,8 @@ fn build_xgb_tree(
     let parent_score = sum_g / (count + reg_lambda);
 
     for &j in col_indices {
-        let mut values: Vec<(f64, f64)> = row_indices.iter()
+        let mut values: Vec<(f64, f64)> = row_indices
+            .iter()
             .map(|&i| (features[i][j], gradient[i]))
             .collect();
         values.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
@@ -255,7 +292,9 @@ fn build_xgb_tree(
             let right_sum = sum_g - left_sum;
             let right_count = count - left_count;
 
-            if left_count < min_leaf as f64 || right_count < min_leaf as f64 { continue; }
+            if left_count < min_leaf as f64 || right_count < min_leaf as f64 {
+                continue;
+            }
 
             let left_score = left_sum / (left_count + reg_lambda);
             let right_score = right_sum / (right_count + reg_lambda);
@@ -278,11 +317,30 @@ fn build_xgb_tree(
         return XgbNode::Leaf { score };
     }
 
-    let (left_idx, right_idx): (Vec<usize>, Vec<usize>) = row_indices.iter()
+    let (left_idx, right_idx): (Vec<usize>, Vec<usize>) = row_indices
+        .iter()
         .partition(|&&i| features[i][best_feature] <= best_threshold);
 
-    let left = build_xgb_tree(features, gradient, &left_idx, col_indices, depth + 1, max_depth, min_leaf, reg_lambda);
-    let right = build_xgb_tree(features, gradient, &right_idx, col_indices, depth + 1, max_depth, min_leaf, reg_lambda);
+    let left = build_xgb_tree(
+        features,
+        gradient,
+        &left_idx,
+        col_indices,
+        depth + 1,
+        max_depth,
+        min_leaf,
+        reg_lambda,
+    );
+    let right = build_xgb_tree(
+        features,
+        gradient,
+        &right_idx,
+        col_indices,
+        depth + 1,
+        max_depth,
+        min_leaf,
+        reg_lambda,
+    );
 
     XgbNode::Internal {
         feature_index: best_feature,
@@ -306,8 +364,14 @@ mod tests {
     fn make_data() -> TrainingData {
         TrainingData {
             features: vec![
-                vec![2.0, 3.0], vec![3.0, 4.0], vec![4.0, 5.0], vec![5.0, 6.0],
-                vec![-2.0, -3.0], vec![-3.0, -4.0], vec![-4.0, -5.0], vec![-5.0, -6.0],
+                vec![2.0, 3.0],
+                vec![3.0, 4.0],
+                vec![4.0, 5.0],
+                vec![5.0, 6.0],
+                vec![-2.0, -3.0],
+                vec![-3.0, -4.0],
+                vec![-4.0, -5.0],
+                vec![-5.0, -6.0],
             ],
             labels: vec![1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0],
             weights: None,
@@ -324,10 +388,20 @@ mod tests {
 
         let pred = model.predict(&data.features).unwrap();
         for i in 0..4 {
-            assert!(pred.probability[i] > 0.5, "Sample {} should be > 0.5, got {}", i, pred.probability[i]);
+            assert!(
+                pred.probability[i] > 0.5,
+                "Sample {} should be > 0.5, got {}",
+                i,
+                pred.probability[i]
+            );
         }
         for i in 4..8 {
-            assert!(pred.probability[i] < 0.55, "Sample {} should be < 0.55, got {}", i, pred.probability[i]);
+            assert!(
+                pred.probability[i] < 0.55,
+                "Sample {} should be < 0.55, got {}",
+                i,
+                pred.probability[i]
+            );
         }
     }
 

@@ -1,3 +1,7 @@
 [workspace]
-members = ["crates/sdmflow-cli"]
+members = ["crates/sdmflow-cli", "crates/sdmflow-engine", "crates/sdmflow-desktop"]
 resolver = "2"
+
+[profile.release]
+strip = "symbols"
+lto = "thin"

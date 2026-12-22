@@ -44,8 +44,8 @@ pub fn save_checkpoint(checkpoint: &Checkpoint, dir: &Path) -> Result<PathBuf, S
 
     // Write with .tmp first, then rename for atomicity
     let tmp_path = path.with_extension("json.tmp");
-    let json = serde_json::to_string_pretty(checkpoint)
-        .map_err(|e| format!("Serialize error: {e}"))?;
+    let json =
+        serde_json::to_string_pretty(checkpoint).map_err(|e| format!("Serialize error: {e}"))?;
     std::fs::write(&tmp_path, &json).map_err(|e| format!("Write error: {e}"))?;
     std::fs::rename(&tmp_path, &path).map_err(|e| format!("Rename error: {e}"))?;
 
@@ -111,8 +111,8 @@ pub fn new_fold_checkpoint(
 pub fn update_progress(checkpoint: &mut Checkpoint, completed: u64, stage: &str) {
     checkpoint.progress.completed_steps = completed;
     checkpoint.progress.current_stage = stage.to_string();
-    checkpoint.updated_at = chrono::Local::now()
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+    checkpoint.updated_at =
+        chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
 }
 
 #[cfg(test)]

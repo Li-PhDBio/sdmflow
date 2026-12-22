@@ -10,11 +10,11 @@ mod inspector;
 mod manifest;
 mod model_ann;
 mod model_cta;
-mod model_glm;
+
 mod model_maxent;
 mod model_rf;
 mod model_runner;
-mod model_trait;
+use sdmflow_engine::model_trait;
 mod model_xgboost;
 mod odmap;
 mod pa;
@@ -30,6 +30,7 @@ mod workflow;
 
 use std::env;
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -41,15 +42,12 @@ Usage:
   sdmflow --help
 
 Commands:
-  shell     Interactive workflow shell (recommended)
+  shell     Legacy data preparation shell
   doctor    Check the local sdmflow environment and resource guard
   import    Import source data (scan paths, detect roles, generate manifest)
   clean     Clean occurrence data (validate, deduplicate, thin)
   export    Export data and generate QGIS maps
-  status    Show workflow status
-  pause     Pause a workflow
-  resume    Resume a paused workflow
-  diagnose  Collect diagnostic information
+  status, pause, resume, diagnose    Unavailable in this build
 
 Shell options:
   sdmflow shell                       Start interactive workflow
@@ -82,6 +80,15 @@ Export options:
   sdmflow export --no-maps            Skip map generation
 ";
 
+fn write_new(path: &Path, data: &str) -> std::io::Result<()> {
+    let mut f = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)?;
+    f.write_all(data.as_bytes())?;
+    f.flush()
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
 
@@ -95,21 +102,9 @@ fn main() -> ExitCode {
         Some("import") => cmd_import(&args[1..]),
         Some("clean") => cmd_clean(&args[1..]),
         Some("export") => cmd_export(&args[1..]),
-        Some("status") => {
-            println!("sdmflow status: command scaffold is ready");
-            ExitCode::SUCCESS
-        }
-        Some("pause") => {
-            println!("sdmflow pause: command scaffold is ready");
-            ExitCode::SUCCESS
-        }
-        Some("resume") => {
-            println!("sdmflow resume: command scaffold is ready");
-            ExitCode::SUCCESS
-        }
-        Some("diagnose") => {
-            println!("sdmflow diagnose: command scaffold is ready");
-            ExitCode::SUCCESS
+        Some(cmd @ ("status" | "pause" | "resume" | "diagnose")) => {
+            eprintln!("error[SDMFLOW_UNAVAILABLE]: {cmd} is not implemented");
+            ExitCode::from(3)
         }
         Some(command) => {
             eprintln!("error[SDMFLOW_UNKNOWN_COMMAND]: unknown command {command:?}");
@@ -257,7 +252,10 @@ fn cmd_doctor(args: &[String]) -> ExitCode {
             if let Some(ref driver) = gpu.driver_version {
                 println!("    Driver: {driver}");
             }
-            println!("    Compatible: {}", if gpu.compatible { "yes" } else { "no" });
+            println!(
+                "    Compatible: {}",
+                if gpu.compatible { "yes" } else { "no" }
+            );
         }
     }
 
@@ -266,7 +264,10 @@ fn cmd_doctor(args: &[String]) -> ExitCode {
         println!("\nTools:");
 
         match &tools_info.java {
-            Some(j) => println!("  Java {}: {} (major {})", j.version, j.path, j.major_version),
+            Some(j) => println!(
+                "  Java {}: {} (major {})",
+                j.version, j.path, j.major_version
+            ),
             None => println!("  Java: not found"),
         }
 
@@ -383,7 +384,7 @@ fn cmd_import(args: &[String]) -> ExitCode {
                 PathBuf::from(format!("{manifest_id}.yaml"))
             });
 
-            match fs::write(&out_path, &yaml) {
+            match write_new(&out_path, &yaml) {
                 Ok(()) => {
                     // Print summary
                     let total = result.manifest.sources.len();
@@ -416,10 +417,7 @@ fn cmd_import(args: &[String]) -> ExitCode {
                     println!(
                         "Sources: {total} total, {ready} ready, {review} review, {blocked} blocked, {ignored} ignored"
                     );
-                    println!(
-                        "Review messages: {}",
-                        result.manifest.review_messages.len()
-                    );
+                    println!("Review messages: {}", result.manifest.review_messages.len());
 
                     for diag in &result.diagnostic_events {
                         eprintln!("[{}] {}", diag.severity, diag.message);
@@ -590,7 +588,11 @@ fn cmd_clean(args: &[String]) -> ExitCode {
         });
     }
 
-    println!("Loaded {} records from {}", records.len(), csv_path.display());
+    println!(
+        "Loaded {} records from {}",
+        records.len(),
+        csv_path.display()
+    );
 
     // Clean
     let config = cleaning::CleaningConfig::default();
@@ -652,30 +654,28 @@ fn cmd_clean(args: &[String]) -> ExitCode {
         PathBuf::from(format!("{stem}_cleaned.csv"))
     });
 
-    let mut writer = csv::WriterBuilder::new()
-        .has_headers(true)
-        .from_path(&out_path);
-
-    match writer {
-        Ok(ref mut w) => {
-            // Write headers
-            w.write_record(["species", "longitude", "latitude"]).ok();
-            for rec in &final_records {
-                w.write_record([
-                    &rec.species,
-                    &rec.longitude.to_string(),
-                    &rec.latitude.to_string(),
-                ])
-                .ok();
-            }
-            w.flush().ok();
-            println!("Cleaned CSV written to: {}", out_path.display());
+    let save = || -> Result<(), Box<dyn std::error::Error>> {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&out_path)?;
+        let mut writer = csv::Writer::from_writer(file);
+        writer.write_record(["species", "longitude", "latitude"])?;
+        for rec in &final_records {
+            writer.write_record([
+                &rec.species,
+                &rec.longitude.to_string(),
+                &rec.latitude.to_string(),
+            ])?;
         }
-        Err(e) => {
-            eprintln!("error: cannot write output: {e}");
-            return ExitCode::from(1);
-        }
+        writer.flush()?;
+        Ok(())
+    };
+    if let Err(e) = save() {
+        eprintln!("error[SDMFLOW_WRITE_FAILED]: {}: {e}", out_path.display());
+        return ExitCode::from(1);
     }
+    println!("Cleaned CSV written to: {}", out_path.display());
 
     // Generate ODMAP audit
     if do_audit {
@@ -690,16 +690,18 @@ fn cmd_clean(args: &[String]) -> ExitCode {
             .map(|i| format!("[{}] {}", i.code, i.message))
             .collect();
         if let Some(ref tr) = thin_report {
-            audit.occurrence.thinning_strategy =
-                Some(format!("{:?}", tr.strategy));
+            audit.occurrence.thinning_strategy = Some(format!("{:?}", tr.strategy));
             audit.occurrence.thinning_distance_km = tr.distance_km;
         }
 
         let audit_path = out_path.with_extension("odmap.yaml");
         match odmap::to_yaml(&audit) {
-            Ok(yaml) => match std::fs::write(&audit_path, &yaml) {
+            Ok(yaml) => match write_new(&audit_path, &yaml) {
                 Ok(()) => println!("ODMAP audit written to: {}", audit_path.display()),
-                Err(e) => eprintln!("warning: cannot write audit: {e}"),
+                Err(e) => {
+                    eprintln!("error[SDMFLOW_WRITE_FAILED]: {e}");
+                    return ExitCode::from(1);
+                }
             },
             Err(e) => eprintln!("warning: cannot serialize audit: {e}"),
         }
@@ -709,10 +711,33 @@ fn cmd_clean(args: &[String]) -> ExitCode {
 }
 
 /// Detect species, longitude, latitude column indices from CSV headers.
-fn detect_csv_columns(headers: &csv::StringRecord) -> (Option<usize>, Option<usize>, Option<usize>) {
-    let sp_patterns = ["species", "sp", "species_name", "scientificname", "scientific_name", "taxon", "binomial"];
-    let lon_patterns = ["lon", "longitude", "long", "x", "decimal_longitude", "decimallongitude"];
-    let lat_patterns = ["lat", "latitude", "y", "decimal_latitude", "decimallatitude"];
+fn detect_csv_columns(
+    headers: &csv::StringRecord,
+) -> (Option<usize>, Option<usize>, Option<usize>) {
+    let sp_patterns = [
+        "species",
+        "sp",
+        "species_name",
+        "scientificname",
+        "scientific_name",
+        "taxon",
+        "binomial",
+    ];
+    let lon_patterns = [
+        "lon",
+        "longitude",
+        "long",
+        "x",
+        "decimal_longitude",
+        "decimallongitude",
+    ];
+    let lat_patterns = [
+        "lat",
+        "latitude",
+        "y",
+        "decimal_latitude",
+        "decimallatitude",
+    ];
 
     let mut sp_col = None;
     let mut lon_col = None;
@@ -802,7 +827,11 @@ fn cmd_export(args: &[String]) -> ExitCode {
         }
     };
 
-    println!("Loaded {} records from {}", records.len(), csv_path.display());
+    println!(
+        "Loaded {} records from {}",
+        records.len(),
+        csv_path.display()
+    );
 
     // Get export config
     let project_dir = csv_path.parent().unwrap_or(Path::new("."));

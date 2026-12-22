@@ -126,9 +126,7 @@ pub fn new_audit(species: &str, generated_at: &str) -> OdmapAudit {
             ensemble_method: None,
             variable_importance_method: None,
         },
-        algorithm: AlgorithmSection {
-            algorithms: vec![],
-        },
+        algorithm: AlgorithmSection { algorithms: vec![] },
         projection: ProjectionSection {
             current_climate: None,
             future_scenarios: vec![],

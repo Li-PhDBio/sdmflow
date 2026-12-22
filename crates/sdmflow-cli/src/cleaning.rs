@@ -83,7 +83,8 @@ pub fn clean_occurrences(
 ) -> (CleaningReport, Vec<OccurrenceRecord>) {
     let mut issues = Vec::new();
     let mut valid = Vec::new();
-    let mut seen_coords: std::collections::HashSet<(i64, i64)> = std::collections::HashSet::new();
+    let mut seen_coords: std::collections::HashSet<(&str, i64, i64)> =
+        std::collections::HashSet::new();
     let mut duplicates_removed = 0u64;
 
     for rec in records {
@@ -147,7 +148,10 @@ pub fn clean_occurrences(
                 row_index: rec.row_index,
                 code: "W-COORD-ZERO-NULL".to_string(),
                 severity: IssueSeverity::Warning,
-                message: format!("Row {}: coordinates are (0, 0), possibly null", rec.row_index),
+                message: format!(
+                    "Row {}: coordinates are (0, 0), possibly null",
+                    rec.row_index
+                ),
                 suggested_fix: "Verify if (0, 0) is a real location or missing data.".to_string(),
             });
         }
@@ -181,6 +185,7 @@ pub fn clean_occurrences(
 
         // Check duplicates (round to 6 decimal places for comparison)
         let key = (
+            rec.species.as_str(),
             (rec.longitude * 1_000_000.0).round() as i64,
             (rec.latitude * 1_000_000.0).round() as i64,
         );
@@ -248,6 +253,16 @@ mod tests {
     }
 
     #[test]
+    fn same_coordinates_different_species() {
+        let mut rows = vec![make_rec(0, 40., 30.), make_rec(1, 40., 30.)];
+        rows[1].species = "Other species".into();
+        assert_eq!(
+            clean_occurrences(&rows, &CleaningConfig::default()).1.len(),
+            2
+        );
+    }
+
+    #[test]
     fn test_valid_records() {
         let records = vec![make_rec(0, -73.0, 4.5), make_rec(1, -74.0, 5.0)];
         let config = CleaningConfig::default();
@@ -266,23 +281,29 @@ mod tests {
         assert_eq!(report.valid_records, 0);
         assert_eq!(report.removed_records, 1);
         assert!(valid.is_empty());
-        assert!(report.issues.iter().any(|i| i.code == "E-COORD-LON-OUT-OF-RANGE"));
+        assert!(report
+            .issues
+            .iter()
+            .any(|i| i.code == "E-COORD-LON-OUT-OF-RANGE"));
     }
 
     #[test]
     fn test_out_of_range_latitude() {
         let records = vec![make_rec(0, -73.0, 100.0)];
         let config = CleaningConfig::default();
-        let (report, valid) = clean_occurrences(&records, &config);
+        let (report, _valid) = clean_occurrences(&records, &config);
         assert_eq!(report.valid_records, 0);
-        assert!(report.issues.iter().any(|i| i.code == "E-COORD-LAT-OUT-OF-RANGE"));
+        assert!(report
+            .issues
+            .iter()
+            .any(|i| i.code == "E-COORD-LAT-OUT-OF-RANGE"));
     }
 
     #[test]
     fn test_nan_coordinates() {
         let records = vec![make_rec(0, f64::NAN, 4.5)];
         let config = CleaningConfig::default();
-        let (report, valid) = clean_occurrences(&records, &config);
+        let (report, _valid) = clean_occurrences(&records, &config);
         assert_eq!(report.valid_records, 0);
         assert!(report.issues.iter().any(|i| i.code == "E-COORD-LON-NAN"));
     }
@@ -291,7 +312,7 @@ mod tests {
     fn test_zero_coordinates_warning() {
         let records = vec![make_rec(0, 0.0, 0.0)];
         let config = CleaningConfig::default();
-        let (report, valid) = clean_occurrences(&records, &config);
+        let (report, _valid) = clean_occurrences(&records, &config);
         // (0,0) is a warning, not an error — record is kept
         assert_eq!(report.valid_records, 1);
         assert!(report.issues.iter().any(|i| i.code == "W-COORD-ZERO-NULL"));
@@ -332,13 +353,13 @@ mod tests {
     #[test]
     fn test_mixed_valid_invalid() {
         let records = vec![
-            make_rec(0, -73.0, 4.5),  // valid
-            make_rec(1, 200.0, 4.5),  // invalid lon
-            make_rec(2, -74.0, 5.0),  // valid
+            make_rec(0, -73.0, 4.5),   // valid
+            make_rec(1, 200.0, 4.5),   // invalid lon
+            make_rec(2, -74.0, 5.0),   // valid
             make_rec(3, -73.0, 100.0), // invalid lat
         ];
         let config = CleaningConfig::default();
-        let (report, valid) = clean_occurrences(&records, &config);
+        let (report, _valid) = clean_occurrences(&records, &config);
         assert_eq!(report.total_records, 4);
         assert_eq!(report.valid_records, 2);
         assert_eq!(report.removed_records, 2);

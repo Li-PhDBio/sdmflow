@@ -105,3 +105,17 @@ def test_worker_inspect_csv():
     response = json.loads(stdout.readline())
     assert response["ok"] is True
     assert "occurrence" in response["metadata"]
+
+def test_index_and_year_are_not_coordinates(tmp_path):
+    from sdmflow_inspectors.csv_inspector import inspect_csv
+    p = tmp_path / "ambiguous.csv"
+    p.write_text("species,index,year\nA,12,2025\n",encoding="utf-8")
+    assert "W-DATA-COORDINATE-COLUMNS-NOT-DETECTED" in inspect_csv(p)["reviewCodes"]
+
+
+def test_array_request_returns_structured_error():
+    from sdmflow_inspectors.worker import main
+    out = StringIO()
+    assert main(StringIO("[]"), out) == 1
+    result = json.loads(out.getvalue())
+    assert not result["ok"] and result["reviewCodes"] == []
