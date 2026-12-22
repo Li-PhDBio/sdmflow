@@ -1,0 +1,37 @@
+options(warn=1,digits=16)
+suppressPackageStartupMessages(library(biomod2))
+suppressPackageStartupMessages(library(terra))
+stopifnot(packageVersion("biomod2")==package_version("4.3-4-9"))
+args=commandArgs(TRUE)
+stopifnot(length(args)==2L)
+base=normalizePath(args[1])
+setwd(args[2])
+r=rast(file.path(base,"current","bio11.tif"))
+obs=read.csv(file.path(base,"presences.csv"))
+cells=cellFromXY(r,as.matrix(obs[,c("longitude","latitude")]))
+stopifnot(!anyNA(cells),!anyDuplicated(cells))
+write.csv(obs,"presence.csv",row.names=FALSE)
+v=values(r,mat=FALSE)
+levels=cut(v,c(-Inf,-300,-100,0,100,200,Inf),labels=FALSE)
+valid=which(is.finite(v))
+stopifnot(all(cells%in%valid))
+xy=xyFromCell(r,valid)
+p=data.frame(east=xy[,1]>50 & levels[valid]!=6,north=xy[,2]>10)
+writeRaster(setValues(r,levels),"thermal.tif",datatype="INT2S")
+for(name in names(p)){
+ m=rep(NA_real_,length(v))
+ m[valid]=as.numeric(p[[name]])
+ writeRaster(setValues(r,m),paste0(name,".tif"),datatype="INT2S")
+}
+x=data.frame(thermal=factor(levels[valid]))
+covered=data.frame(pres=valid%in%cells)
+for(seed in c(42,314,2718)){
+ for(order in c("east","north","plain")){
+  priority=switch(order,east=p,north=p[2:1],plain=NULL)
+  set.seed(seed)
+  idx=bm_SampleFactorLevels(x,mask.out=covered,mask.in=priority)
+  stopifnot(length(idx)>0,all(!covered$pres[idx]))
+  write.csv(data.frame(pixel_id=valid[idx]-1L),paste0(order,"-",seed,".csv"),row.names=FALSE)
+  print(c(seed,order,valid[idx]-1L))
+ }
+}

@@ -7,8 +7,8 @@
 | 功能 | 参考名称 | 软件入口及结果 | 已核验范围与缺口 |
 |---|---|---|---|
 | 数据准备 | `BIOMOD_FormatingData`、`BIOMOD.formated.data`、`BIOMOD.formated.data.PA`、`get_species_data`、`get_formal_data`、`get_eval_data` | 采样与数据核查、samples.csv、evaluation.csv、background.csv | 已核验基准表及 WGS84、Web Mercator 和 WGS84 UTM 栅格。其他投影、任意矢量数据源与部分缺失值策略尚未覆盖。 |
-| 背景点 | `bm_PseudoAbsences`、`bm_PseudoAbsences_random`、`bm_PseudoAbsences_disk`、`bm_PseudoAbsences_sre`、`bm_PseudoAbsences_user.defined` | 参考抽样、背景组、优先列和 pa_table.csv | 真实点与栅格对照见 check_background.py、check_levels.py。不同投影坐标系和全部掩膜组合仍须对照。 |
-| 分类变量和抽样 | `bm_SampleFactorLevels`、`bm_SampleBinaryVector` | 分类水平覆盖、优先列、二元向量抽样 | 覆盖优先列、已采水平和原始候选池。未提供多层优先栅格掩膜编辑器。 |
+| 背景点 | `bm_PseudoAbsences`、`bm_PseudoAbsences_random`、`bm_PseudoAbsences_disk`、`bm_PseudoAbsences_sre`、`bm_PseudoAbsences_user.defined` | 参考抽样、背景组、优先列、优先掩膜和 pa_table.csv | 真实点与栅格对照见 check_background.py、check_levels.py。不同投影坐标系和全部掩膜组合仍须对照。 |
+| 分类变量和抽样 | `bm_SampleFactorLevels`、`bm_SampleBinaryVector` | 分类水平覆盖、优先列、二元向量抽样 | 覆盖优先列、已采水平和原始候选池。采样页支持按顺序追加多张优先掩膜。对照 3 个种子和 3 种优先设置，18 个代表像元编号全部匹配。 |
 | 划分 | `bm_CrossValidation`、`bm_CrossValidation_block`、`bm_CrossValidation_env`、`bm_CrossValidation_kfold`、`bm_CrossValidation_random`、`bm_CrossValidation_strat`、`bm_CrossValidation_user.defined`、`get_calib_lines` | calibration.csv、partitions.csv、核查报告 | 空间、环境、重复及用户设计有独立输入。空间验证以二元数据为主，单类别验证折允许核查，禁止训练。 |
 | 建模配置 | `bm_MakeFormula`、`bm_ModelingOptions`、`BIOMOD.options.dataset`、`BIOMOD.options.default`、`get_options` | 高级参数、参数预设、project.json、metrics.json | 覆盖一次、二次、三次、平滑及交互项。未覆盖所有 bigboss 和用户函数预设。 |
 | 调参 | `bm_Tuning` | 训练数据内部的分折搜索和候选日志 | 原生网格和指标已实现。外部调参器、搜索空间和控制参数仍有差异。 |

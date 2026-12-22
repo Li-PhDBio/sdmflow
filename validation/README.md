@@ -112,3 +112,9 @@ large_background.R 接收基准目录、large_grid.R 生成的扩展网格目录
 1. 为 dateline.R 提供新建的空目录。将程序路径、这个目录和可写工作目录传给 check_dateline.py。记录输出首行的运行目录。
 2. 将原对照目录和运行目录传给 dateline_output.R，核对四个分区的自动网格、最近邻与双线性结果和缺失范围。此组为受控几何测试。
 3. 将 real_data.R 的 GuloGulo 数据目录及另一个新建空目录传给 rotate_longitude.R。将程序路径、原数据目录、换算后目录和可写工作目录传给 check_rotation.py。脚本检查像元编号的平移、其余逐行字段及两个时期的统计。
+
+## 多层优先掩膜
+
+将 real_data.R 对应的真实数据目录（含 presences.csv 及 current/bio11.tif）和新建的空目录传给 mask_reference.R。脚本按温度划分类别，按经纬度和类别构造两张掩膜，调用锁定版 bm_SampleFactorLevels 的数据框接口生成参考像元。第一张东部掩膜特意排除第六类，用于检验第二张掩膜接续选择的行为。此处检验抽样逻辑，分区不代表物种的生态偏好。
+
+将程序路径、上一步生成的目录和可写工作目录传给 check_masks.py，使用三个种子分别测试正序、反序和无掩膜。测试逐一比较 background.csv 中来自栅格的像元编号，并要求反转优先顺序能改变选择。Rust maps 测试还核验 NoData、异常值、重复路径和迁移后重放。

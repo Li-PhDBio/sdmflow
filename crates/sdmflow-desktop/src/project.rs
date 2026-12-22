@@ -71,6 +71,8 @@ pub struct Project {
     pub reference_sampling: bool,
     pub aggregation: usize,
     pub factor_priority: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub priority_masks: Vec<PathBuf>,
     pub pseudo_absence: String,
     pub min_km: f64,
     pub max_km: Option<f64>,
@@ -141,6 +143,7 @@ impl Default for Project {
             reference_sampling: false,
             aggregation: 1,
             factor_priority: vec![],
+            priority_masks: vec![],
             pseudo_absence: "random".into(),
             min_km: 0.,
             max_km: None,
@@ -316,6 +319,7 @@ impl Project {
         }
         for path in std::iter::once(&mut p.observations)
             .chain(p.layers.iter_mut())
+            .chain(p.priority_masks.iter_mut())
             .chain(p.mask.iter_mut())
             .chain(p.template.iter_mut())
             .chain(p.evaluation.iter_mut())
@@ -891,6 +895,11 @@ fn sample(
             if rows.iter().any(|r| r.y == 0.) {
                 if p.aggregation > 1 {
                     return Err("SDMFLOW_PA_CANDIDATE_AGGREGATION".into());
+                }
+                if !p.priority_masks.is_empty() {
+                    return Err(
+                        "SDMFLOW_PA_PRIORITY_CANDIDATES: 已有候选点时请使用 CSV 优先列".into(),
+                    );
                 }
                 return background::points(p, &data.names, rows, progress);
             }
@@ -2046,6 +2055,7 @@ fn sources(p: &Project) -> Result<BTreeMap<PathBuf, String>> {
     let mut map = BTreeMap::new();
     for path in std::iter::once(&p.observations)
         .chain(p.layers.iter())
+        .chain(p.priority_masks.iter())
         .chain(p.mask.iter())
         .chain(p.template.iter())
         .chain(p.evaluation.iter())
@@ -2560,6 +2570,7 @@ pub fn forecast(
     if sorted.len() != layers.len() {
         return Err("变量个数不匹配".into());
     }
+    p.priority_masks.clear();
     p.mask = None;
     if table::csv(&sorted) {
         p.template = None;
@@ -2635,6 +2646,7 @@ pub fn reassemble(
     original.alpha = p.alpha;
     original.cutoff = p.cutoff;
     original.alignment = p.alignment.clone();
+    original.priority_masks.clear();
     original.mask = None;
     original.template = if table::csv(layers) {
         None

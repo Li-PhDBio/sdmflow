@@ -7,7 +7,7 @@ use tiff::{
     encoder::{colortype::Gray32Float, TiffEncoder},
     tags::Tag,
 };
-fn raster(p: &Path) {
+fn write_values(p: &Path, v: &[f32]) {
     let mut enc = TiffEncoder::new(File::create(p).unwrap()).unwrap();
     let mut image = enc.new_image::<Gray32Float>(6, 4).unwrap();
     image.rows_per_strip(2).unwrap();
@@ -24,10 +24,13 @@ fn raster(p: &Path) {
     )
     .unwrap();
     d.write_tag(Tag::GdalNodata, "-9999").unwrap();
+    image.write_data(v).unwrap();
+}
+fn raster(p: &Path) {
     let v = (0..24)
         .map(|i| if i == 17 { -9999. } else { i as f32 })
         .collect::<Vec<_>>();
-    image.write_data(&v).unwrap();
+    write_values(p, &v);
 }
 #[test]
 fn native_zoom_uses_original_pixels_and_preserves_the_anchor() {
@@ -147,4 +150,71 @@ fn crossing_grid_wraps_positions_and_rejects_duplicate_meridian() {
         .unwrap_err()
         .to_string()
         .contains("同像元"));
+}
+
+#[test]
+fn priority_grids_reserve_unseen_categories_in_order_and_travel_with_project() {
+    use sdmflow_desktop::project::{export_portable, prepare, Progress, Project};
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let data = root.join("sites.csv");
+    let habitat = root.join("habitat.tif");
+    let a = root.join("优先 一.tif");
+    let b = root.join("备选.tif");
+    let mut sites = String::from("species,lon,lat,response\n");
+    for i in 0..6 {
+        sites.push_str(&format!("test,{},29.75,1\n", 100.25 + i as f64 * 0.5));
+    }
+    fs::write(&data, sites).unwrap();
+    write_values(
+        &habitat,
+        &(0..24).map(|i| (1 + i / 6) as f32).collect::<Vec<_>>(),
+    );
+    let mut first = [0.; 24];
+    first[8] = 1.;
+    first[14] = -9999.;
+    let mut second = [0.; 24];
+    second[10] = 1.;
+    second[14] = 1.;
+    second[21] = 1.;
+    write_values(&a, &first);
+    write_values(&b, &second);
+    let config = json!({"observations":data,"layers":[habitat],"reference_sampling":true,
+        "response":"presence","categorical":["habitat"],"background":3,"folds":2,
+        "priority_masks":[a,b],"models":["GLM"]});
+    let run = |cfg: serde_json::Value, name: &str| {
+        let project: Project = serde_json::from_value(cfg).unwrap();
+        let dest = root.join(name);
+        prepare(&project, &dest, &Progress::default()).map(|_| dest)
+    };
+    let ids = |dir: &Path| {
+        let mut ids = csv::Reader::from_path(dir.join("samples.csv"))
+            .unwrap()
+            .records()
+            .map(|r| r.unwrap()[0].parse::<usize>().unwrap())
+            .collect::<Vec<_>>();
+        ids.sort();
+        ids
+    };
+    let out = run(config.clone(), "out").unwrap();
+    assert_eq!(ids(&out), [0, 1, 2, 3, 4, 5, 8, 14, 21]);
+    let mut reverse = config.clone();
+    reverse["priority_masks"] = json!([b, a]);
+    assert_eq!(
+        ids(&run(reverse, "reverse").unwrap()),
+        [0, 1, 2, 3, 4, 5, 10, 14, 21]
+    );
+    let portable = root.join("portable");
+    export_portable(&out, &portable, &Progress::default()).unwrap();
+    let mut bad = config.clone();
+    bad["priority_masks"] = json!([a, a]);
+    assert!(run(bad, "same").is_err());
+    first[8] = 2.;
+    write_values(&a, &first);
+    assert!(run(config, "invalid").is_err());
+    let copy = Project::load_for_preparation(&portable.join("project.json")).unwrap();
+    let rerun = root.join("rerun");
+    prepare(&copy, &rerun, &Progress::default()).unwrap();
+    assert_eq!(ids(&out), ids(&rerun));
 }

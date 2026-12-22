@@ -30,6 +30,25 @@ pub(super) fn validate(p: &Project) -> Result<()> {
     {
         return Err("SDMFLOW_PA_SEED".into());
     }
+    if !p.priority_masks.is_empty()
+        && (!p.factor_priority.is_empty()
+            || p.priority_masks.len() > 32
+            || !p.reference_sampling
+            || p.response != "presence"
+            || p.pseudo_absence == "user"
+            || p.layers.is_empty()
+            || !p.table_columns.is_empty()
+            || p.categorical.is_empty()
+            || p.priority_masks.iter().enumerate().any(|(i, path)| {
+                path.as_os_str().is_empty()
+                    || p.priority_masks[..i].contains(path)
+                    || p.layers.contains(path)
+            }))
+    {
+        return Err(
+            "SDMFLOW_PA_PRIORITY_MASKS: 参考栅格采样需要分类变量及最多 32 张独立优先掩膜".into(),
+        );
+    }
     if !p.factor_priority.is_empty() {
         if p.factor_priority.len() > 32
             || p.categorical.is_empty()
@@ -100,6 +119,7 @@ fn code(x: f64) -> Result<i64> {
     Ok(x as i64)
 }
 struct Pools {
+    priority_count: usize,
     ids: Vec<u32>,
     levels: Vec<Vec<i64>>,
     features: Vec<usize>,
@@ -108,6 +128,7 @@ impl Pools {
     fn new(p: &Project, names: &[String]) -> Result<Self> {
         let features = factors(p, names)?;
         Ok(Self {
+            priority_count: p.priority_masks.len() + p.factor_priority.len(),
             ids: vec![],
             levels: vec![vec![]; features.len()],
             features,
@@ -115,7 +136,7 @@ impl Pools {
     }
     fn push(&mut self, id: u32, x: &[f64]) -> Result<()> {
         // Bound the peak allocation for ordering and per-level representatives.
-        let stride = 12 + 8 * self.features.len();
+        let stride = 12 + 8 * self.features.len() + self.priority_count;
         if (self.ids.len() + 1).saturating_mul(stride) > 256 * 1024 * 1024 {
             return Err("SDMFLOW_PA_POOL_LIMIT: 候选点内存预算不足，请缩小研究区、聚合栅格或使用流式随机采样".into());
         }
@@ -313,6 +334,13 @@ pub(super) fn raster(
         return Err("SDMFLOW_PA_PRIORITY_COLUMNS: 优先列需要表格候选点".into());
     }
     let g = &data.grid;
+    let mut masks = Vec::new();
+    for path in &p.priority_masks {
+        let mut layer = Layer::open(path)?;
+        layer.align(g, &p.alignment, true)?;
+        masks.push(layer);
+    }
+    let mut priority = vec![Vec::new(); masks.len()];
     let factor = p.aggregation as u32;
     let coarse = Grid {
         width: g.width.div_ceil(factor),
@@ -384,6 +412,15 @@ pub(super) fn raster(
             }
             let (lon, lat) = centre(&coarse, group);
             if in_band(p, tree.as_ref(), lon, lat) {
+                // Use the same representative cell as the categorical predictors.
+                let center = original(group);
+                for (layer, flags) in masks.iter_mut().zip(&mut priority) {
+                    let value = layer.row(center / g.width)?[(center % g.width) as usize];
+                    if value.is_finite() && value != 0. && value != 1. {
+                        return Err(format!("SDMFLOW_PA_PRIORITY_VALUE: 优先掩膜像元 {center} 仅接受 0、1 或 NoData").into());
+                    }
+                    flags.push(value == 1.);
+                }
                 pool.push(
                     group,
                     if center_values.is_empty() {
@@ -409,7 +446,7 @@ pub(super) fn raster(
     if rows.is_empty() {
         return Err("SDMFLOW_PA_NO_PRESENCE".into());
     }
-    let selected = pool.draw(p, rows, Some(&coarse), Vec::new(), progress)?;
+    let selected = pool.draw(p, rows, Some(&coarse), priority, progress)?;
     for group in selected {
         let id = original(group);
         let mut x = Vec::new();

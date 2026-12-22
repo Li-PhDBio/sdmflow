@@ -276,6 +276,7 @@ mod native {
             1 => ("CSV\0*.csv\0", "选择单一物种的记录表"),
             4 => ("Sdmflow\0*.json\0", "打开已保存的工程"),
             5 => ("Sdmflow\0*.json\0", "保存到新的工程文件"),
+            139 => ("GeoTIFF\0*.tif;*.tiff\0", "按顺序逐张添加分类抽样优先掩膜"),
             137 => ("GeoTIFF\0*.tif;*.tiff\0", "选择 EPSG:4326 输出网格模板"),
             6 => ("GeoTIFF\0*.tif;*.tiff\0", "正值区域将纳入分析"),
             8 => (
@@ -383,7 +384,21 @@ mod native {
                     .join(", "),
             ),
             (130, p.aggregation.to_string()),
-            (131, p.factor_priority.join(", ")),
+            (
+                131,
+                if p.priority_masks.is_empty() {
+                    p.factor_priority.join(", ")
+                } else {
+                    format!(
+                        "栅格|{}",
+                        p.priority_masks
+                            .iter()
+                            .map(|path| path.to_string_lossy())
+                            .collect::<Vec<_>>()
+                            .join("|")
+                    )
+                },
+            ),
             (
                 135,
                 if p.models_pa.is_empty() {
@@ -566,12 +581,24 @@ mod native {
         } else {
             serde_json::from_str(&text(135)).map_err(|_| "算法与背景组需使用 JSON 格式")?
         };
-        p.factor_priority = text(131)
-            .split([',', '，'])
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect();
+        let priorities = text(131);
+        p.priority_masks.clear();
+        p.factor_priority.clear();
+        if let Some(list) = priorities.trim().strip_prefix("栅格|") {
+            for item in list.split('|').map(str::trim) {
+                if item.is_empty() {
+                    return Err("优先掩膜路径不能为空".into());
+                }
+                p.priority_masks.push(PathBuf::from(item));
+            }
+        } else {
+            p.factor_priority = priorities
+                .split([',', '，'])
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+        }
         p.curve_points = text(114).parse().map_err(|_| err)?;
         p.surface_points = text(115).parse().map_err(|_| err)?;
         p.member_source = param(95, SOURCES)?;
@@ -1010,17 +1037,18 @@ mod native {
             (129, 44, 264, 466),
             (130, 550, 264, 162),
             (132, 748, 264, 188),
-            (131, 44, 369, 891),
+            (131, 44, 369, 695),
             (135, 44, 462, 891),
         ] {
             let c = control(id, "EDIT", "", x, y, w, 29, ES_AUTOHSCROLL as u32);
             SendMessageW(
                 c,
                 windows_sys::Win32::UI::Controls::EM_SETLIMITTEXT,
-                2048,
+                if id == 131 { 65534 } else { 2048 },
                 0,
             );
         }
+        control(139, "BUTTON", "追加优先掩膜", 750, 368, 185, 31, 0);
         control(133, "BUTTON", "仅核查并导出分折", 44, 515, 247, 42, 0);
         control(
             136,
@@ -1035,7 +1063,7 @@ mod native {
         control(134, "BUTTON", "重置采样参数", 309, 515, 202, 42, 0);
         control(137, "BUTTON", "选择输出网格模板", 44, 478, 179, 34, 0);
         control(138, "BUTTON", "清除", 232, 478, 67, 34, 0);
-        for i in (112..=126).chain(128..=138) {
+        for i in (112..=126).chain(128..=139) {
             ShowWindow(GetDlgItem(hwnd, i), SW_HIDE);
         }
         set_form(hwnd, &Project::default());
@@ -1128,13 +1156,13 @@ mod native {
                     44,
                     339,
                     846,
-                    "分类水平优先列，按优先次序输入 CSV 列名，用逗号分隔",
+                    "分类水平采样优先顺序，输入逗号分隔的 CSV 列名，或逐张添加栅格掩膜",
                 ),
             ] {
                 label(dc, x, y, w, 24, 14, true, ink, title);
             }
             label(dc,44,301,879,40,14,false,gray,"示例  120, 80, 120。重复次数需设为 3。聚合 1 表示保持原栅格，按块聚合只适用于参考随机与距离抽样。");
-            label(dc,44,400,886,24,14,false,gray,"优先列仅用于分类数据的候选点。1 或 TRUE 表示优先。为保留稀有水平而仅用于训练的记录会单列。");
+            label(dc,44,400,886,24,14,false,gray,"从左到右优先覆盖稀有类别。栅格中 1 表示优先，0 或 NoData 留待后续抽样。清空上方输入框即可移除。");
             label(
                 dc,
                 44,
@@ -1722,6 +1750,36 @@ mod native {
             }
             return Ok(());
         }
+        if id == 139 {
+            let c = GetDlgItem(hwnd, 131);
+            let mut buf = vec![0u16; 65535];
+            let n = GetWindowTextW(c, buf.as_mut_ptr(), buf.len() as i32);
+            let current = String::from_utf16_lossy(&buf[..n as usize]);
+            let current = current.trim();
+            if !current.is_empty() && !current.starts_with("栅格|") {
+                return Err("请先清空 CSV 优先列，再添加栅格掩膜".into());
+            }
+            if current.matches('|').count() >= 32 {
+                return Err("最多使用 32 张优先掩膜".into());
+            }
+            if let Some(path) = choose(hwnd, id).pop() {
+                let value = format!(
+                    "{}|{}",
+                    if current.is_empty() {
+                        "栅格"
+                    } else {
+                        current
+                    },
+                    path.display()
+                );
+                if value.encode_utf16().count() > 65534 {
+                    return Err("掩膜路径总长度超过输入上限".into());
+                }
+                SetWindowTextW(c, wide(&value).as_ptr());
+                invalidate_results(hwnd);
+            }
+            return Ok(());
+        }
         if matches!(id, 137 | 138) {
             let file = if id == 137 {
                 let Some(path) = choose(hwnd, id).pop() else {
@@ -1803,7 +1861,7 @@ mod native {
                 s.assembly = s.advanced && id == 94 && !s.assembly;
                 (s.advanced, s.learning, s.assembly, s.method, s.sampling)
             });
-            for i in (1..=103).chain(112..=116).chain(121..=138) {
+            for i in (1..=103).chain(112..=116).chain(121..=139) {
                 if i == 54 {
                     continue;
                 }
@@ -1812,7 +1870,7 @@ mod native {
                     76 | 94 | 121 => advanced,
                     122..=126 | 137 | 138 => method,
                     127 => !advanced,
-                    128..=136 => sampling,
+                    128..=136 | 139 => sampling,
                     55..=75 => advanced && !learning && !assembly && !method && !sampling,
                     77..=93 | 112..=115 => learning,
                     _ => assembly,
@@ -2116,7 +2174,7 @@ mod native {
             let s = app.borrow();
             s.result.is_some() && s.output.is_some()
         });
-        for id in 1..=138 {
+        for id in 1..=139 {
             let c = GetDlgItem(hwnd, id);
             if !c.is_null() {
                 EnableWindow(
@@ -2425,6 +2483,15 @@ mod native {
             assert!(read.reference_sampling);
             assert_eq!(read.aggregation, 2);
             assert_eq!(read.factor_priority, chosen.factor_priority);
+            chosen.factor_priority.clear();
+            chosen.priority_masks = vec![
+                PathBuf::from(r"数据\优先, 一.tif"),
+                PathBuf::from(r"数据\备选.tif"),
+            ];
+            set_form(hwnd, &chosen);
+            let masks = read_form(hwnd).unwrap();
+            assert!(masks.factor_priority.is_empty());
+            assert_eq!(masks.priority_masks, chosen.priority_masks);
             assert_eq!(read.pa_seed, Some(314));
             assert_eq!(read.models_pa, chosen.models_pa);
             assert!(read.reference_options && read.scale_models);
