@@ -27,3 +27,10 @@
 
 - 在全新工作目录运行 nonbinary.R，依次拟合计数、相对丰度、丰度的 GLM 和两种分类响应的 CTA。用 compare_nonbinary.py 指定软件路径和该目录，检查 144 个样本的全数据与折外预测。脚本使用固定随机种子与四折方案。分裂阈值相等时的类别归属有独立回归测试。
 - 使用 acceptance.py 指定完整版 Sdmflow.exe 与 real_data.R 生成的目录。清空子进程的外部运行时路径，运行 14 个模型、两套环境层、导出、重新加载和复投影。将重新投影的单模型、概率、过滤、二值和外推掩膜文件与初次运行的文件逐一做 SHA-256 比较。这项检查验证了程序内一致性，不能替代与 R 的独立数值对照。
+
+## 分区、集成与性能
+
+- partitions.R 为 6 种样本规模各生成 40 行固定分区。Rust 测试核对完整的四分块分配，对连续分层核对不处于切点且位于环境训练范围内的行。恰好位于切点或观测范围外的记录，两个程序可能采用不同约定。
+- reference_run.R 读取 real_data.R 的输入目录，并在第二个全新输出目录中运行 BIOMOD_Modeling、BIOMOD_EnsembleModeling、BIOMOD_Projection 和 BIOMOD_EnsembleForecasting。全数据重训模型没有独立验证成绩，参考端需要明确以校准成绩选择这些模型。check_ensemble.R 的两个参数为该输出目录和原生结果目录。检查 mean、median、EMcv、EMciInf 和 EMciSup。连续值容差 1e-6，百分数变异系数容差 1e-5，取整置信区间逐值一致。
+- response_matrix.py 使用 nonbinary.R 的输出，对 38 种额外响应与算法组合检查分值范围、有限性和导出。这个矩阵不证明各组合与参考程序数值等价。
+- benchmark_windows.py 依次接收 Windows 可执行文件、独立参考环境的 Rscript.exe、已生成 comparison.json 的输入目录和空目录。程序启动四轮独立进程，交替执行顺序。首轮单列，后续三轮取中位数。记录进程耗时、峰值工作集、进程 I/O 计数和退出时的结果总大小。包含运行时加载和启动成本，不等同于算法内核耗时或物理磁盘流量。两端均使用相同的输入栅格、五折、GLM 和 SRE，结果格式和中间文件保留策略存在差异。不得外推为其他数据规模的提速承诺。

@@ -78,6 +78,10 @@ impl Standard {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum Fitted {
+    Expanded {
+        encoding: crate::design::Encoding,
+        fit: Box<Fitted>,
+    },
     GLM {
         scale: Standard,
         model: GlmModel,
@@ -201,6 +205,9 @@ impl Fitted {
                 1. / (1. + (-z).exp())
             }
             Self::SRE(e) => e.predict(x),
+            Self::Expanded { encoding, fit } => encoding
+                .transform(x)
+                .map_or(f64::NAN, |row| fit.predict(&row)),
             Self::Trees(t) => t.predict(x),
             Self::Classifier(t) => t.predict(x) as f64,
             Self::ContinuousTrees { tree, bounded } => {

@@ -228,6 +228,9 @@ fn configured_real_absences_and_scenarios() {
         "current/SRE.tif",
         "current/binary.tif",
         "current/filtered.tif",
+        "current/EMciInf.tif",
+        "current/EMciSup.tif",
+        "current/EMcv.tif",
     ] {
         assert!(out.join(name).is_file(), "{name}");
     }
@@ -419,4 +422,142 @@ fn repeated_holdout_and_nested_tuning_leave_no_in_sample_predictions() {
         );
     }
     assert_ne!(holdouts[0], holdouts[1]);
+}
+
+#[test]
+fn user_background_external_and_raster_mask() {
+    use sdmflow_desktop::project::{execute, Project};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let a = root.join("rain.tif");
+    let x: [f32; 16] = std::array::from_fn(|i| i as f32);
+    layer(&a, 100., &x);
+    let csv = root.join("obs.csv");
+    let eval = root.join("eval.csv");
+    let mut rows = "species,longitude,latitude,response,pa1,pa2,fold\n".to_string();
+    for i in 0..14 {
+        let y = if i < 6 { "1" } else { "NA" };
+        let g1 = usize::from(i < 10);
+        let g2 = usize::from(i < 6 || i >= 10);
+        rows.push_str(&format!(
+            "sp,{},{},{y},{g1},{g2},{}\n",
+            100.5 + (i % 4) as f64,
+            3.5 - (i / 4) as f64,
+            i % 2 + 1
+        ));
+    }
+    fs::write(&csv, rows).unwrap();
+    fs::write(
+        &eval,
+        "species,longitude,latitude,response\nsp,102.5,0.5,0\nsp,103.5,0.5,1\n",
+    )
+    .unwrap();
+    let p:Project=serde_json::from_value(serde_json::json!({"observations":csv,"evaluation":eval,
+        "layers":[a],"response":"presence","pseudo_absence":"user","pa_repetitions":2,"cv":"user","models":["GLM"],"em_by":"all"})).unwrap();
+    let dir = root.join("output");
+    execute(&p, &dir).unwrap();
+    for i in 1..=2 {
+        let sub = dir.join(format!("PA{i}_RUN1"));
+        let a: serde_json::Value =
+            serde_json::from_slice(&fs::read(sub.join("audit.json")).unwrap()).unwrap();
+        assert_eq!(a["n_presences"], 6);
+        assert_eq!(a["n_negative"], 4);
+        assert_eq!(
+            fs::read_to_string(sub.join("external.csv"))
+                .unwrap()
+                .lines()
+                .count(),
+            3
+        );
+        assert!(sub.join("external_metrics.json").exists());
+    }
+    assert!(dir.join("ensembles/all/current/probability.tif").is_file());
+    fs::write(
+        &eval,
+        "species,longitude,latitude,response\nsp,100.5,3.5,0\nsp,103.5,0.5,1\n",
+    )
+    .unwrap();
+    let err = execute(&p, &root.join("bad")).unwrap_err().to_string();
+    assert!(err.contains("SDMFLOW_EVALUATION_OVERLAP"));
+}
+
+#[test]
+fn tabular_predictors_work_without_fake_coordinates() {
+    use sdmflow_desktop::project::{execute, forecast, Progress, Project};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let obs = root.join("table.csv");
+    let mut raw = String::from("species,response,fold,var_a,var_b\n");
+    for i in 0..40 {
+        raw.push_str(&format!(
+            "one,{},{},{},{}\n",
+            i % 2,
+            1 + i / 10,
+            i,
+            (i * 7) % 11
+        ));
+    }
+    fs::write(&obs, &raw).unwrap();
+    let p:Project=serde_json::from_value(serde_json::json!({"observations":obs,"response":"binary","cv":"user","weights":"uniform","models":["GLM","SRE"],"table_columns":["var_a","var_b"]})).unwrap();
+    let out = root.join("out");
+    execute(&p, &out).unwrap();
+    let rows = fs::read_to_string(out.join("samples.csv")).unwrap();
+    assert_eq!(rows.lines().count(), 41);
+    assert_eq!(rows.lines().nth(1).unwrap().split(',').nth(2), Some(""));
+    let next = root.join("pred.csv");
+    fs::write(&next, "var_b,var_a\n3,6\n0,1\n").unwrap();
+    let stage = root.join("reapply");
+    forecast(&out, &[next], &stage, &Progress::default()).unwrap();
+    assert_eq!(
+        fs::read_to_string(stage.join("current/predictions.csv"))
+            .unwrap()
+            .lines()
+            .count(),
+        3
+    );
+    assert!(!stage.join("current/probability.tif").exists());
+    let mut configured = p.clone();
+    configured.models = vec!["GLM".into()];
+    configured.formula = "quadratic".into();
+    configured.interactions = 1;
+    configured.curve_fixed = "median".into();
+    configured.bivariate = true;
+    let advanced = root.join("polynomial");
+    execute(&configured, &advanced).unwrap();
+    let lines = fs::read_to_string(advanced.join("bivariate.csv")).unwrap();
+    assert_eq!(lines.lines().count(), 1 + 21 * 21);
+    assert!(advanced.join("bivariate.html").is_file());
+}
+
+#[test]
+fn audit_threshold_does_not_see_outer_labels() {
+    use sdmflow_desktop::project::{execute, Project};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let csv = root.join("fold.csv");
+    let mut cutoffs = vec![];
+    for change in [false, true] {
+        let mut rows = String::from("species,response,fold,var_x\n");
+        for i in 0..60 {
+            let fold = i % 3 + 1;
+            let label = usize::from((i % 10 >= 6) ^ (change && fold == 1));
+            rows.push_str(&format!("sp,{label},{fold},{}\n", i % 10));
+        }
+        fs::write(&csv, rows).unwrap();
+        let p: Project = serde_json::from_value(
+            serde_json::json!({"observations":csv,"table_columns":["var_x"],"models":["GLM"],
+            "response":"binary","weights":"uniform","cv":"user","auto_threshold":true}),
+        )
+        .unwrap();
+        let out = root.join(format!("run{change}"));
+        execute(&p, &out).unwrap();
+        let result: serde_json::Value =
+            serde_json::from_slice(&fs::read(out.join("metrics.json")).unwrap()).unwrap();
+        cutoffs.push(
+            result["GLM"]["folds"][0]["training_cutoff"]
+                .as_f64()
+                .unwrap(),
+        );
+    }
+    assert_eq!(cutoffs[0], cutoffs[1]);
 }

@@ -299,3 +299,93 @@ pub(super) fn write_all(p: &Project, root: &Path, rows: &[Record], fit: &Trained
     fs::write(root.join("report.html"), doc)?;
     Ok(())
 }
+pub(super) fn surfaces(
+    stage: &Path,
+    bundle: &super::Bundle,
+    base: &[f64],
+    factors: &BTreeMap<usize, Vec<f64>>,
+    progress: &super::Progress,
+) -> Result<()> {
+    let mut csv = csv::Writer::from_path(stage.join("bivariate.csv"))?;
+    csv.write_record(["model", "x_variable", "y_variable", "x", "y", "prediction"])?;
+    let mut doc = format!(
+        r#"<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline'"><title>双变量响应</title><style>{CSS}</style><h1>双变量响应</h1><p>横轴和纵轴分别从左到右、从下到上递增。每幅图独立缩放，浅黄色表示较小值，深绿色表示较大值。</p>"#
+    );
+    let values = |i: usize| {
+        factors.get(&i).cloned().unwrap_or_else(|| {
+            let (lo, hi) = bundle.ranges[i];
+            (0..=20)
+                .map(|k| lo + (hi - lo) * k as f64 / 20.)
+                .collect::<Vec<_>>()
+        })
+    };
+    if base.len() < 2 {
+        return Err("双变量响应需要至少两个环境变量".into());
+    }
+    for (name, fit) in bundle.names.iter().zip(&bundle.fits) {
+        let _ = write!(
+            doc,
+            "<details open><summary>{}</summary><div class=grid>",
+            esc(name)
+        );
+        for i in 0..base.len() {
+            let x = values(i);
+            for j in i + 1..base.len() {
+                progress.check()?;
+                let y = values(j);
+                let mut row = base.to_vec();
+                let mut preds = vec![];
+                let mut min = f64::INFINITY;
+                let mut max = f64::NEG_INFINITY;
+                for &v in y.iter().rev() {
+                    for &u in &x {
+                        row[i] = u;
+                        row[j] = v;
+                        let p = fit.predict(&row);
+                        if !p.is_finite() {
+                            return Err("双变量响应预测无效".into());
+                        }
+                        min = min.min(p);
+                        max = max.max(p);
+                        preds.push(p);
+                        csv.serialize((name, &bundle.variables[i], &bundle.variables[j], u, v, p))?;
+                    }
+                }
+                let _ = write!(
+                    doc,
+                    "<figure><figcaption>{} × {}</figcaption><svg viewBox=\"0 0 360 304\">",
+                    esc(&bundle.variables[i]),
+                    esc(&bundle.variables[j])
+                );
+                let (w, h) = (275. / x.len() as f64, 242. / y.len() as f64);
+                for (k, &v) in preds.iter().enumerate() {
+                    let t = (v - min) / (max - min).max(1e-12);
+                    let _ = write!(
+                        doc,
+                        r##"<rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.1}" fill="#{:02x}{:02x}{:02x}"><title>{v:.5}</title></rect>"##,
+                        65. + (k % x.len()) as f64 * w,
+                        10. + (k / x.len()) as f64 * h,
+                        w + 0.1,
+                        h + 0.1,
+                        (248. - 232. * t) as u8,
+                        (230. - 135. * t) as u8,
+                        (168. - 78. * t) as u8
+                    );
+                }
+                let _ = write!(
+                    doc,
+                    r#"<text x="2" y="24">{:.3}</text><text x="2" y="248">{:.3}</text><text x="65" y="270">{:.3}</text><text x="340" y="270" text-anchor="end">{:.3}</text><text x="65" y="294">预测范围  {min:.4} – {max:.4}</text></svg></figure>"#,
+                    y[y.len() - 1],
+                    y[0],
+                    x[0],
+                    x[x.len() - 1]
+                );
+            }
+        }
+        doc.push_str("</div></details>");
+    }
+    csv.flush()?;
+    doc.push_str("</html>");
+    fs::write(stage.join("bivariate.html"), doc)?;
+    Ok(())
+}

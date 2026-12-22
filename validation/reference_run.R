@@ -1,0 +1,45 @@
+options(warn=1,digits=16)
+args=commandArgs(TRUE)
+stopifnot(length(args)==2,dir.exists(args[1]),dir.exists(args[2]))
+base=normalizePath(args[1])
+setwd(args[2])
+suppressPackageStartupMessages(library(biomod2))
+stopifnot(packageVersion("biomod2")==package_version("4.3-4-9"))
+set.seed(42)
+data=read.csv(file.path(base,"observations.csv"))
+vars=c("bio3","bio4","bio7","bio11","bio12")
+read_stack=function(name){
+  s=terra::rast(file.path(base,name,paste0(vars,".tif")))
+  names(s)=vars
+  s
+}
+current=read_stack("current")
+future=read_stack("future")
+xy=data[,c("longitude","latitude")]
+fm=BIOMOD_FormatingData(resp.name="GuloGulo",resp.var=data$presence,resp.xy=xy,expl.var=current,seed.val=42)
+cal=sapply(1:5,function(k)data$fold!=k)
+colnames(cal)=paste0("_allData_RUN",1:5)
+cal=cbind(cal,"_allData_allRun"=rep(TRUE,nrow(cal)))
+f=bm_MakeFormula(resp.name="GuloGulo",expl.var=as.data.frame(current),type="simple",interaction.level=0)
+opt=list(GLM.binary.stats.glm=list(for_all_datasets=list(formula=f)),SRE.binary.biomod2.bm_SRE=list(for_all_datasets=list(quant=.025,do.extrem=TRUE)))
+m=BIOMOD_Modeling(fm,modeling.id="comparison",models=c("GLM","SRE"),CV.strategy="user.defined",CV.user.table=cal,CV.do.full.models=FALSE,OPT.strategy="user.defined",OPT.user.val=opt,OPT.user.base="default",metric.eval=c("TSS","AUCroc"),weights=rep(1,nrow(data)),var.import=1,nb.cpu=1,seed.val=42,do.progress=FALSE)
+allnames=get_built_models(m)
+ids=allnames[grepl("allRun",allnames)]
+stopifnot(length(allnames)==12,length(ids)==2)
+em=BIOMOD_EnsembleModeling(m,models.chosen=ids,em.by="all",em.algo=c("EMmean","EMmedian","EMcv","EMci"),metric.select="TSS",metric.select.dataset="calibration",metric.select.thresh=0,metric.eval=c("TSS","AUCroc"),var.import=0,nb.cpu=1,seed.val=42,do.progress=FALSE)
+print(get_built_models(em));stopifnot(length(get_built_models(em))>=4)
+for (k in c("current","future")){
+  e=if(k=="current")current else future
+  proj=BIOMOD_Projection(m,proj.name=k,new.env=e,models.chosen=ids,build.clamping.mask=TRUE,nb.cpu=1,seed.val=42,on_0_1000=FALSE,digits=7,keep.in.memory=TRUE,output.format=".tif")
+  forecast=BIOMOD_EnsembleForecasting(em,bm.proj=proj,nb.cpu=1,on_0_1000=FALSE,digits=7,keep.in.memory=TRUE,output.format=".tif")
+  pred=get_predictions(forecast)
+  print(pred)
+  stopifnot(terra::nlyr(pred)>=4)
+  singles=terra::values(get_predictions(proj))
+  stopifnot(length(unique(na.omit(singles[,2])))==2)
+  stopifnot(max(abs(rowMeans(singles)-terra::values(pred)[,1]),na.rm=TRUE)<1e-5)
+  write.csv(terra::values(pred),paste0(k,"-pred.csv"),row.names=FALSE)
+}
+write.csv(get_evaluations(m),"eval.csv",row.names=FALSE)
+write.csv(get_variables_importance(m),"importance.csv",row.names=FALSE)
+cat("BASELINE COMPLETE\n")

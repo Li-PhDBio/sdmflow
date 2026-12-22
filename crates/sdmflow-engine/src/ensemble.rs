@@ -42,6 +42,21 @@ pub fn critical(n: usize, alpha: f64) -> Result<Option<f64>, String> {
     }
     Ok(Some(t / (n as f64).sqrt()))
 }
+pub fn biomod_critical(n: usize, alpha: f64) -> Result<Option<f64>, String> {
+    if n == 0 || !(0. < alpha && alpha < 1.) {
+        return Err("SDMFLOW_INVALID_CONFIDENCE".into());
+    }
+    if n == 1 {
+        return Ok(None);
+    }
+    let t = StudentsT::new(0., 1., (n + 1) as f64)
+        .map_err(|e| e.to_string())?
+        .inverse_cdf(1. - alpha / 2.);
+    if !t.is_finite() {
+        return Err("SDMFLOW_INVALID_CRITICAL_VALUE".into());
+    }
+    Ok(Some(t / (n as f64).sqrt()))
+}
 pub fn combine(p: &[f64], weights: &[f64], cuts: &[f64], alpha: f64) -> Result<Estimates, String> {
     summarize(p, weights, cuts, critical(p.len(), alpha)?)
 }

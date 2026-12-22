@@ -294,3 +294,51 @@ fn midpoint_of_classification_split_goes_to_upper_interval() {
     assert_eq!(m.predict(&[-1e-6]), 0.);
     assert_eq!(m.predict(&[0.]), 1.);
 }
+
+#[test]
+fn confidence_scaling_for_biomod2_ensemble_forecasting() {
+    use sdmflow_engine::ensemble::biomod_critical;
+    for (n, critical) in [
+        (2, 3.1824463053),
+        (3, 2.7764451052),
+        (5, 2.4469118511),
+        (8, 2.2621571629),
+    ] {
+        let c = biomod_critical(n, 0.05).unwrap().unwrap();
+        assert!((c * (n as f64).sqrt() - critical).abs() < 1e-7)
+    }
+    assert_eq!(biomod_critical(1, 0.05).unwrap(), None);
+}
+
+#[test]
+fn formula_expansion_respects_factor_levels_and_interactions() {
+    use sdmflow_engine::design::Encoding;
+    let x = (0..20)
+        .map(|i| vec![i as f64 / 4., (i % 3) as f64, (i % 5) as f64])
+        .collect::<Vec<_>>();
+    let e = Encoding::fit(
+        &x,
+        &["a".into(), "b".into(), "c".into()],
+        &["b".into()],
+        "quadratic",
+        2,
+    )
+    .unwrap();
+    let row = e.transform(&[2., 2., 4.]).unwrap();
+    assert_eq!(row.len(), 13);
+    assert_eq!(&row[..6], &[2., 4., 0., 1., 4., 16.]);
+    assert!(e.transform(&[1., 3., 3.]).is_err());
+    assert!(e.transform(&[0., 1.]).is_err());
+    let simple = Encoding::fit(
+        &x,
+        &["a".into(), "b".into(), "c".into()],
+        &[],
+        "polynomial",
+        0,
+    )
+    .unwrap();
+    assert_eq!(
+        simple.transform(&[1., 2., 3.]).unwrap(),
+        vec![1., 1., 1., 2., 4., 8., 3., 9., 27.]
+    );
+}

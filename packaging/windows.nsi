@@ -11,7 +11,7 @@ Unicode true
 Name "Sdmflow"
 OutFile "${TARGET}"
 RequestExecutionLevel user
-InstallDir "$LOCALAPPDATA\Programs\Sdmflow"
+InstallDir "$EXEDIR\Sdmflow"
 SetCompressor /SOLID lzma
 ShowInstDetails show
 ShowUninstDetails show

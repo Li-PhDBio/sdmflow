@@ -1,3 +1,4 @@
+pub mod design;
 pub mod ensemble;
 mod entropy;
 pub mod evaluation;
