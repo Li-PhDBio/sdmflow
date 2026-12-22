@@ -11,6 +11,8 @@ pub struct Parameters {
     pub ann_units: usize,
     pub dnn_layers: Vec<usize>,
     pub regression_loss: String,
+    pub ordinal_method: String,
+    pub torch_cpu: bool,
     pub learning_rate: f64,
     pub decay: f64,
     pub batch: usize,
@@ -28,6 +30,8 @@ impl Default for Parameters {
             ann_units: 6,
             dnn_layers: vec![16, 8],
             regression_loss: "scaled".into(),
+            ordinal_method: "cumulative".into(),
+            torch_cpu: false,
             learning_rate: 0.01,
             decay: 0.0005,
             batch: 32,
@@ -47,6 +51,7 @@ impl Parameters {
             || !(1..=100000).contains(&self.maxent_iterations)
             || !(1..=256).contains(&self.ann_units)
             || !(2..=8).contains(&self.dnn_layers.len())
+            || !matches!(self.ordinal_method.as_str(), "cumulative" | "link")
             || !matches!(self.regression_loss.as_str(), "scaled" | "mse")
             || self.dnn_layers.iter().any(|n| !(1..=256).contains(n))
             || !(1e-6..=1.).contains(&self.learning_rate)

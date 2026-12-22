@@ -14,6 +14,7 @@ table{border-collapse:collapse;font-variant-numeric:tabular-nums;width:100%}
 th,td{text-align:right;border-bottom:1px solid #dae2df;padding:.45em}
 td:first-child,th:first-child{text-align:left}
 svg{width:100%;height:auto;display:block;font:12px "Segoe UI",sans-serif;fill:#445861}
+a{color:#105d57}.scroll{overflow:auto}a:focus-visible{outline:2px solid #146258;outline-offset:3px}
 small{color:#52686b}figure{margin:0}figcaption{color:#135d5a;font-weight:600}
 @media print{body{background:white;padding:0}details>summary{list-style:none}details:not([open])>*{display:block}}
 "#;
@@ -189,6 +190,25 @@ pub(super) fn write_all(
         );
     }
     doc.push_str("</div><small>线段表示全距，色带表示四分位区间，竖线为中位数，橙点和数字为均值。单折仅显示该折数值。</small></section>");
+    doc.push_str("<details><summary>已拟合模型与逐折预测</summary><p>查看各次训练所用的样本量、模型文件及预测值。全数据拟合使用同一个模型包。校准系数和阈值可在 <a href=\"fitted_models.csv\">模型清单</a> 中核查。</p>");
+    if p.scale_models {
+        doc.push_str("<p>Probit 校准仅使用对应训练集的预测和观测值。SRE 不作校准。</p>");
+    }
+    if p.reference_options {
+        doc.push_str("<p>已启用按算法设置的参考参数。查看 <a href=\"metrics.json\">参数与调参记录</a> 了解各模型的设置。</p>");
+    }
+    doc.push_str("<div class=scroll><table><tr><th>模型</th><th>拟合</th><th>训练</th><th>验证</th><th>独立评估</th><th>校准</th><th>结果</th></tr>");
+    for row in csv::Reader::from_path(root.join("fitted_models.csv"))?.records() {
+        let row = row?;
+        let method = if row[6].eq("probit") { "Probit" } else { "—" };
+        let which = if &row[1] == "allRun" {
+            "全部数据"
+        } else {
+            &row[1]
+        };
+        let _=write!(doc,"<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{method}</td><td><a href=\"{}\">模型</a>　<a href=\"{}\">逐行预测</a></td></tr>",esc(&row[0]),esc(which),esc(&row[2]),esc(&row[3]),esc(&row[4]),esc(&row[5]),esc(&row[12]));
+    }
+    doc.push_str("</table></div></details>");
     let mut importance = BTreeMap::<(String, String), Vec<f64>>::new();
     for item in csv::Reader::from_path(root.join("importance.csv"))?.records() {
         let r = item?;

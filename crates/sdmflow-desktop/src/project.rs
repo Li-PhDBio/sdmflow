@@ -64,6 +64,9 @@ pub struct Project {
     pub sre_quantile: f64,
     pub ridge: f64,
     pub weights: String,
+    pub prevalence: Option<f64>,
+    pub scale_models: bool,
+    pub reference_options: bool,
     pub cutoff: f64,
     pub auto_threshold: bool,
     pub ensemble: String,
@@ -124,6 +127,9 @@ impl Default for Project {
             sre_quantile: 0.025,
             ridge: 1.,
             weights: "balanced".into(),
+            prevalence: None,
+            scale_models: false,
+            reference_options: false,
             cutoff: 0.5,
             auto_threshold: false,
             ensemble: "EMmean".into(),
@@ -144,6 +150,85 @@ impl Default for Project {
     }
 }
 impl Project {
+    pub fn options_for(&self, algo: &str) -> Self {
+        let mut q = self.clone();
+        if self.reference_options {
+            match algo {
+                "GLM" => {
+                    q.formula = "quadratic".into();
+                    q.interactions = 0;
+                    q.ridge = 0.;
+                }
+                "DNN" if q.binary() => {
+                    q.parameters.torch_cpu = true;
+                    q.parameters.dnn_layers = vec![16, 8];
+                    q.parameters.epochs = Some(80);
+                    q.parameters.batch = 32;
+                    q.parameters.decay = 0.;
+                    q.parameters.learning_rate = 0.01;
+                }
+                "DNN" if !q.binary() => {
+                    q.parameters.torch_cpu = true;
+                    q.parameters.dnn_layers = vec![16, 8];
+                    q.parameters.learning_rate = 0.01;
+                    q.parameters.decay = 0.;
+                    q.parameters.epochs = Some(if q.factor() { 12 } else { 30 });
+                    q.parameters.batch = 32;
+                    q.parameters.regression_loss = "mse".into();
+                }
+                "RF" | "RFd" => {
+                    q.tree.trees = 500;
+                    q.tree.depth = 20;
+                    q.tree.min_leaf = 1;
+                    q.tree.mtry = Some(1);
+                }
+                "XGBOOST" => {
+                    q.tree.trees = 4;
+                    q.tree.depth = 6;
+                    q.tree.min_leaf = 1;
+                    q.tree.shrinkage = 0.3;
+                    q.tree.lambda = 1.;
+                    q.tree.gamma = 0.;
+                    q.tree.subsample = 1.;
+                    q.tree.mtry = None;
+                }
+                "GBM" => {
+                    q.tree.trees = 100;
+                    q.tree.gbm_depth = 1;
+                    q.tree.gbm_min_leaf = 10;
+                    q.tree.gbm_subsample = 0.5;
+                    q.tree.gbm_shrinkage = 0.1;
+                }
+                "CTA" => {
+                    q.tree.cta_depth = 30;
+                    q.tree.cta_min_leaf = 7;
+                    q.tree.cta_min_split = 20;
+                    q.tree.cta_xval = 10;
+                    q.tree.cta_cp = 0.01;
+                }
+                _ => {}
+            }
+            if q.response == "ordinal" && matches!(algo, "GLM" | "GAM") {
+                q.parameters.ordinal_method = "link".into();
+            }
+            if q.binary() && q.weights == "balanced" {
+                q.prevalence = Some(q.prevalence.unwrap_or(0.5));
+            }
+        }
+        q
+    }
+    fn postfit(
+        &self,
+        algo: &str,
+        model: Fitted,
+        training: &TrainingData,
+    ) -> std::result::Result<Fitted, String> {
+        if self.scale_models && self.binary() && algo != "SRE" {
+            model.calibrate(training)
+        } else {
+            Ok(model)
+        }
+    }
     fn wants_blends(&self) -> bool {
         self.member_source != "full"
             || self.selection_dataset != "auto"
@@ -213,6 +298,18 @@ impl Project {
     fn validate(&self) -> Result<()> {
         self.parameters.validate()?;
         diagnostics::validate(self)?;
+        if self
+            .prevalence
+            .is_some_and(|v| self.weights != "balanced" || !self.binary() || !(0. < v && v < 1.))
+        {
+            return Err(
+                "SDMFLOW_PREVALENCE_RANGE: 目标出现比例仅用于二元平衡权重，须大于 0 且小于 1"
+                    .into(),
+            );
+        }
+        if self.scale_models && !self.binary() {
+            return Err("SDMFLOW_SCALE_RESPONSE: 预测校准只适用于二元响应".into());
+        }
         if self.cv.starts_with("biomod_") && (!self.binary() || self.seed > i32::MAX as u64) {
             return Err("SDMFLOW_REFERENCE_SPLIT_OPTIONS: 参考分折要求二元数据，随机种子应在 1 到 2147483647 之间".into());
         }
@@ -900,20 +997,36 @@ fn folds(p: &Project, rows: &mut [Record]) -> Result<usize> {
     }
     Ok(k)
 }
-fn train(p: &Project, names: &[String], rows: &[Record], holdout: usize) -> TrainingData {
+fn train(p: &Project, names: &[String], rows: &[Record], holdout: usize) -> Result<TrainingData> {
     let part = rows
         .iter()
         .filter(|r| holdout == 0 || r.fold != holdout)
         .collect::<Vec<_>>();
     let n = part.len() as f64;
     let positives = part.iter().map(|r| r.y).sum::<f64>();
-    TrainingData {
+    let class_weights = p
+        .prevalence
+        .map(|v| {
+            sdmflow_engine::calibration::prevalence_weights(
+                positives as usize,
+                (n - positives) as usize,
+                v,
+            )
+        })
+        .transpose()?;
+    Ok(TrainingData {
         features: part.iter().map(|r| r.x.clone()).collect(),
         labels: part.iter().map(|r| r.y).collect(),
         weights: Some(
             part.iter()
                 .map(|r| {
-                    if p.weights == "balanced" {
+                    if let Some((yes, no)) = class_weights {
+                        if r.y == 1. {
+                            yes
+                        } else {
+                            no
+                        }
+                    } else if p.weights == "balanced" {
                         0.5 * n / if r.y == 1. { positives } else { n - positives }
                     } else {
                         r.weight
@@ -923,7 +1036,7 @@ fn train(p: &Project, names: &[String], rows: &[Record], holdout: usize) -> Trai
         ),
         variable_names: names.to_vec(),
         fold_ids: None,
-    }
+    })
 }
 
 #[derive(Serialize, Deserialize)]
@@ -981,6 +1094,8 @@ fn build(
     let mut full = vec![];
     let (mut fits, mut weights, mut selected) = (vec![], vec![], vec![]);
     for (id, algo) in p.models.iter().enumerate() {
+        let effective = p.options_for(algo);
+        let p = &effective;
         let mut tuning = Vec::new();
         let learner = |fold: usize| -> Result<archive::Fold> {
             if let Some(record) = cache.read_fit(algo, fold) {
@@ -1001,7 +1116,7 @@ fn build(
             } else {
                 p
             };
-            let data = train(p, features, rows, fold);
+            let data = train(p, features, rows, fold)?;
             let model: Result<Fitted> = if algo == "MAXENT" {
                 if p.weights == "user" {
                     return Err("MAXENT 不支持用户指定样本权重".into());
@@ -1032,7 +1147,7 @@ fn build(
                 )?)
             };
             let record = archive::Fold {
-                model: model?,
+                model: p.postfit(algo, model?, &data)?,
                 tuning: tuning_record,
             };
             progress.check()?;
@@ -1121,7 +1236,7 @@ fn build(
         let calibration = &details["calibration"];
         report.insert(
             algo.clone(),
-            json!({"tuning":tuning,"folds":validation,"out_of_fold":pooled,"calibration":calibration,"evaluation":details["evaluation"],"selection":details["selection"],"training_optima":details["training_optima"]}),
+            json!({"class_weights":details["class_weights"],"effective_settings":{"tree":p.tree,"formula":p.formula,"ridge":p.ridge,"parameters":p.parameters,"prevalence":p.prevalence},"scaling":details["scaling"],"tuning":tuning,"folds":validation,"out_of_fold":pooled,"calibration":calibration,"evaluation":details["evaluation"],"selection":details["selection"],"training_optima":details["training_optima"]}),
         );
         fits.push(fit);
         oof.push(held);
@@ -1783,6 +1898,7 @@ impl Cache {
             include_bytes!("project/splits.rs").as_slice(),
             include_bytes!("project/blends.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/selection.rs").as_slice(),
+            include_bytes!("../../sdmflow-engine/src/calibration.rs").as_slice(),
             include_bytes!("project/table.rs").as_slice(),
             include_bytes!("project/partitions.rs").as_slice(),
             include_bytes!("lib.rs").as_slice(),
@@ -1795,6 +1911,7 @@ impl Cache {
             include_bytes!("../../sdmflow-engine/src/outcomes.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/options.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/splines.rs").as_slice(),
+            include_bytes!("../../sdmflow-engine/src/splines/categories.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/entropy.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/net.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/maxent.rs").as_slice(),
@@ -1945,6 +2062,12 @@ fn analysis(
     } else if p.factor() {
         report.push_str("\n类别编号从 0 开始。折外评价为宏平均，未定义的指标保留 NA。频率栅格为获选类别的模型票数占比。\n");
     }
+    if p.scale_models {
+        report.push_str(
+            "\n已对二元模型的训练预测作 Probit 校准，SRE 除外。请在拟合清单核查各折系数。\n",
+        );
+    }
+    report.push_str("\n查看[已拟合模型清单](fitted_models.csv)和[逐折评估](evaluations.csv)。\n");
     fs::write(stage.join("report.md"), report)?;
     Ok(())
 }
@@ -2030,7 +2153,7 @@ fn calibrate(
         let mut failure = None;
         for fold in 1..=k {
             progress.check()?;
-            let training = train(&candidate, features, &inner, fold);
+            let training = train(&candidate, features, &inner, fold)?;
             let model = if algo == "MAXENT" {
                 let xy = inner
                     .iter()
@@ -2060,7 +2183,7 @@ fn calibrate(
                     &candidate.parameters,
                 )
             };
-            match model {
+            match model.and_then(|fit| candidate.postfit(algo, fit, &training)) {
                 Ok(model) => {
                     for (i, r) in inner.iter().enumerate().filter(|(_, r)| r.fold == fold) {
                         held[i] = model.predict(&r.x);

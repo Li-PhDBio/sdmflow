@@ -459,3 +459,155 @@ fn reference_splits_are_reproducible_after_reopening_a_repeated_job() {
         assert_eq!(split, mask(&replay.join("samples.csv")));
     }
 }
+
+#[test]
+fn scaling_is_calibration_only_and_excludes_sre() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut p = job(root);
+    p.scale_models = true;
+    p.prevalence = Some(0.27);
+    p.weights = "balanced".into();
+    let out = root.join("scaled");
+    execute(&p, &out).unwrap();
+    let index = csv(&out.join("fitted_models.csv"));
+    assert_eq!(index.len(), 8);
+    let run1 = index
+        .iter()
+        .find(|r| &r[0] == "GLM" && &r[1] == "RUN1")
+        .unwrap();
+    assert_eq!(&run1[2], "60");
+    assert_eq!(&run1[3], "30");
+    assert_eq!(&run1[5], "folds/RUN1/GLM/models.json");
+    assert_eq!(&run1[6], "probit");
+    assert_eq!(run1[10].parse::<f64>().unwrap(), 10.0);
+    assert!(index
+        .iter()
+        .filter(|r| &r[0] == "SRE")
+        .all(|r| &r[6] == "none" && r[7].is_empty()));
+    let html = fs::read_to_string(out.join("report.html")).unwrap();
+    assert!(html.contains("folds/RUN1/GLM/predictions.csv"));
+    assert!(html.contains("Probit") && html.contains("已拟合模型"));
+    let first = read(out.join("folds/RUN1/GLM/models.json"));
+    assert_eq!(first["fits"][0]["kind"], "Calibrated");
+    assert!(first["fits"][0]["curve"]["slope"].is_number());
+    assert_eq!(
+        read(out.join("folds/RUN1/SRE/models.json"))["fits"][0]["kind"],
+        "SRE"
+    );
+    let raw = fs::read_to_string(&p.observations).unwrap();
+    let mut modified = String::new();
+    for row in raw.lines() {
+        let mut cols: Vec<_> = row.split(',').collect();
+        if cols[2] == "1" {
+            cols[1] = if cols[1] == "0" { "1" } else { "0" };
+        }
+        modified.push_str(&cols.join(","));
+        modified.push('\n');
+    }
+    p.observations = root.join("edited.csv");
+    fs::write(&p.observations, modified).unwrap();
+    let next = root.join("edited");
+    execute(&p, &next).unwrap();
+    assert_eq!(
+        first["fits"],
+        read(next.join("folds/RUN1/GLM/models.json"))["fits"]
+    );
+    p.weights = "user".into();
+    assert!(execute(&p, &root.join("invalid")).is_err());
+}
+
+#[test]
+fn reference_options_resolve_per_model_without_changing_user_overrides() {
+    let p = Project {
+        reference_options: true,
+        ..Default::default()
+    };
+    let glm = p.options_for("GLM");
+    assert_eq!(glm.formula, "quadratic");
+    assert_eq!(glm.ridge, 0.);
+    let rf = p.options_for("RF");
+    assert_eq!((rf.tree.trees, rf.tree.mtry), (500, Some(1)));
+    let boost = p.options_for("XGBOOST");
+    assert_eq!((boost.tree.trees, boost.tree.depth), (4, 6));
+    assert_eq!(p.tree.trees, 100);
+    assert_eq!(p.ridge, 1.);
+}
+
+#[test]
+fn cancel_in_progress_preserves_checked_fits_and_restarts_without_partial_results() {
+    use sdmflow_desktop::project::run_with;
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut p = job(root);
+    p.models = vec!["GLM".into(), "RF".into()];
+    p.member_source = "full".into();
+    p.selection_metric = None;
+    p.selection_dataset = "auto".into();
+    p.tree.trees = 32;
+    p.tree.depth = 6;
+    let mut text = String::from("species,response,fold,var_a,var_b\n");
+    for i in 0..900 {
+        text.push_str(&format!(
+            "A,{},{},{},{}\n",
+            (i * 7 % 23 < 11) as u8,
+            1 + i % 5,
+            i * 17 % 89,
+            i * 37 % 101
+        ));
+    }
+    fs::write(&p.observations, &text).unwrap();
+    let output = root.join("retry");
+    let progress = Progress::default();
+    let clone = progress.clone();
+    let settings = p.clone();
+    let scratch = output.clone();
+    let task = std::thread::spawn(move || {
+        run_with(&settings, &scratch, &clone)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    });
+    let deadline = Instant::now() + Duration::from_secs(45);
+    let cache = root.join(".sdmflow-cache");
+    loop {
+        if task.is_finished() || Instant::now() > deadline {
+            break;
+        }
+        if fs::read_dir(&cache).is_ok_and(|mut dirs| {
+            dirs.any(|d| d.is_ok_and(|e| e.path().join("GLM-1.fold").is_file()))
+        }) {
+            progress.cancel();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let error = task.join().unwrap().unwrap_err();
+    assert!(error.contains("SDMFLOW_CANCELLED"), "{error}");
+    assert!(!output.exists());
+    assert!(fs::read_dir(root).unwrap().all(|d| !d
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with(".partial-")));
+    execute(&p, &output).unwrap();
+    let audit = read(output.join("audit.json"));
+    assert!(audit["reused_folds"].as_u64().unwrap() >= 1);
+    let cold = root.join("fresh");
+    fs::create_dir(&cold).unwrap();
+    let clean = cold.join("done");
+    execute(&p, &clean).unwrap();
+    assert_eq!(read(clean.join("audit.json"))["reused_folds"], 0);
+    for artifact in [
+        "metrics.json",
+        "models.json",
+        "samples.csv",
+        "fitted_models.csv",
+    ] {
+        assert_eq!(
+            fs::read(output.join(artifact)).unwrap(),
+            fs::read(clean.join(artifact)).unwrap()
+        );
+    }
+    assert_eq!(fs::read_to_string(&p.observations).unwrap(), text);
+}

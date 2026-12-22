@@ -193,8 +193,8 @@ pub(super) fn protocol(
     set(
         61,
         format!(
-            "seed={}, weights={}, inner_cv={}, project.json",
-            p.seed, p.weights, p.tune
+            "seed={}, weights={}, inner_cv={}, reference_options={}, scale_models={}, project.json, fitted_models.csv",
+            p.seed, p.weights, p.tune,p.reference_options,p.scale_models
         ),
     );
     set(
@@ -335,6 +335,23 @@ pub(super) fn write_rows(
         "cutoff",
         "n",
     ])?;
+    let mut fitted = csv::Writer::from_path(root.join("fitted_models.csv"))?;
+    fitted.write_record([
+        "model",
+        "run",
+        "training_n",
+        "validation_n",
+        "evaluation_n",
+        "model_path",
+        "calibration",
+        "intercept",
+        "slope",
+        "positive_weight",
+        "negative_weight",
+        "threshold",
+        "prediction_path",
+        "selected_parameter",
+    ])?;
     for meta in &trained.members {
         let algo = meta.algo.as_str();
         let run = if meta.fold == 0 {
@@ -388,6 +405,45 @@ pub(super) fn write_rows(
             }
             &trained.report[algo]["folds"][meta.fold - 1]
         };
+        let n = |key: &str| datasets.get(key).map_or(0, |t| t.0.len());
+        let coef = &detail["scaling"];
+        let weights = &detail["class_weights"];
+        let (model_file, predictions) = if meta.fold == 0 {
+            ("models.json".to_owned(), "samples.csv".to_owned())
+        } else {
+            (
+                format!("{}/models.json", meta.directory),
+                format!("{}/predictions.csv", meta.directory),
+            )
+        };
+        let chosen = if meta.fold == 0 {
+            detail["tuning"]
+                .as_array()
+                .and_then(|v| v.iter().find(|r| r["holdout"] == 0))
+                .and_then(|v| v["chosen"].as_f64())
+        } else {
+            detail["tuning"]["chosen"].as_f64()
+        };
+        fitted.serialize((
+            algo,
+            &run,
+            n("calibration"),
+            n("validation"),
+            n("evaluation"),
+            model_file,
+            if coef.is_object() { "probit" } else { "none" },
+            coef["intercept"].as_f64(),
+            coef["slope"].as_f64(),
+            weights["positive"].as_f64(),
+            weights["negative"].as_f64(),
+            if meta.fold == 0 {
+                detail["calibration"]["cutoff"].as_f64()
+            } else {
+                detail["training_cutoff"].as_f64()
+            },
+            predictions,
+            chosen,
+        ))?;
         for (partition, (truth, pred)) in datasets {
             let n = truth.len();
             let values = &detail[&partition];
@@ -427,6 +483,7 @@ pub(super) fn write_rows(
         }
     }
     stats.flush()?;
+    fitted.flush()?;
     observations.flush()?;
     evaluations.flush()?;
     Ok(())

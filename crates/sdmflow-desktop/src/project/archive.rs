@@ -179,6 +179,15 @@ pub(super) fn retain(
     let mut other = BTreeMap::new();
     let mut detail = json!({"fold":fold,"n_train":train_y.len(),"n_test":test_y.len(),"training_cutoff":p.binary().then_some(cutoff),
         "n_evaluation":eval_y.len(),"training_optima":optima,"selection":ranking,"tuning":tuning});
+    if let Fitted::Calibrated { curve, .. } = model {
+        detail["scaling"] = serde_json::to_value(curve)?;
+    }
+    if let Some(target) = p.prevalence {
+        let np = train_y.iter().filter(|&&value| value == 1.).count();
+        let (yes, no) =
+            sdmflow_engine::calibration::prevalence_weights(np, train_y.len() - np, target)?;
+        detail["class_weights"] = json!({"target":target,"positive":yes,"negative":no});
+    }
     for (key, y, v) in [
         ("calibration", &train_y, &train_p),
         ("validation", &test_y, &test_p),

@@ -104,6 +104,7 @@ mod native {
         learning: bool,
         assembly: bool,
         reporting: bool,
+        method: bool,
         loading_field: bool,
         atlas: Option<maps::Browser>,
         output: Option<PathBuf>,
@@ -136,6 +137,7 @@ mod native {
         ("Accuracy", "准确率"),
         ("F1", "F1"),
     ];
+    const ORDINAL: &[(&str, &str)] = &[("cumulative", "累积概率"), ("link", "参考链接值取整")];
     const LOSSES: &[(&str, &str)] = &[("scaled", "缩放后拟合"), ("mse", "均方误差")];
     const SOURCES: &[(&str, &str)] = &[
         ("full", "全数据模型"),
@@ -297,6 +299,7 @@ mod native {
     unsafe fn set_form(hwnd: HWND, p: &Project) {
         APP.with(|a| a.borrow_mut().form.odmap = p.odmap.clone());
         for (id, opts, v) in [
+            (123, ORDINAL, p.parameters.ordinal_method.as_str()),
             (113, LOSSES, p.parameters.regression_loss.as_str()),
             (95, SOURCES, p.member_source.as_str()),
             (
@@ -338,6 +341,7 @@ mod native {
                     serde_json::to_string(&p.user_scores).unwrap_or_default()
                 },
             ),
+            (124, p.prevalence.map(|v| v.to_string()).unwrap_or_default()),
             (112, p.tree.cta_xval.to_string()),
             (114, p.curve_points.to_string()),
             (115, p.surface_points.to_string()),
@@ -417,6 +421,18 @@ mod native {
             p.auto_threshold as usize,
             0,
         );
+        SendMessageW(
+            GetDlgItem(hwnd, 122),
+            BM_SETCHECK,
+            p.reference_options as usize,
+            0,
+        );
+        SendMessageW(
+            GetDlgItem(hwnd, 125),
+            BM_SETCHECK,
+            p.scale_models as usize,
+            0,
+        );
         SendMessageW(GetDlgItem(hwnd, 58), BM_SETCHECK, p.bivariate as usize, 0);
         SendMessageW(GetDlgItem(hwnd, 47), BM_SETCHECK, p.tune as usize, 0);
         SendMessageW(GetDlgItem(hwnd, 24), BM_SETCHECK, p.deduplicate as usize, 0);
@@ -457,6 +473,18 @@ mod native {
         p.em_by = param(53, GROUP)?;
         let err = "参数含无效数字，请检查折数、阈值和采样设置";
         p.tree.cta_xval = text(112).parse().map_err(|_| err)?;
+        p.parameters.ordinal_method = param(123, ORDINAL)?;
+        p.prevalence = if text(124).is_empty() {
+            None
+        } else {
+            Some(
+                text(124)
+                    .parse()
+                    .map_err(|_| "目标出现比例应为 0 到 1 之间的数值")?,
+            )
+        };
+        p.reference_options = SendMessageW(GetDlgItem(hwnd, 122), BM_GETCHECK, 0, 0) == 1;
+        p.scale_models = SendMessageW(GetDlgItem(hwnd, 125), BM_GETCHECK, 0, 0) == 1;
         p.parameters.regression_loss = param(113, LOSSES)?;
         p.curve_points = text(114).parse().map_err(|_| err)?;
         p.surface_points = text(115).parse().map_err(|_| err)?;
@@ -629,6 +657,7 @@ mod native {
             control(id, "BUTTON", label, x, y, w, 34, 0);
         }
         for (id, x, y, w, opts) in [
+            (123, 44, 430, 241, ORDINAL),
             (113, 522, 401, 198, LOSSES),
             (95, 42, 164, 202, SOURCES),
             (96, 273, 164, 205, BY_SCORE),
@@ -660,6 +689,7 @@ mod native {
             }
         }
         for (id, x, y, w) in [
+            (124, 44, 302, 241),
             (112, 754, 163, 191),
             (114, 754, 234, 191),
             (115, 754, 401, 191),
@@ -857,7 +887,29 @@ mod native {
         );
         control(119, "BUTTON", "上一项", 657, 205, 129, 34, 0);
         control(120, "BUTTON", "下一项", 798, 205, 129, 34, 0);
-        for i in 112..=120 {
+        control(121, "BUTTON", "参数预设与校准", 351, 92, 184, 33, 0);
+        control(
+            122,
+            "BUTTON",
+            "按算法应用参考参数",
+            44,
+            154,
+            258,
+            35,
+            BS_AUTOCHECKBOX as u32,
+        );
+        control(
+            125,
+            "BUTTON",
+            "二元模型预测校准",
+            360,
+            300,
+            246,
+            35,
+            BS_AUTOCHECKBOX as u32,
+        );
+        control(126, "BUTTON", "恢复本页默认值", 44, 534, 220, 40, 0);
+        for i in 112..=126 {
             ShowWindow(GetDlgItem(hwnd, i), SW_HIDE);
         }
         set_form(hwnd, &Project::default());
@@ -938,6 +990,39 @@ mod native {
             EndPaint(hwnd, &ps);
             return;
         }
+        if s.method {
+            panel(dc, 16, 81, 956, 541, 0xffffff);
+            label(dc, 42, 94, 290, 34, 20, true, teal, "参数预设与校准");
+            label(dc,44,200,875,64,15,false,gray,"参考预设使用二次 GLM、500 棵随机森林、4 轮二阶提升，并调整 CTA、GBM 和 DNN。启用内层调参时仍仅用训练集选择候选。");
+            label(
+                dc,
+                44,
+                269,
+                290,
+                25,
+                15,
+                true,
+                ink,
+                "平衡权重的目标出现比例",
+            );
+            label(
+                dc,
+                44,
+                341,
+                285,
+                53,
+                14,
+                false,
+                gray,
+                "留空保持原设置。参考预设默认为 0.5。仅适用于二元平衡权重。",
+            );
+            label(dc,360,341,561,58,14,false,gray,"在训练折拟合 Probit 校准曲线。验证样本不参与校准，SRE 保持原始输出。启用前请确认研究设计需要重新校准。");
+            label(dc, 44, 400, 305, 24, 15, true, ink, "有序分类 GLM 与 GAM");
+            label(dc,360,421,554,82,14,false,gray,"累积概率模式拟合各等级分界。参考模式把最低等级与其他等级分开建模，再按链接值取整。开启参考预设会自动使用后者。");
+            label(dc,306,528,601,63,14,false,gray,"模型参数和校准系数会保存在结果目录中。参考选项保留原有手动设置，关闭预设后即可恢复。");
+            EndPaint(hwnd, &ps);
+            return;
+        }
         if s.reporting {
             protocol::paint_editor(dc, &s.form);
             EndPaint(hwnd, &ps);
@@ -988,7 +1073,7 @@ mod native {
             label(dc, 42, 95, 665, 30, 19, true, teal, "平滑、样条和最大熵");
             label(dc, 42, 271, 800, 30, 19, true, teal, "神经网络");
             for (x, y, title) in [
-                (754, 138, "丰度树内折数，0 关闭"),
+                (754, 138, "CTA 内折数，0 关闭"),
                 (754, 207, "单变量曲线点数"),
                 (522, 375, "数值 DNN 损失"),
                 (754, 375, "双变量每轴点数"),
@@ -1413,13 +1498,21 @@ mod native {
             protocol::select(hwnd, id);
             return Ok(());
         }
+        if id == 126 {
+            for ctrl in [122, 125] {
+                SendMessageW(GetDlgItem(hwnd, ctrl), BM_SETCHECK, 0, 0);
+            }
+            SendMessageW(GetDlgItem(hwnd, 123), CB_SETCURSEL, 0, 0);
+            SetWindowTextW(GetDlgItem(hwnd, 124), wide("").as_ptr());
+            return Ok(());
+        }
         if id == 116 {
             let show = APP.with(|a| {
                 let mut s = a.borrow_mut();
                 s.reporting = !s.reporting;
                 s.reporting
             });
-            for i in (95..=103).chain([76, 94]) {
+            for i in (95..=103).chain([76, 94, 121]) {
                 ShowWindow(GetDlgItem(hwnd, i), if show { SW_HIDE } else { SW_SHOW });
             }
             for i in 117..=120 {
@@ -1439,33 +1532,29 @@ mod native {
             }
             return Ok(());
         }
-        if matches!(id, 54 | 76 | 94) {
+        if matches!(id, 54 | 76 | 94 | 121) {
             if APP.with(|a| a.borrow().reporting) {
                 command(hwnd, 116)?;
             }
-            let (advanced, learning, assembly) = APP.with(|a| {
+            let (advanced, learning, assembly, method) = APP.with(|a| {
                 let mut s = a.borrow_mut();
                 if id == 54 {
-                    s.advanced = !s.advanced;
-                    s.learning = false;
-                    s.assembly = false;
-                } else if s.advanced && id == 76 {
-                    s.learning = !s.learning;
-                    s.assembly = false
-                } else if s.advanced {
-                    s.assembly = !s.assembly;
-                    s.learning = false
+                    s.advanced = !s.advanced
                 }
-                (s.advanced, s.learning, s.assembly)
+                s.method = s.advanced && id == 121 && !s.method;
+                s.learning = s.advanced && id == 76 && !s.learning;
+                s.assembly = s.advanced && id == 94 && !s.assembly;
+                (s.advanced, s.learning, s.assembly, s.method)
             });
-            for i in (1..=103).chain(112..=116) {
+            for i in (1..=103).chain(112..=116).chain(121..=126) {
                 if i == 54 {
                     continue;
                 }
                 let show = match i {
                     1..=53 => !advanced,
-                    76 | 94 => advanced,
-                    55..=75 => advanced && !learning && !assembly,
+                    76 | 94 | 121 => advanced,
+                    122..=126 => method,
+                    55..=75 => advanced && !learning && !assembly && !method,
                     77..=93 | 112..=115 => learning,
                     _ => assembly,
                 };
@@ -1478,6 +1567,14 @@ mod native {
                 );
             }
             for (ctrl, name) in [
+                (
+                    121,
+                    if method {
+                        "公式与树参数"
+                    } else {
+                        "参数预设与校准"
+                    },
+                ),
                 (54, if advanced { "返回" } else { "高级" }),
                 (
                     76,
@@ -1737,7 +1834,7 @@ mod native {
             let s = app.borrow();
             s.result.is_some() && s.output.is_some()
         });
-        for id in 1..=120 {
+        for id in 1..=126 {
             let c = GetDlgItem(hwnd, id);
             if !c.is_null() {
                 EnableWindow(
@@ -1788,7 +1885,7 @@ mod native {
                 if (w >> 16 == EN_CHANGE as usize
                     || w >> 16 == CBN_SELCHANGE as usize
                     || w >> 16 == 0)
-                    && matches!(w&65535,11..=47|53|55..=75|77..=93|95..=101|103|112..=115)
+                    && matches!(w&65535,11..=47|53|55..=75|77..=93|95..=101|103|112..=115|122..=126)
                     && w & 65535 != 11 =>
             {
                 invalidate_results(hwnd);
@@ -1800,6 +1897,10 @@ mod native {
                 invalidate_results(hwnd);
                 let idx = SendMessageW(GetDlgItem(hwnd, 11), CB_GETCURSEL, 0, 0) as usize;
                 let binary = idx < 2;
+                if !binary {
+                    SetWindowTextW(GetDlgItem(hwnd, 124), wide("").as_ptr());
+                    SendMessageW(GetDlgItem(hwnd, 125), BM_SETCHECK, 0, 0);
+                }
                 let factor = idx == 5 || idx == 6;
                 SendMessageW(
                     GetDlgItem(hwnd, 14),
@@ -1990,6 +2091,10 @@ mod native {
             chosen.score_threshold = Some(0.7);
             chosen.cv = "biomod_kfold".into();
             chosen.tree.cta_xval = 5;
+            chosen.prevalence = Some(0.42);
+            chosen.scale_models = true;
+            chosen.reference_options = true;
+            chosen.parameters.ordinal_method = "link".into();
             chosen.parameters.regression_loss = "mse".into();
             chosen.curve_points = 33;
             chosen.surface_points = 17;
@@ -2002,6 +2107,9 @@ mod native {
             assert_eq!(read.score_threshold, Some(0.7));
             assert_eq!(read.cv, "biomod_kfold");
             assert_eq!(read.tree.cta_xval, 5);
+            assert_eq!(read.prevalence, Some(0.42));
+            assert!(read.reference_options && read.scale_models);
+            assert_eq!(read.parameters.ordinal_method, "link");
             assert_eq!(read.parameters.regression_loss, "mse");
             assert_eq!((read.curve_points, read.surface_points), (33, 17));
             assert_eq!(read.odmap, chosen.odmap);
@@ -2010,7 +2118,12 @@ mod native {
             assert_eq!(read.chosen_members, chosen.chosen_members);
             set_form(hwnd, &original);
             SendMessageW(hwnd, WM_COMMAND, 54, 0);
+            SendMessageW(hwnd, WM_COMMAND, 121, 0);
+            assert!(APP.with(|a| a.borrow().method));
+            SendMessageW(hwnd, WM_COMMAND, 126, 0);
+            assert_eq!(read_form(hwnd).unwrap().prevalence, None);
             SendMessageW(hwnd, WM_COMMAND, 94, 0);
+            assert!(!APP.with(|a| a.borrow().method));
             assert!(APP.with(|a| a.borrow().assembly));
             SendMessageW(hwnd, WM_COMMAND, 116, 0);
             assert_eq!(SendMessageW(GetDlgItem(hwnd, 117), CB_GETCOUNT, 0, 0), 41);

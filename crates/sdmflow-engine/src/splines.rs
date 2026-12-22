@@ -1,3 +1,4 @@
+mod categories;
 use crate::evaluation::quantile;
 use crate::model_trait::TrainingData;
 use crate::models::Standard;
@@ -201,6 +202,31 @@ impl Spline {
         Self::family(data, kind, smooth, "binary")
     }
     pub fn family(data: &TrainingData, kind: &str, smooth: f64, family: &str) -> Result<Self> {
+        Self::with_basis(data, kind, smooth, family, None)
+    }
+    pub(crate) fn categorical(
+        data: &TrainingData,
+        classes: usize,
+        penalty: f64,
+    ) -> Result<Vec<Self>> {
+        let basis = categories::basis(data, classes, penalty)?;
+        let mut work = data.clone();
+        (0..classes)
+            .map(|k| {
+                for (v, &label) in work.labels.iter_mut().zip(&data.labels) {
+                    *v = f64::from(label == k as f64);
+                }
+                Self::with_basis(&work, "MARS", penalty, "binary", Some(&basis))
+            })
+            .collect()
+    }
+    fn with_basis(
+        data: &TrainingData,
+        kind: &str,
+        smooth: f64,
+        family: &str,
+        shared: Option<&[Term]>,
+    ) -> Result<Self> {
         let scale = Standard::learn(&data.features)?;
         let n = data.n_samples();
         let p = data.n_features();
@@ -221,7 +247,9 @@ impl Spline {
         let mut basis = vec![Term::Constant];
         let gam = kind == "GAM";
         let mut blocks = vec![];
-        if gam {
+        if let Some(shared) = shared {
+            basis = shared.to_vec();
+        } else if gam {
             for (j, &(lo, hi)) in bounds.iter().enumerate() {
                 let h = (hi - lo) / 7.;
                 let offset = basis.len();
@@ -343,7 +371,7 @@ impl Spline {
             .sum::<f64>();
         match self.family.as_str() {
             "count" => eta.exp(),
-            "abundance" => eta,
+            "abundance" | "ordinal_link" => eta,
             _ => logistic(eta),
         }
     }

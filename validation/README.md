@@ -51,3 +51,21 @@
 用 biomod2 4.3-4-9 和 dismo 1.3-16 在空目录运行 sampling_reference.R，单个参数为该空目录。输出 sampling.csv 包含 216 组 K 折、216 组随机留出和 72 组二元向量抽样的预期行归属。引擎测试逐行比较整个向量。bm_CrossValidation 的随机留出按类别取整，bm_SampleBinaryVector 的训练总数另行确定，不能互换。
 
 real_sampling.R 接收 real_data.R 生成的目录及空的结果目录。check_sampling.py 接收主程序、同一基准目录、抽样参考目录及工作目录。使用三组种子、三次重复和三种方法。每次按 source_row 逐条检查 2,488 条记录，任何不匹配都使测试失败。二元向量抽样每次必须显式传入 seedval。仅在函数外调用 set.seed 无法固定参考函数内部的自动设种行为。
+
+## 0.9.0 模型配对、诊断及运行环境
+
+对照程序使用 Python 3.11 以上版本并启用断言。R 参考计算必须在独立的空目录生成，所有源数据保持只读。这里的 R、Python 和 PowerShell 是验证工具，软件本身不调用这些程序。
+
+### DataSTOC
+
+1. 在同一验证工作目录下新建两个空子目录 four 和 controlled。four 名称可替换，第二个目录应保留 controlled 名称。stoc_reference.R 的第一个参数是 four 目录。可选的第二个参数用逗号指定响应类型，此后的参数为算法名列表。对每种类型的 5 折及全数据拟合导出模型、逐行参考预测、指标和实际生效的 R 参数。失败的调用会以非零状态退出，同时保留已成功的其他结果。
+2. stoc_paired.R 依次接收 four 和 controlled，另可用后续参数分别选择响应类型。该脚本用按训练集标准化的 cito 网络进行验证，分类 XGBOOST 的输入使用 0 起始数值标签直接验证 xgboost 后端。完整保留上一步中高层接口失败记录。
+3. 执行 `python check_stoc.py <程序> <four> <工作目录> --modes profile linear`。这会逐一检查 38 个组合及 4 种一次项 GLM。检查判据见 docs/compatibility.md。再运行相同脚本并把模式改为 `--modes default`，默认值差异和参考数据缺失均应记录，不能替换为配对分数。summarize_matrix.py 依次接收两次输出目录，复核预期组合与预设阈值后生成 Markdown 表格。
+4. 保留两次运行的 scores.csv 和 failures.json。测试按 source_row 确认行号、响应、环境值和折号，合并同一编号的折外预测后与参考匹配。原始数据和大模型文件不随源码分发。
+
+### 校准及离线环境
+
+- scaling_reference.R 接收 GuloGulo 基准目录和空的校准参考目录。逐个外折仅传入训练记录并使用独立的全拟合对象。check_scaling.py 依次接收程序、基准目录、校准参考目录及工作目录。核对每折实际正负权重、训练数、Probit 系数及预测，预测误差上限 1e-6。
+- compare_models.py 在算法列表中支持 `--profile`。预设和手动模式分别验收，不覆盖既有输出。
+- windows_gui.ps1 接收 Application、ExpectedHash 和 Output 三个参数。脚本仅检查本次启动进程所拥有的隐藏 Sdmflow 窗口，测试导航、选项切换、重置、ODMAP 字段和关闭。验证端的 window_probe.cs 由 PowerShell 载入，安装包无需 C# 开发工具。
+- large_grid.R 先以 `prepare <GuloGulo 基准目录> <空的测试目录> 48` 生成放大输入。large_grid.py 接收主程序、compare_real.py 生成的模型目录和测试目录。使用 `check <同一模型目录> <测试目录> 48` 再运行 large_grid.R，逐条带核对所有图层、空间范围、有效掩膜和缺失值。建议预留至少 2 GiB 工作空间。

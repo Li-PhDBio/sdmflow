@@ -1,3 +1,4 @@
+pub mod calibration;
 pub mod design;
 pub mod ensemble;
 mod entropy;

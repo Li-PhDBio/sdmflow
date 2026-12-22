@@ -554,3 +554,268 @@ fn binary_vector_helper_repeats_use_a_separate_explicit_seed() {
     assert_eq!(run(42, 3).unwrap(), run(44, 1).unwrap());
     assert!(run(i32::MAX as u64, 2).is_err());
 }
+
+#[test]
+fn count_boosting_uses_log_link_and_distinct_leaf_updates() {
+    use sdmflow_engine::{model_trait::TrainingData, models::Fitted, trees::TreeOptions};
+    let t = TrainingData {
+        features: (0..20)
+            .map(|i| vec![if i < 10 { 0. } else { 1. }])
+            .collect(),
+        labels: (0..20).map(|i| if i < 10 { 1. } else { 3. }).collect(),
+        weights: None,
+        variable_names: vec!["x".into()],
+        fold_ids: None,
+    };
+    let opt = TreeOptions {
+        trees: 1,
+        gbm_subsample: 1.,
+        gbm_shrinkage: 0.5,
+        depth: 1,
+        shrinkage: 0.5,
+        subsample: 1.,
+        min_leaf: 1,
+        ..Default::default()
+    };
+    let fit = Fitted::outcome("GBM", &t, "count", 0., &opt, 42).unwrap();
+    assert!((fit.predict(&[0.]) - 2f64.sqrt()).abs() < 1e-10);
+    assert!((fit.predict(&[1.]) - 6f64.sqrt()).abs() < 1e-10);
+    let fit = Fitted::outcome("XGBOOST", &t, "count", 0., &opt, 42).unwrap();
+    let shift = 5. / (20. * 0.7f64.exp() + 1.);
+    assert!((fit.predict(&[0.]) - 2. * (-shift).exp()).abs() < 1e-10);
+    assert!((fit.predict(&[1.]) - 2. * shift.exp()).abs() < 1e-10);
+    let reload: Fitted = serde_json::from_slice(&serde_json::to_vec(&fit).unwrap()).unwrap();
+    assert_eq!(reload.predict(&[0.]), fit.predict(&[0.]));
+    let other = Fitted::outcome("GBM", &t, "abundance", 0., &opt, 42).unwrap();
+    assert!((other.predict(&[0.]) - 1.5).abs() < 1e-10);
+}
+
+#[test]
+fn probit_calibration_matches_weighted_r_and_handles_constant_inputs() {
+    use sdmflow_engine::calibration::{prevalence_weights, Probit};
+    let y = [0., 0., 1., 0., 1., 0., 0., 1., 1., 0., 1., 1.];
+    let p = [
+        0.05, 0.1, 0.2, 0.25, 0.28, 0.31, 0.43, 0.5, 0.61, 0.72, 0.81, 0.935,
+    ];
+    let w = y.map(|i| if i == 1. { 12. } else { 10. });
+    let fit = Probit::fit(&y, &p, Some(&w)).unwrap();
+    assert!((fit.intercept + 0.9078633412737616).abs() < 1e-8);
+    assert!((fit.slope - 2.3828609820290603).abs() < 1e-8);
+    assert!((fit.predict(0.35) - 0.4705600973835204).abs() < 1e-8);
+    let flat = Probit::fit(&y, &[0.5; 12], Some(&w)).unwrap();
+    assert!((flat.predict(0.35) - 12. / 22.).abs() < 1e-8);
+    assert!(flat.predict(f64::NAN).is_nan());
+    assert!(Probit::fit(&y, &p[..3], None).is_err());
+    assert!(Probit::fit(&y, &p, Some(&[0.; 12])).is_err());
+    assert_eq!(prevalence_weights(661, 1827, 0.1).unwrap(), (3., 10.));
+    assert_eq!(prevalence_weights(661, 1827, 0.75).unwrap(), (83., 10.));
+    assert!(prevalence_weights(661, 1827, 1.).is_err());
+}
+
+#[test]
+fn categorical_forest_uses_one_joint_vote_per_tree() {
+    use sdmflow_engine::{model_trait::TrainingData, models::Fitted, trees::TreeOptions};
+    let t = TrainingData {
+        features: (0..90).map(|i| vec![i as f64, (i % 7) as f64]).collect(),
+        labels: (0..90).map(|i| (i / 30) as f64).collect(),
+        weights: None,
+        variable_names: vec!["x".into(), "z".into()],
+        fold_ids: None,
+    };
+    let tree = TreeOptions {
+        trees: 27,
+        depth: 12,
+        mtry: Some(2),
+        min_leaf: 1,
+        ..Default::default()
+    };
+    let fit = Fitted::outcome("RF", &t, "multiclass", 0., &tree, 42).unwrap();
+    let json = serde_json::to_value(&fit).unwrap();
+    assert_eq!(json["kind"], "ClassForest");
+    assert_eq!(json["trees"].as_array().unwrap().len(), 27);
+    let replay: Fitted = serde_json::from_value(json).unwrap();
+    for i in [8, 46, 79] {
+        assert_eq!(replay.predict(&t.features[i]), t.labels[i]);
+    }
+}
+
+#[test]
+fn joint_class_gradients_train_all_levels_and_reload() {
+    use sdmflow_engine::{model_trait::TrainingData, models::Fitted, trees::TreeOptions};
+    let t = TrainingData {
+        features: (0..180)
+            .map(|i| vec![i as f64 / 70., (i % 5) as f64])
+            .collect(),
+        labels: (0..180).map(|i| (i / 60) as f64).collect(),
+        weights: None,
+        variable_names: vec!["x".into(), "z".into()],
+        fold_ids: None,
+    };
+    let opt = TreeOptions {
+        trees: 4,
+        depth: 6,
+        subsample: 1.,
+        shrinkage: 0.3,
+        min_leaf: 1,
+        ..Default::default()
+    };
+    for (algo, kind) in [("XGBOOST", "ClassBoost"), ("DNN", "ClassNetwork")] {
+        let fit = Fitted::outcome(algo, &t, "multiclass", 0., &opt, 42).unwrap();
+        let json = serde_json::to_value(&fit).unwrap();
+        assert_eq!(json["kind"], kind);
+        let replay: Fitted = serde_json::from_value(json).unwrap();
+        let mut right = 0;
+        for (x, y) in t.features.iter().zip(&t.labels) {
+            let v = replay.predict(x);
+            assert_eq!(v, fit.predict(x));
+            right += usize::from(v == *y);
+        }
+        assert!(right >= 171, "{algo} correct {right}");
+    }
+}
+
+#[test]
+fn factor_metrics_include_unused_levels_in_each_denominator() {
+    let checks = [
+        (
+            vec![0, 0, 1, 1, 2, 2],
+            vec![0, 0, 0, 1, 1, 1],
+            1. / 3.,
+            0.5,
+            0.5,
+            Some(0.4),
+        ),
+        (
+            vec![0, 0, 1, 1],
+            vec![0, 0, 0, 1],
+            5. / 9.,
+            0.5,
+            0.75,
+            Some(10. / 19.),
+        ),
+        (vec![0, 1, 2], vec![1, 2, 0], 0., 0., 0., None),
+        (
+            vec![0, 0, 1, 1],
+            vec![0, 2, 0, 1],
+            0.5,
+            1. / 3.,
+            0.5,
+            Some(0.4),
+        ),
+    ];
+    for (a, b, precision, recall, accuracy, f1) in checks {
+        let m = classes(&a, &b, 3).unwrap();
+        for (k, target) in [
+            ("Precision", precision),
+            ("Recall", recall),
+            ("Accuracy", accuracy),
+        ] {
+            assert!((m[k].unwrap() - target).abs() < 1e-8);
+        }
+        assert_eq!(m["F1"].is_some(), f1.is_some());
+        if let Some(expected) = f1 {
+            assert!((m["F1"].unwrap() - expected).abs() < 1e-8);
+        }
+    }
+}
+
+#[test]
+fn categorical_mars_shares_knots_and_scores_all_levels() {
+    use sdmflow_engine::{model_trait::TrainingData, models::Fitted, trees::TreeOptions};
+    let t = TrainingData {
+        features: (0..180)
+            .map(|i| vec![i as f64 / 70., (i % 5) as f64])
+            .collect(),
+        labels: (0..180)
+            .map(|i| {
+                if i % 11 == 0 {
+                    ((i + 1) % 3) as f64
+                } else {
+                    (i / 60) as f64
+                }
+            })
+            .collect(),
+        weights: None,
+        variable_names: vec!["x".into(), "z".into()],
+        fold_ids: None,
+    };
+    let fit = Fitted::outcome("MARS", &t, "ordinal", 0., &TreeOptions::default(), 42).unwrap();
+    let json = serde_json::to_value(&fit).unwrap();
+    let parts = json["children"].as_array().unwrap();
+    assert_eq!(parts.len(), 3);
+    assert_eq!(json["ordered"], false);
+    assert!(parts[0]["terms"].as_array().unwrap().len() > 1);
+    assert_eq!(parts[0]["terms"], parts[1]["terms"]);
+    assert_eq!(parts[0]["terms"], parts[2]["terms"]);
+    let replay: Fitted = serde_json::from_value(json).unwrap();
+    let right = t
+        .features
+        .iter()
+        .zip(&t.labels)
+        .filter(|(x, y)| replay.predict(x) == **y)
+        .count();
+    assert!(right > 140, "correct {right}");
+}
+
+#[test]
+fn neural_cpu_reference_matches_cito_initial_updates() {
+    use sdmflow_engine::{
+        model_trait::TrainingData, models::Fitted, options::Parameters, trees::TreeOptions,
+    };
+    let d = TrainingData {
+        features: (1..=103)
+            .map(|i| {
+                let x = i as f64;
+                vec![x.sin(), x.cos(), x / 103.]
+            })
+            .collect(),
+        labels: (1..=103).map(|i| (i % 3) as f64).collect(),
+        weights: None,
+        variable_names: vec!["a".into(), "b".into(), "v".into()],
+        fold_ids: None,
+    };
+    for (ep, ref1) in [
+        (1, [0.436872124671936, 0.407423436641693]),
+        (3, [1.20717418193817, 1.1338769197464]),
+    ] {
+        let params: Parameters = serde_json::from_value(
+            serde_json::json!({"regression_loss":"mse","torch_cpu":true,"decay":0,"epochs":ep}),
+        )
+        .unwrap();
+        let fit =
+            Fitted::other_options("DNN", &d, "count", 0., &TreeOptions::default(), 42, &params)
+                .unwrap();
+        let values = d.features[..2]
+            .iter()
+            .map(|x| fit.predict(x))
+            .collect::<Vec<_>>();
+        assert!(
+            ref1.iter().zip(&values).all(|(a, b)| (a - b).abs() < 1e-5),
+            "epochs={ep} got {values:?}"
+        );
+    }
+}
+
+#[test]
+fn binary_cta_returns_probabilities_of_the_cross_validated_subtree() {
+    use sdmflow_engine::{model_trait::TrainingData, models::Fitted, trees::TreeOptions};
+    let mut d = TrainingData {
+        features: vec![],
+        labels: vec![],
+        weights: None,
+        variable_names: vec!["x".into(), "z".into()],
+        fold_ids: None,
+    };
+    for i in 1..=160 {
+        let z = (i * 17) % 61;
+        d.features.push(vec![i as f64, z as f64]);
+        d.labels.push(f64::from(
+            (i * 31) % 101 < 25 + 35 * i32::from(i > 60) + 14 * i32::from(z < 20),
+        ));
+    }
+    let fit = Fitted::configured("CTA", &d, 0., 0.025, &TreeOptions::default(), 42).unwrap();
+    for x in &d.features {
+        let expected = if x[0] < 58.5 { 17. / 58. } else { 64. / 102. };
+        assert!((fit.predict(x) - expected).abs() < 1e-12);
+    }
+}

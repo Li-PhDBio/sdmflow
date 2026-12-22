@@ -78,6 +78,10 @@ impl Standard {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum Fitted {
+    Calibrated {
+        fit: Box<Fitted>,
+        curve: crate::calibration::Probit,
+    },
     Expanded {
         encoding: crate::design::Encoding,
         fit: Box<Fitted>,
@@ -89,6 +93,16 @@ pub enum Fitted {
     SRE(Envelope),
     Trees(crate::trees::Trees),
     Classifier(crate::outcomes::ClassTree),
+    ClassBoost(crate::trees::ClassBoost),
+    ClassNetwork(crate::net::Network),
+    ClassForest {
+        classes: usize,
+        trees: Vec<crate::outcomes::ClassTree>,
+    },
+    OrdinalLink {
+        regression: crate::splines::Spline,
+        classes: usize,
+    },
     Categories {
         ordered: bool,
         children: Vec<Fitted>,
@@ -210,6 +224,7 @@ impl Fitted {
     }
     pub fn predict(&self, x: &[f64]) -> f64 {
         match self {
+            Self::Calibrated { fit, curve } => curve.predict(fit.predict(x)),
             Self::GLM { scale, model } => {
                 if x.len() != scale.mean.len()
                     || x.len() != scale.sd.len()
@@ -230,6 +245,41 @@ impl Fitted {
                 .map_or(f64::NAN, |row| fit.predict(&row)),
             Self::Trees(t) => t.predict(x),
             Self::Classifier(t) => t.predict(x) as f64,
+            Self::ClassBoost(f) => f.predict(x),
+            Self::ClassNetwork(f) => f.predict(x),
+            Self::ClassForest { classes, trees } => {
+                if !(2..=64).contains(classes) || trees.is_empty() {
+                    return f64::NAN;
+                }
+                let mut votes = [0usize; 64];
+                for t in trees {
+                    let k = t.predict(x);
+                    if k >= *classes {
+                        return f64::NAN;
+                    }
+                    votes[k] += 1;
+                }
+                votes[..*classes]
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .max_by_key(|(_, v)| **v)
+                    .unwrap()
+                    .0 as f64
+            }
+            Self::OrdinalLink {
+                regression,
+                classes,
+            } => {
+                if *classes < 2 {
+                    return f64::NAN;
+                }
+                regression
+                    .predict(x)
+                    .round_ties_even()
+                    .clamp(1., *classes as f64)
+                    - 1.
+            }
             Self::ContinuousTrees { tree, bounded } => {
                 let v = tree.predict(x).max(0.);
                 if *bounded {

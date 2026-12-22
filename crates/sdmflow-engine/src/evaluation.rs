@@ -335,12 +335,13 @@ pub fn classes(y: &[usize], p: &[usize], k: usize) -> Result<Measures> {
         }
     }
     let mean = |v: &[f64]| -> Option<f64> {
-        let r: Vec<_> = v
+        // Retain all declared factor levels, including levels with no predictions.
+        let sum = v
             .iter()
             .zip(&correct)
-            .filter_map(|(&a, &b)| divided(b, a))
-            .collect();
-        divided(r.iter().sum(), r.len() as f64)
+            .map(|(&a, &b)| divided(b, a).unwrap_or(0.))
+            .sum();
+        divided(sum, k as f64)
     };
     let precision = mean(&predicted);
     let recall = mean(&actual);

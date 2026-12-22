@@ -17,6 +17,32 @@ impl Sampler {
             pos: 624,
         }
     }
+    pub(crate) fn tensor_cpu(seed: u64) -> Self {
+        let mut mt = [0u32; 624];
+        mt[0] = seed as u32;
+        for i in 1..624 {
+            let x = mt[i - 1];
+            mt[i] = 1812433253u32
+                .wrapping_mul(x ^ (x >> 30))
+                .wrapping_add(i as u32);
+        }
+        Self { mt, pos: 624 }
+    }
+    pub(crate) fn uniform_fan_in(&mut self, n: usize) -> f64 {
+        let limit = (1. / (n as f64).sqrt()) as f32;
+        let p = (self.next_u32() & 0xffffff) as f32 / 16777216.;
+        (2. * limit * p - limit) as f64
+    }
+    pub(crate) fn permutation(&mut self, indices: &mut [usize]) {
+        let n = indices.len();
+        for (i, v) in indices.iter_mut().enumerate() {
+            *v = i;
+        }
+        for i in 0..n.saturating_sub(1) {
+            let j = i + self.next_u32() as usize % (n - i);
+            indices.swap(i, j);
+        }
+    }
     fn next_u32(&mut self) -> u32 {
         if self.pos == 624 {
             for i in 0..624 {

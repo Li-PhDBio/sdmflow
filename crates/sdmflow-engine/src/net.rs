@@ -15,6 +15,29 @@ pub struct Network {
     #[serde(default)]
     linear: bool,
 }
+pub(crate) fn softmax(scores: &mut [f64]) {
+    let largest = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let mut mass = 0.;
+    for s in scores.iter_mut() {
+        *s = (*s - largest).exp();
+        mass += *s;
+    }
+    for s in scores {
+        *s /= mass;
+    }
+}
+pub(crate) fn best_class(scores: &[f64]) -> f64 {
+    if scores.iter().any(|s| !s.is_finite()) {
+        return f64::NAN;
+    }
+    scores
+        .iter()
+        .enumerate()
+        .rev()
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .map_or(f64::NAN, |(i, _)| i as f64)
+}
+
 fn rng(seed: &mut u64) -> u64 {
     *seed ^= *seed << 13;
     *seed ^= *seed >> 7;
@@ -53,10 +76,16 @@ impl Network {
                 &left[i],
                 &mut right[0],
                 i + 1 == self.layers.len(),
-                self.linear,
+                self.linear || layer.units > 1,
             );
         }
-        states[self.layers.len()][0]
+        let final_layer = &mut states[self.layers.len()];
+        if final_layer.len() > 1 {
+            softmax(final_layer);
+            best_class(final_layer)
+        } else {
+            final_layer[0]
+        }
     }
     pub fn predict(&self, row: &[f64]) -> f64 {
         if row.len() != self.scale.mean.len() {
@@ -75,9 +104,20 @@ impl Network {
     pub(crate) fn fit(
         data: &TrainingData,
         deep: bool,
+        seed: u64,
+        params: &crate::options::Parameters,
+        linear: bool,
+    ) -> Result<Self> {
+        Self::fit_outputs(data, deep, seed, params, linear, 1)
+    }
+
+    pub(crate) fn fit_outputs(
+        data: &TrainingData,
+        deep: bool,
         mut seed: u64,
         params: &crate::options::Parameters,
         linear: bool,
+        outputs: usize,
     ) -> Result<Self> {
         params.validate()?;
         let p = data.n_features();
@@ -88,16 +128,27 @@ impl Network {
         } else {
             dims.push(params.ann_units)
         }
-        dims.push(1);
+        dims.push(outputs);
         seed = seed.max(1);
         let mut layers = vec![];
+        let mut tensor =
+            (deep && params.torch_cpu).then(|| crate::sampling::Sampler::tensor_cpu(seed));
         for pair in dims.windows(2) {
             let (inputs, units) = (pair[0], pair[1]);
             let limit = (6. / (inputs + units) as f64).sqrt();
             let mut coefficients = vec![0.; (inputs + 1) * units];
             for row in coefficients.chunks_exact_mut(inputs + 1) {
                 for v in &mut row[1..] {
-                    *v = limit * (2. * (rng(&mut seed) >> 11) as f64 / 9007199254740992. - 1.);
+                    *v = if let Some(rng) = &mut tensor {
+                        rng.uniform_fan_in(inputs)
+                    } else {
+                        limit * (2. * (rng(&mut seed) >> 11) as f64 / 9007199254740992. - 1.)
+                    };
+                }
+            }
+            if let Some(rng) = &mut tensor {
+                for row in coefficients.chunks_exact_mut(inputs + 1) {
+                    row[0] = rng.uniform_fan_in(inputs);
                 }
             }
             layers.push(Dense {
@@ -124,8 +175,12 @@ impl Network {
         let mut step = 0i32;
         let iter = params.epochs.unwrap_or(if n < 300 { 250 } else { 80 });
         for _ in 0..iter {
-            for i in (1..n).rev() {
-                order.swap(i, rng(&mut seed) as usize % (i + 1))
+            if let Some(rng) = &mut tensor {
+                rng.permutation(&mut order);
+            } else {
+                for i in (1..n).rev() {
+                    order.swap(i, rng(&mut seed) as usize % (i + 1));
+                }
             }
             for batch in order.chunks(params.batch) {
                 step += 1;
@@ -137,7 +192,15 @@ impl Network {
                     let pred = model.pass(&data.features[idx], &mut state);
                     let weight = data.weights.as_ref().map_or(1., |w| w[idx]);
                     total += weight;
-                    delta[model.layers.len()][0] = (pred - data.labels[idx]) * weight;
+                    let last = model.layers.len();
+                    if outputs > 1 {
+                        for j in 0..outputs {
+                            delta[last][j] =
+                                (state[last][j] - f64::from(data.labels[idx] == j as f64)) * weight;
+                        }
+                    } else {
+                        delta[last][0] = (pred - data.labels[idx]) * weight;
+                    }
                     for layer_id in (0..model.layers.len()).rev() {
                         let layer = &model.layers[layer_id];
                         let stride = layer.inputs + 1;
@@ -162,6 +225,11 @@ impl Network {
                 }
                 let rate = params.learning_rate * (1. - 0.999f64.powi(step)).sqrt()
                     / (1. - 0.9f64.powi(step));
+                let eps = if tensor.is_some() {
+                    1e-8 * (1. - 0.999f64.powi(step)).sqrt()
+                } else {
+                    1e-8
+                };
                 for (i, layer) in model.layers.iter_mut().enumerate() {
                     for (j, param) in layer.coefficients.iter_mut().enumerate() {
                         let decay = if j % (layer.inputs + 1) == 0 {
@@ -172,7 +240,7 @@ impl Network {
                         let g = grad[i][j] / total * if linear { 2. } else { 1. } + decay * *param;
                         first[i][j] = 0.9 * first[i][j] + 0.1 * g;
                         second[i][j] = 0.999 * second[i][j] + 0.001 * g * g;
-                        *param -= rate * first[i][j] / (second[i][j].sqrt() + 1e-8);
+                        *param -= rate * first[i][j] / (second[i][j].sqrt() + eps);
                         if !param.is_finite() {
                             return Err("SDMFLOW_NET_DIVERGED".into());
                         }

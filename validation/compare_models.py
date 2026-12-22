@@ -11,7 +11,8 @@ import time
 exe=Path(sys.argv[1]).resolve(strict=True)
 root=Path(sys.argv[2]).resolve(strict=True)
 refs=Path(sys.argv[3]).resolve(strict=True)
-algos=sys.argv[4:] or ["CTA","RF","RFd","GBM","XGBOOST"]
+use_profile="--profile" in sys.argv[4:]
+algos=[v for v in sys.argv[4:] if v!="--profile"] or ["CTA","RF","RFd","GBM","XGBOOST"]
 seeds=[42,314,2718]
 def rows(f):
     with f.open("r",encoding="utf-8-sig",newline="") as stream:
@@ -38,7 +39,7 @@ run_dir.mkdir()
 for seed in seeds:
     cfg={"observations":str(root/"observations.csv"),"response":"binary",
         "layers":[str(root/"current"/(v+".tif")) for v in ["bio3","bio4","bio7","bio11","bio12"]],
-        "weights":"uniform","models":algos,"cv":"user","seed":seed,"importance_reps":0}
+        "reference_options":use_profile,"weights":"uniform","models":algos,"cv":"user","seed":seed,"importance_reps":0}
     inp=run_dir/f"config-{seed}.json"
     out=run_dir/f"fit-{seed}"
     inp.write_text(json.dumps(cfg),encoding="utf8")

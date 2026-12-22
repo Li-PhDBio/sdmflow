@@ -1,4 +1,4 @@
-mod poisson;
+pub(crate) mod poisson;
 use crate::model_trait::TrainingData;
 use serde::{Deserialize, Serialize};
 
@@ -74,16 +74,16 @@ impl TreeOptions {
         Ok(())
     }
 }
-struct Rng(u64);
+pub(crate) struct Rng(pub(crate) u64);
 impl Rng {
-    fn index(&mut self, limit: usize) -> usize {
+    pub(crate) fn index(&mut self, limit: usize) -> usize {
         self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
         (((z ^ (z >> 31)) as u128 * limit as u128) >> 64) as usize
     }
-    fn shuffle(&mut self, v: &mut [usize]) {
+    pub(crate) fn shuffle(&mut self, v: &mut [usize]) {
         for i in (1..v.len()).rev() {
             v.swap(i, self.index(i + 1))
         }
@@ -100,29 +100,6 @@ enum Node {
     },
 }
 impl Node {
-    fn prune(&mut self, x: &[Vec<f64>], y: &[f64], w: &[f64], ids: &[usize], penalty: f64) -> f64 {
-        let pos = ids.iter().map(|&i| y[i] * w[i]).sum::<f64>();
-        let total = ids.iter().map(|&i| w[i]).sum::<f64>();
-        let cost = pos.min(total - pos) + penalty;
-        if let Self::Split {
-            feature,
-            threshold,
-            low,
-            high,
-        } = self
-        {
-            let (a, b): (Vec<_>, Vec<_>) = ids
-                .iter()
-                .copied()
-                .partition(|&i| x[i][*feature] <= *threshold);
-            let subtree = low.prune(x, y, w, &a, penalty) + high.prune(x, y, w, &b, penalty);
-            if subtree < cost - 1e-12 {
-                return subtree;
-            }
-            *self = Self::Leaf(pos / total);
-        }
-        cost
-    }
     fn value(&self, x: &[f64]) -> f64 {
         match self {
             Self::Leaf(y) => *y,
@@ -152,6 +129,9 @@ struct Criterion<'a> {
     min: usize,
     min_split: usize,
     poisson: bool,
+    log_link: bool,
+    capped: bool,
+    min_mass: f64,
     lambda: f64,
     gamma: f64,
 }
@@ -181,7 +161,14 @@ impl Criterion<'_> {
             Node::Leaf(if denom <= 1e-14 {
                 0.
             } else {
-                sum / (denom + self.lambda)
+                let change = sum / (denom + self.lambda);
+                if self.capped {
+                    change.clamp(-0.7, 0.7)
+                } else if self.log_link {
+                    (1. + change).max(1e-12).ln().clamp(-19., 19.)
+                } else {
+                    change
+                }
             })
         };
         if depth >= self.depth
@@ -205,7 +192,12 @@ impl Criterion<'_> {
                     s * (s / w).ln()
                 }
             } else {
-                quality(s, w, self.lambda)
+                if self.capped {
+                    let value = (s / (w + self.lambda)).clamp(-0.7, 0.7);
+                    2. * value * s - (w + self.lambda) * value * value
+                } else {
+                    quality(s, w, self.lambda)
+                }
             }
         };
         let parent = objective(sum, mass);
@@ -220,6 +212,7 @@ impl Criterion<'_> {
                 left_mass += self.mass[pair[0]];
                 if index + 1 < self.min
                     || ids.len() - index - 1 < self.min
+                    || (left_mass < self.min_mass || mass - left_mass < self.min_mass)
                     || left_mass <= 1e-12
                     || mass - left_mass <= 1e-12
                 {
@@ -271,6 +264,8 @@ pub struct Trees {
     base: Option<f64>,
     #[serde(default)]
     numeric: bool,
+    #[serde(default)]
+    log_link: bool,
     forest: Vec<Node>,
 }
 fn logistic(x: f64) -> f64 {
@@ -283,15 +278,23 @@ impl Trees {
         opt: &TreeOptions,
         seed: u64,
     ) -> Result<Self, String> {
-        Self::fit(name, d, opt, seed, false)
+        Self::fit(name, d, opt, seed, false, false)
     }
     pub(crate) fn regression(
         name: &str,
         d: &TrainingData,
         opt: &TreeOptions,
         seed: u64,
+        counts: bool,
     ) -> Result<Self, String> {
-        Self::fit(name, d, opt, seed, true)
+        Self::fit(
+            name,
+            d,
+            opt,
+            seed,
+            true,
+            counts && matches!(name, "XGBOOST" | "GBM"),
+        )
     }
     fn fit(
         name: &str,
@@ -299,6 +302,7 @@ impl Trees {
         opt: &TreeOptions,
         seed: u64,
         numeric: bool,
+        log_link: bool,
     ) -> Result<Self, String> {
         let p = d.n_features();
         let n = d.n_samples();
@@ -336,6 +340,9 @@ impl Trees {
                 mass: &weights,
                 hessian: None,
                 poisson: numeric && cta,
+                log_link: false,
+                capped: false,
+                min_mass: 0.,
                 mtry,
                 depth: if cta { opt.cta_depth } else { opt.depth },
                 min: if cta { opt.cta_min_leaf } else { opt.min_leaf },
@@ -352,17 +359,8 @@ impl Trees {
                     _ => (0..n).map(|_| rng.index(n)).collect(),
                 };
                 let mut tree = criterion.fit(&mut rng, &mut indices, 0);
-                if cta && numeric {
+                if cta {
                     tree = poisson::prune(tree, &criterion, &d.labels, opt, seed);
-                } else if cta {
-                    let pos = target.iter().sum::<f64>();
-                    tree.prune(
-                        &d.features,
-                        &d.labels,
-                        &weights,
-                        &indices,
-                        opt.cta_cp * pos.min(weights.iter().sum::<f64>() - pos),
-                    );
                 }
                 forest.push(tree);
             }
@@ -370,7 +368,21 @@ impl Trees {
             let second = name == "XGBOOST";
             let pi =
                 (target.iter().sum::<f64>() / weights.iter().sum::<f64>()).clamp(1e-8, 1. - 1e-8);
-            let initial = if numeric {
+            let initial = if log_link {
+                let avg = target.iter().sum::<f64>() / weights.iter().sum::<f64>();
+                if avg <= 0. {
+                    return Ok(Self {
+                        algorithm: name.into(),
+                        options: opt.clone(),
+                        features: p,
+                        base: None,
+                        numeric,
+                        log_link: false,
+                        forest: vec![Node::Leaf(0.)],
+                    });
+                }
+                avg.ln()
+            } else if numeric {
                 target.iter().sum::<f64>() / weights.iter().sum::<f64>()
             } else {
                 (pi / (1. - pi)).ln()
@@ -392,9 +404,17 @@ impl Trees {
                 let mut gradient = Vec::with_capacity(n);
                 let mut hessian = Vec::with_capacity(n);
                 for i in 0..n {
-                    let mu = if numeric { eta[i] } else { logistic(eta[i]) };
+                    let mu = if log_link {
+                        eta[i].clamp(-60., 60.).exp()
+                    } else if numeric {
+                        eta[i]
+                    } else {
+                        logistic(eta[i])
+                    };
                     gradient.push(weights[i] * (d.labels[i] - mu));
-                    hessian.push(if numeric {
+                    hessian.push(if log_link {
+                        weights[i] * mu * if second { 0.7f64.exp() } else { 1. }
+                    } else if numeric {
                         weights[i]
                     } else {
                         weights[i] * (mu * (1. - mu)).max(1e-8)
@@ -407,6 +427,9 @@ impl Trees {
                     mass: if second { &hessian } else { &weights },
                     hessian: Some(&hessian),
                     poisson: false,
+                    log_link,
+                    capped: log_link && second,
+                    min_mass: if log_link && second { 1. } else { 0. },
                     mtry: if second { opt.mtry.unwrap_or(p) } else { p },
                     depth: if second { opt.depth } else { opt.gbm_depth },
                     min: if second {
@@ -436,6 +459,7 @@ impl Trees {
             features: p,
             base,
             numeric,
+            log_link,
             forest,
         })
     }
@@ -445,7 +469,7 @@ impl Trees {
         }
         let s = self.forest.iter().map(|t| t.value(x)).sum::<f64>();
         if self.numeric {
-            return match self.base {
+            let value = match self.base {
                 Some(v) => {
                     v + s * if self.algorithm == "GBM" {
                         self.options.gbm_shrinkage
@@ -455,6 +479,7 @@ impl Trees {
                 }
                 None => s / self.forest.len() as f64,
             };
+            return if self.log_link { value.exp() } else { value };
         }
         match self.base {
             Some(start) => logistic(
@@ -467,5 +492,110 @@ impl Trees {
             ),
             None => (s / self.forest.len() as f64).clamp(0., 1.),
         }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ClassBoost {
+    features: usize,
+    intercepts: Vec<f64>,
+    shrinkage: f64,
+    rounds: Vec<Vec<Node>>,
+}
+impl ClassBoost {
+    pub(crate) fn train(
+        d: &TrainingData,
+        k: usize,
+        o: &TreeOptions,
+        seed: u64,
+    ) -> Result<Self, String> {
+        let n = d.n_samples();
+        if n.saturating_mul(k) > 8_000_000 || k * o.trees > 32_000 {
+            return Err("SDMFLOW_CLASS_BOOST_LIMIT".into());
+        }
+        let mut rng = Rng(seed);
+        let w = d.weights.clone().unwrap_or_else(|| vec![1.; n]);
+        let mut intercepts = vec![0.; k];
+        for i in 0..n {
+            intercepts[d.labels[i] as usize] += w[i];
+        }
+        let total = w.iter().sum::<f64>();
+        for a in &mut intercepts {
+            *a = (*a / total).ln();
+        }
+        let center = intercepts.iter().sum::<f64>() / k as f64;
+        for a in &mut intercepts {
+            *a -= center;
+        }
+        let mut logits = intercepts.repeat(n);
+        let mut probabilities = logits.clone();
+        let mut indices = (0..n).collect::<Vec<_>>();
+        let count = ((n as f64 * o.subsample).round() as usize).clamp(1, n);
+        let mut gradient = vec![0.; n];
+        let mut hessian = vec![0.; n];
+        let mut rounds = Vec::new();
+        for _ in 0..o.trees {
+            probabilities.copy_from_slice(&logits);
+            for p in probabilities.chunks_exact_mut(k) {
+                crate::net::softmax(p);
+            }
+            let mut fitted = Vec::with_capacity(k);
+            for cls in 0..k {
+                for i in 0..n {
+                    let p = probabilities[i * k + cls];
+                    gradient[i] = w[i] * (f64::from(d.labels[i] == cls as f64) - p);
+                    hessian[i] = (2. * p * (1. - p) * w[i]).max(1e-16);
+                }
+                if count < n {
+                    rng.shuffle(&mut indices)
+                }
+                let criterion = Criterion {
+                    x: &d.features,
+                    sum: &gradient,
+                    mass: &hessian,
+                    hessian: Some(&hessian),
+                    mtry: o.mtry.unwrap_or(d.n_features()),
+                    depth: o.depth,
+                    min: o.min_leaf,
+                    min_split: 2,
+                    poisson: false,
+                    log_link: false,
+                    capped: false,
+                    min_mass: 1.,
+                    lambda: o.lambda,
+                    gamma: 2. * o.gamma,
+                };
+                let tree = criterion.fit(&mut rng, &mut indices[..count], 0);
+                for i in 0..n {
+                    logits[i * k + cls] += o.shrinkage * tree.value(&d.features[i]);
+                    if !logits[i * k + cls].is_finite() {
+                        return Err("SDMFLOW_NONFINITE_TREE".into());
+                    }
+                }
+                fitted.push(tree);
+            }
+            rounds.push(fitted)
+        }
+        Ok(Self {
+            features: d.n_features(),
+            intercepts,
+            shrinkage: o.shrinkage,
+            rounds,
+        })
+    }
+    pub fn predict(&self, x: &[f64]) -> f64 {
+        if x.len() != self.features || self.intercepts.is_empty() {
+            return f64::NAN;
+        }
+        let mut logits = self.intercepts.clone();
+        for group in &self.rounds {
+            if group.len() != logits.len() {
+                return f64::NAN;
+            }
+            for (value, tree) in logits.iter_mut().zip(group) {
+                *value += self.shrinkage * tree.value(x);
+            }
+        }
+        crate::net::best_class(&logits)
     }
 }
