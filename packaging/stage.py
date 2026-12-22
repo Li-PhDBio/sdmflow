@@ -35,6 +35,8 @@ lic.mkdir(exist_ok=True)
 rust=Path(subprocess.check_output(["rustc","--print","sysroot"],encoding="utf8").strip())/"share/doc/rust"
 shutil.copyfile(rust/'COPYRIGHT-library.html',lic/'COPYRIGHT-library.html')
 shutil.copytree(rust/'licenses',lic/'licenses',dirs_exist_ok=True)
+if len(sys.argv)>2:
+    subprocess.run([sys.executable,'-B',str(app/'packaging'/'maxent.py'),sys.argv[2],str(out)],check=True)
 package=out.with_suffix(".zip") if not out.suffix else out.parent/(out.name+".zip")
 if package.exists(): raise FileExistsError(package)
 with zipfile.ZipFile(package,'w',zipfile.ZIP_DEFLATED,compresslevel=9) as z:

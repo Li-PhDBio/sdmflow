@@ -1,3 +1,4 @@
+pub mod maxent_runner;
 pub mod project;
 use sdmflow_engine::{
     model_glm::{GlmConfig, GlmModel},

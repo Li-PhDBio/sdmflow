@@ -126,7 +126,20 @@ impl Project {
         for n in &self.models {
             if !matches!(
                 n.as_str(),
-                "GLM" | "SRE" | "CTA" | "RF" | "RFd" | "GBM" | "XGBOOST"
+                "GLM"
+                    | "SRE"
+                    | "CTA"
+                    | "RF"
+                    | "RFd"
+                    | "GBM"
+                    | "XGBOOST"
+                    | "GAM"
+                    | "FDA"
+                    | "MARS"
+                    | "ANN"
+                    | "DNN"
+                    | "MAXNET"
+                    | "MAXENT"
             ) || !names.insert(n)
             {
                 return Err(format!("算法未支持或重复 {n}").into());
@@ -584,6 +597,29 @@ fn build(
     let mut full = vec![];
     let (mut fits, mut weights, mut selected) = (vec![], vec![], vec![]);
     for (id, algo) in p.models.iter().enumerate() {
+        let learner = |fold: usize| -> Result<Fitted> {
+            let data = train(p, features, rows, fold);
+            if algo == "MAXENT" {
+                if p.weights == "user" {
+                    return Err("MAXENT 不支持用户指定样本权重".into());
+                }
+                let coords = rows
+                    .iter()
+                    .filter(|r| r.fold != fold)
+                    .map(|r| (r.lon, r.lat))
+                    .collect::<Vec<_>>();
+                crate::maxent_runner::train(&data, &coords, &cache.path, progress)
+            } else {
+                Ok(Fitted::configured(
+                    algo,
+                    &data,
+                    p.ridge,
+                    p.sre_quantile,
+                    &p.tree,
+                    p.seed.wrapping_add(fold as u64),
+                )?)
+            }
+        };
         let mut held = vec![f64::NAN; rows.len()];
         let mut validation = vec![];
         for fold in 1..=k {
@@ -598,15 +634,7 @@ fn build(
                 progress.reused.fetch_add(1, Ordering::Relaxed);
                 values
             } else {
-                let train = train(p, features, rows, fold);
-                let model = Fitted::configured(
-                    algo,
-                    &train,
-                    p.ridge,
-                    p.sre_quantile,
-                    &p.tree,
-                    p.seed.wrapping_add(fold as u64),
-                )?;
+                let model = learner(fold)?;
                 let values = test
                     .iter()
                     .map(|(_, r)| model.predict(&r.x))
@@ -629,8 +657,7 @@ fn build(
             weights.push(auc)
         }
         progress.step(format!("{algo} 全数据拟合"))?;
-        let data = train(p, features, rows, 0);
-        let fit = Fitted::configured(algo, &data, p.ridge, p.sre_quantile, &p.tree, p.seed)?;
+        let fit = learner(0)?;
         let pred = rows.iter().map(|r| fit.predict(&r.x)).collect::<Vec<_>>();
         let calibration = evaluation::binary(&ys, &pred, p.cutoff)?;
         report.insert(
@@ -1024,6 +1051,9 @@ pub struct Progress {
     reused: Arc<AtomicUsize>,
 }
 impl Progress {
+    pub fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release)
     }
@@ -1072,6 +1102,11 @@ impl Cache {
             include_bytes!("../../sdmflow-engine/src/models.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/model_glm.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/trees.rs").as_slice(),
+            include_bytes!("../../sdmflow-engine/src/splines.rs").as_slice(),
+            include_bytes!("../../sdmflow-engine/src/entropy.rs").as_slice(),
+            include_bytes!("../../sdmflow-engine/src/net.rs").as_slice(),
+            include_bytes!("../../sdmflow-engine/src/maxent.rs").as_slice(),
+            include_bytes!("maxent_runner.rs").as_slice(),
             include_bytes!("../../sdmflow-engine/src/evaluation.rs").as_slice(),
             include_bytes!("../../../Cargo.lock").as_slice(),
         ] {

@@ -81,6 +81,10 @@ pub enum Fitted {
     GLM { scale: Standard, model: GlmModel },
     SRE(Envelope),
     Trees(crate::trees::Trees),
+    Maxent(crate::maxent::Maxent),
+    Spline(crate::splines::Spline),
+    MaximumEntropy(crate::entropy::MaximumEntropy),
+    Network(crate::net::Network),
 }
 impl Fitted {
     pub fn learn(algo: &str, data: &TrainingData, alpha: f64, q: f64) -> Result<Self> {
@@ -102,7 +106,11 @@ impl Fitted {
         seed: u64,
     ) -> Result<Self> {
         let n = data.n_samples();
-        if data.n_features() == 0
+        if data
+            .weights
+            .as_ref()
+            .is_some_and(|w| w.len() != n || w.iter().any(|&v| !v.is_finite() || v <= 0.))
+            || data.n_features() == 0
             || data.features.len() != n
             || n < 2
             || data
@@ -119,6 +127,17 @@ impl Fitted {
             "CTA" | "RF" | "RFd" | "GBM" | "XGBOOST" => Ok(Self::Trees(
                 crate::trees::Trees::train(algo, data, options, seed)?,
             )),
+            "GAM" | "MARS" | "FDA" => {
+                Ok(Self::Spline(crate::splines::Spline::fit(data, algo, 1.)?))
+            }
+            "MAXNET" => Ok(Self::MaximumEntropy(crate::entropy::MaximumEntropy::train(
+                data, 1.,
+            )?)),
+            "ANN" | "DNN" => Ok(Self::Network(crate::net::Network::train(
+                data,
+                algo == "DNN",
+                seed,
+            )?)),
             "SRE" => {
                 let presences = data
                     .features
@@ -166,6 +185,10 @@ impl Fitted {
             }
             Self::SRE(e) => e.predict(x),
             Self::Trees(t) => t.predict(x),
+            Self::Maxent(m) => m.predict(x),
+            Self::Spline(t) => t.predict(x),
+            Self::MaximumEntropy(t) => t.predict(x),
+            Self::Network(t) => t.predict(x),
         }
     }
 }

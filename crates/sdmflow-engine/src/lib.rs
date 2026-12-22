@@ -1,6 +1,10 @@
 pub mod ensemble;
+mod entropy;
 pub mod evaluation;
+pub mod maxent;
 pub mod model_glm;
 pub mod model_trait;
 pub mod models;
+mod net;
+mod splines;
 pub mod trees;

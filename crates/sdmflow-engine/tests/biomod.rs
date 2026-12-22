@@ -186,3 +186,49 @@ fn trees_honor_weights() {
             < 1e-10
     );
 }
+
+#[test]
+fn nonlinear_models_fit_and_reload() {
+    use sdmflow_engine::{model_trait::TrainingData, models::Fitted};
+    let data = TrainingData {
+        features: (0..120)
+            .map(|i| vec![(i % 20) as f64, (i / 20) as f64])
+            .collect(),
+        labels: (0..120)
+            .map(|i| f64::from((5..15).contains(&(i % 20))))
+            .collect(),
+        weights: None,
+        variable_names: vec!["bio1".to_string(), "bio2".to_string()],
+        fold_ids: None,
+    };
+    for algo in ["MARS", "FDA", "GAM", "MAXNET", "ANN", "DNN"] {
+        let m = Fitted::learn(algo, &data, 1., 0.025).unwrap();
+        let restored: Fitted = serde_json::from_slice(&serde_json::to_vec(&m).unwrap()).unwrap();
+        for r in &data.features {
+            let score = restored.predict(r);
+            assert!(
+                (0. ..=1.).contains(&score) && (score - m.predict(r)).abs() < 1e-10,
+                "{algo}"
+            );
+        }
+        let middle = m.predict(&[9., 2.]);
+        assert!(
+            middle > m.predict(&[0., 2.]) + 0.25,
+            "{algo} expected higher response in the center, got {middle}"
+        );
+        assert!(middle > m.predict(&[19., 2.]) + 0.25, "{algo}");
+    }
+}
+
+#[test]
+fn maxent_lambda_prediction() {
+    use sdmflow_engine::maxent::Maxent;
+    let m = "v0, 1, 0, 2\nv1, 0, -1, 1\nv0*v1, 2, -2, 2\nv0^2, 0.5, 0, 4\n'v0, 1, 0, 2\n";
+    let spec=format!("{m}linearPredictorNormalizer, 1\ndensityNormalizer, 4\nnumBackgroundPoints, 20\nentropy, 1\n");
+    let model = Maxent::parse(&spec, 2).unwrap();
+    let expected = 1. - (-(2.125_f64).exp() / 4.).exp();
+    assert!((model.predict(&[1., 0.]) - expected).abs() < 1e-12);
+    assert!(Maxent::parse("v0, 1, 0, 2", 1).is_err());
+    assert!(Maxent::parse(&spec.replace("v1", "v55"), 2).is_err());
+    assert!(Maxent::parse(&spec.replace("v0^2", "bad_feature"), 2).is_err());
+}

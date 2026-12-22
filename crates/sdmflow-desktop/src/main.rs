@@ -70,7 +70,10 @@ mod native {
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain([0]).collect()
     }
-    const MODELS: &[&str] = &["GLM", "SRE", "CTA", "RF", "RFd", "GBM", "XGBOOST"];
+    const MODELS: &[&str] = &[
+        "GLM", "SRE", "CTA", "RF", "RFd", "GBM", "XGBOOST", "GAM", "MARS", "FDA", "ANN", "DNN",
+        "MAXNET", "MAXENT",
+    ];
     const RESPONSE: &[(&str, &str)] = &[("presence", "出现点与背景"), ("binary", "实测有无")];
     const CV: &[(&str, &str)] = &[
         ("kfold", "分层随机 K 折"),
@@ -285,7 +288,7 @@ mod native {
             (12, 184, 265, 154, CV),
             (14, 414, 265, 107, WEIGHT),
             (15, 28, 327, 126, PA),
-            (17, 28, 513, 126, ENS),
+            (17, 28, 531, 126, ENS),
         ] {
             let ctrl = control(
                 id,
@@ -313,8 +316,8 @@ mod native {
             (26, 295, 388, 70),
             (27, 374, 388, 65),
             (28, 448, 388, 73),
-            (18, 165, 513, 84),
-            (29, 261, 513, 86),
+            (18, 165, 531, 84),
+            (29, 261, 531, 86),
         ] {
             let c = control(id, "EDIT", "", x, y, w, 28, ES_AUTOHSCROLL as u32);
             SendMessageW(c, windows_sys::Win32::UI::Controls::EM_SETLIMITTEXT, 48, 0);
@@ -324,20 +327,28 @@ mod native {
             "BUTTON",
             "同像元去重",
             363,
-            513,
+            531,
             148,
             28,
             BS_AUTOCHECKBOX as u32,
         );
         for (i, &algo) in MODELS.iter().enumerate() {
-            let x = [28, 94, 158, 222, 274, 335, 405][i];
+            let x = [28, 95, 163, 224, 283, 342, 426][i % 7];
             control(
                 30 + i,
                 "BUTTON",
                 algo,
                 x,
-                455,
-                if i == 6 { 112 } else { 63 },
+                if i < 7 { 450 } else { 477 },
+                if i % 7 == 6 {
+                    96
+                } else if i % 7 == 5 {
+                    83
+                } else if i % 7 == 4 {
+                    57
+                } else {
+                    63
+                },
                 24,
                 BS_AUTOCHECKBOX as u32,
             );
@@ -465,9 +476,9 @@ mod native {
             (295, 365, 70, "树数量"),
             (374, 365, 65, "树深"),
             (448, 365, 72, "置换次数"),
-            (28, 490, 126, "集成方法"),
-            (165, 490, 90, "二值阈值"),
-            (261, 490, 90, "最低 AUC"),
+            (28, 510, 126, "集成方法"),
+            (165, 510, 90, "二值阈值"),
+            (261, 510, 90, "最低 AUC"),
         ] {
             label(dc, x, y, w, 22, 14, false, gray, name)
         }
@@ -738,7 +749,7 @@ mod native {
                     if id == 10 {
                         busy as i32
                     } else {
-                        (!busy) as i32
+                        (!busy && (id != 43 || sdmflow_desktop::maxent_runner::installed())) as i32
                     },
                 );
             }
@@ -864,6 +875,9 @@ mod native {
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
             ] {
                 assert!(!GetDlgItem(hwnd, i).is_null());
+            }
+            for id in 30..44 {
+                assert!(!GetDlgItem(hwnd, id).is_null())
             }
             let original = read_form(hwnd).unwrap();
             assert_eq!(original.folds, 5);

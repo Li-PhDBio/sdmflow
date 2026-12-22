@@ -13,7 +13,8 @@ if (!(Test-Path -LiteralPath "$Package\Sdmflow.exe" -PathType Leaf) -or (Test-Pa
 $entries = Get-ChildItem -LiteralPath $Package -Recurse -Force
 $commands = foreach ($entry in $entries | Sort-Object { $_.FullName.Length } -Descending) {
     $file = $entry.FullName.Substring($Package.Length + 1)
-    if ($file -match '[\x00-\x1f$"*?]' -or $entry.Attributes.HasFlag([System.IO.FileAttributes]::ReparsePoint)) { throw "Invalid path $file" }
+    if ($file -match '[\x00-\x1f"*?]' -or $entry.Attributes.HasFlag([System.IO.FileAttributes]::ReparsePoint)) { throw "Invalid path $file" }
+    $file = $file.Replace('$', '$$')
     if ($entry.PSIsContainer) { 'RMDir "$INSTDIR\' + $file + '"' }
     else { 'Delete "$INSTDIR\' + $file + '"' }
 }
