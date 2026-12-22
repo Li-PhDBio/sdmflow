@@ -1,30 +1,124 @@
 # Sdmflow
 
-Windows x64 独立物种分布建模工作台，当前为 0.17.0 桌面开发版。可离线安装，启动 Sdmflow.exe 即可。开发计划见 [docs/development-plan.md](docs/development-plan.md)。
+**Windows x64 · 中文桌面工作台 · 0.17.0 开发版**
 
-## 当前可用
+Sdmflow 用于物种分布建模（Species Distribution Modelling，SDM）。从单物种观测表出发，可以先检查采样与交叉验证分组，再训练和比较模型，最后把同一组模型投影到不同环境情景，查看适生区的新增、丧失与稳定区域。
 
-- 参考参数和 Bigboss 预设支持分类与回归随机森林，分类结果可逐样本核查各类别票数。
-- 支持八种算法的 Bigboss 参数映射、GBM 训练集内部选树和二元 XGBOOST 直方图分裂。
-- 可从内容一致的备份恢复丢失、改名或损坏的工程输入，在新目录中核验重建的副本。
-- 六类响应均可使用参考随机留出、K 折、空间分块、经纬度分层与环境梯度划分。
-- 仅有出现点时，可以给分类栅格按顺序分配多张优先掩膜，覆盖稀有类别。
+[使用说明](docs/desktop.md) · [逐版更新记录](CHANGELOG.md) · [验证结果与已知差异](docs/compatibility.md) · [biomod2 接口清单](docs/biomod2-interfaces.md)
 
-- 支持 WGS84 经纬度、Web Mercator 和 WGS84 UTM 米制栅格输入，按目标像元中心重采样为经纬度网格。可处理跨越 180° 的局部区域和全球 0–360° 栅格。
+## 运行软件
 
-- 点击“采样与数据核查”可在拟合前检查采样点、环境值和每一折的构成。支持可迁移工程导出、独立样本核查、不同规模的背景组、按算法指定背景组以及合并训练掩码。
+**已有安装包**　核对[安装器 SHA-256](docs/compatibility.md)，运行 `Sdmflow-0.17.0-Windows-x64-Setup.exe`，选择一个空目录。安装完成后启动 `Sdmflow.exe`。这个开发版尚未签名。
 
-- 桌面选择单物种出现、实测有无、计数、丰度、相对丰度、多分类或有序分类 CSV，可选表内环境变量或 1 至 24 个环境栅格。
-- 纯 Rust 读取 GeoTIFF，按条带或瓦片获取共同有效像元。支持 GLM、SRE、CTA、RF、RFd、GBM、二阶梯度提升、GAM、MARS、FDA、MAXNET、ANN 和 DNN。MAXENT 由单独组件提供。可选权重、分折、掩膜、情景、集成和范围变化。
-- 输出相对适生性 GeoTIFF、逐样本折外分数与含来源摘要的 JSON 模型，无需安装额外语言环境。
-- 桌面可重开工程、检查输出摘要、浏览地图及像元、设置训练掩码、按算法使用参考预设、校准二元预测、复现二元分折、重组已拟合模型和填写 ODMAP 研究信息。
+**从 GitHub 获取源码**　[版本标签](https://github.com/Li-PhDBio/sdmflow/tags)提供各版源码。GitHub 的 Source code 压缩包不含 Windows 安装器。`install.bat` 只会启动本地已有的 `artifacts\Sdmflow-Setup.exe`。自行编译请看下方的[源码构建](#源码构建)。
 
-如需与参考计算对照，请在“高级”中进入“参数预设与校准”，启用“按算法应用参考参数”。手动参数和参考预设的验证结果分别列于[兼容性记录](docs/compatibility.md)。
+完整安装包可离线运行，无需另装 R、Python、QGIS 或 Java。核心计算用 Rust 实现。MAXENT 使用随完整安装包提供的专用 Java 运行时，MAXNET 可直接使用原生引擎。
 
-本项目以 biomod2 4.3-4-9 的功能与输出验证为目标。当前覆盖范围及实现差异详见 [兼容性记录](docs/compatibility.md)。旧版 README 和 TODO 已归为历史记录。旧版本模拟输出不得用于科研分析。仓库内 install.bat 只查找本地 artifacts 目录中已构建的离线安装包。用户直接运行随附的安装程序即可。
+## 第一次建模
 
-## 开发
+### 1. 准备观测表
 
-Windows 下执行 `cargo test --workspace --locked` 和 `cargo build --release --locked -p sdmflow-desktop`。桌面版只链接 sdmflow-engine 和桌面版自身的依赖。sdmflow-cli 为旧版迁移和回归验证保留。旧版插件的 Python 测试单独执行。在 Windows 中显式设置工作区内的 CARGO_HOME 和 CARGO_TARGET_DIR。发布构建后，用 Python 3.11 及以上版本运行 packaging/stage.py，传入新的空白目标路径。该脚本核对依赖摘要、收集第三方许可证并打包。用 packaging/compile-installer.ps1 指定 Package、Compiler 和 Output，调用 NSIS 生成离线安装器。离线参考数据生成脚本见 [验证说明](validation/README.md)。
+每个 UTF-8 CSV 只放一个物种，经纬度以十进制度表示。下方三行仅演示字段格式，不足以完成交叉验证。
 
-[桌面版使用说明](docs/desktop.md) · [参考接口逐项清单](docs/biomod2-interfaces.md)
+```csv
+species,longitude,latitude,presence
+Example_species,102.35,25.04,1
+Example_species,103.12,25.61,0
+Example_species,102.78,24.53,1
+```
+
+- **只有出现点**　保留 `species`、`longitude`、`latitude`，在软件中设置背景点抽样方法。未经调查的位置不要填成实测缺失。
+- **实测有无**　增加 `presence` 列，1 表示出现，0 表示实测缺失。选择“实测有无”后不再额外抽取背景点。
+- **其他响应**　使用 `response` 列，选择计数、丰度、相对丰度、多分类或有序分类。类别按从 0 开始的连续整数编码。
+
+### 2. 选择环境变量
+
+| 数据形式 | 操作 | 主要输出 |
+|---|---|---|
+| 环境栅格 | 按 Ctrl 多选 1 至 24 张单波段 GeoTIFF，文件名作为变量名 | 预测栅格、逐行预测与验证结果 |
+| 已提取环境值的表格 | 将环境列命名为 `var_bio1`、`var_bio12` 等，以 `var_` 开头 | 逐行预测与验证结果 |
+| 多期情景 | 将各期同名变量放在不同文件夹中，并指定一致的目标网格 | 各期投影及可比较区域的变化图 |
+
+优先使用对齐的 WGS84 经纬度栅格。Web Mercator 和 WGS84 UTM 输入可按目标网格重采样。分类变量及掩膜使用最近邻。独立模板可固定输出范围和分辨率，具体见[坐标系与重采样](docs/desktop.md#坐标系与重采样)。
+
+### 3. 核查、训练和查看结果
+
+1. 打开 **采样与数据核查**，选择 **仅核查并导出分折**。检查每折样本数和类别构成。同一地点有多期记录时，可用自定义折表让同一地点始终落在同一折。
+2. 选择模型和验证方法。初次使用二元数据时，可先用 GLM 和 SRE 跑通流程。需要对照 biomod2 时，在 **高级 → 参数预设与校准** 选择参考参数或 Bigboss。
+3. 点击 **开始建模 / 续跑**。结果写入观测表旁的 `Sdmflow-时间戳` 目录。打开 **查看报告与图表** 检查折外表现，再查看地图与像元值。
+4. 需要在新环境上预测时，使用 **加载模型投影** 打开已保存的 `models.json`。迁移到另一台电脑前，可导出包含原始数据的工程副本。
+
+## 模型与结果
+
+二元数据支持 14 种算法，包括 GLM、GAM、CTA、RF、RFd、GBM、XGBOOST、MARS、FDA、SRE、ANN、DNN、MAXNET 和 MAXENT。其他响应类型各有适用的模型集合，详见[响应数据和算法](docs/desktop.md#响应数据和算法)。
+
+| 想核查的问题 | 建议查看 |
+|---|---|
+| 哪些记录参与训练，哪些用于验证？ | `samples.csv`、`calibration.csv` |
+| 各折的预测、评分和模型参数是什么？ | `folds/`、`metrics.json`、`fitted_models.csv` |
+| 随机森林的原始票数是多少？ | 使用参考分类森林时查看 `RF_votes.csv` 和 `RFd_votes.csv` |
+| 不同环境情景下的预测有何变化？ | `current/` 和各情景目录中的 GeoTIFF、`range.json` |
+| 如何复核数据来源、重载和复现结果？ | `project.json`、`models.json`、`audit.json`、`reproduce.md` |
+| 如何离线查看图表或整理方法记录？ | `report.html`、`report.md`、`ODMAP.csv` |
+
+## 0.17.0 的验证范围
+
+本项目以 [biomod2 4.3-4-9](https://github.com/biomodhub/biomod2/tree/47ce9f2d88b6c392a34381ed2dbed3cec79f86a6) 为对照。0.17.0 重点修正了参考随机森林的抽样、分裂和投票。在输入值、顺序、权重和分折相同的条件下，安装版得到以下结果。
+
+| 对照数据 | 本轮结果 |
+|---|---|
+| GuloGulo · 二元 RF 和 RFd | 179,136 个预测值逐项一致 |
+| DataSTOC · 计数、丰度与相对丰度 | 108,324 个预测值的最大绝对误差小于 5 × 10⁻¹⁴ |
+| DataSTOC · 多分类和有序分类 | 70,506 组票数全部一致。60 组最高票并列，其中 22 组最终类别不同 |
+
+以上数量按拟合、记录和种子累计。并列时 Sdmflow 固定选取编码最小的最高票类别。参考程序可能选择另一个并列类别。使用回归森林时，还应检查 `metrics.json` 中的 `forest.boundary_repairs`。
+
+**适用边界**　当前版本尚未完成 biomod2 全部参数和接口的等价验证。不能直接导入任意 RData、S4 对象或自定义 R 函数。已在隔离进程环境中测试安装版，全新断网 Windows 的验收仍待完成。研究使用前请核对[对照条件和失败记录](docs/compatibility.md)。
+
+## 版本历史
+
+[逐版更新记录](CHANGELOG.md)列出每个版本的功能变化、复现注意事项、原始提交和代码差异。旧原型的模拟输出不得用于研究分析。
+
+<details>
+<summary>展开查看 0.2.0 至 0.17.0 的全部 19 个版本</summary>
+
+| 源码 | 主要变化 | 代码对比 |
+|---|---|---|
+| [v0.17.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.17.0) | 参考随机森林与逐样本投票表 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/513aca63cf26c3fbab7d0a769dd30bc1a02457fb...5d91e4a85f5b87267966b9c26e25a245ba251725) |
+| [v0.16.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.16.0) | Bigboss 预设与 GBM 内部选树 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/75c0f2f34a89ee501e4d305d583984015ce2d9b6...513aca63cf26c3fbab7d0a769dd30bc1a02457fb) |
+| [v0.15.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.15.0) | 丢失输入的重新定位 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/993cb5c10b17948d6cedd916dd24ddd5f567ae70...75c0f2f34a89ee501e4d305d583984015ce2d9b6) |
+| [v0.14.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.14.0) | 非二元交叉验证与六物种投影 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/de189b56583679a22d67cb884a0e14158f98ac07...993cb5c10b17948d6cedd916dd24ddd5f567ae70) |
+| [v0.13.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.13.0) | 分类栅格多层优先掩膜 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/1c0c9e80d4c6cf19c0c26eea7d0d86bb6945b6fc...de189b56583679a22d67cb884a0e14158f98ac07) |
+| [v0.12.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.12.0) | 跨越 180° 的网格与全球经度换算 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/6bb22e9c483e7118e281ba1fea985ec7de5b1008...1c0c9e80d4c6cf19c0c26eea7d0d86bb6945b6fc) |
+| [v0.11.1](https://github.com/Li-PhDBio/sdmflow/tree/v0.11.1) | 独立输出网格模板 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/fdcc6c00b5858eba95e96f997376d967d1206dd1...6bb22e9c483e7118e281ba1fea985ec7de5b1008) |
+| [v0.11.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.11.0) | 投影坐标栅格输入 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/41c47f07dd367dceccecd8be2c38492067c55513...fdcc6c00b5858eba95e96f997376d967d1206dd1) |
+| [v0.10.1](https://github.com/Li-PhDBio/sdmflow/tree/v0.10.1) | 可迁移工程 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/085f9b05c485cbefe5b9ad9d4c8d709ecbbc818f...41c47f07dd367dceccecd8be2c38492067c55513) |
+| [v0.10.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.10.0) | 拟合前数据核查与背景抽样 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/a1401d5889e21ead0585cf53e79a71ae93086a5a...085f9b05c485cbefe5b9ad9d4c8d709ecbbc818f) |
+| [v0.9.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.9.0) | 参考参数与折内预测校准 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/d3b4fae235b896bf706536aaf39c35e7d0c613a0...a1401d5889e21ead0585cf53e79a71ae93086a5a) |
+| [v0.8.1](https://github.com/Li-PhDBio/sdmflow/tree/v0.8.1) | 复现二元随机分折 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/da7d797e10018c24712ebfe8641ca7b4a51aaea5...d3b4fae235b896bf706536aaf39c35e7d0c613a0) |
+| [v0.8.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.8.0) | 折模型归档与交互式地图 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/d9fa659413f5a6f39e49e91ca493e8f2ad92906d...da7d797e10018c24712ebfe8641ca7b4a51aaea5) |
+| [v0.7.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.7.0) | 显式重采样与有序等级变化 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/ea8ea5b755404d661e5e1ba3b8ffef252b2fcfc5...d9fa659413f5a6f39e49e91ca493e8f2ad92906d) |
+| [v0.6.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.6.0) | 表格建模、独立评估与分组集成 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/0c8daefd37c5fe9e9d96469cde372a5539f6b5c7...ea8ea5b755404d661e5e1ba3b8ffef252b2fcfc5) |
+| [v0.5.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.5.0) | 六类响应与训练集内调参 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/61f0a929609744447f7e710e583dcd343d580897...0c8daefd37c5fe9e9d96469cde372a5539f6b5c7) |
+| [v0.4.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.4.0) | 扩展算法与离线 Maxent 组件 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/d115fc1b9cf2a8b056d4f33603579f3abc26d443...61f0a929609744447f7e710e583dcd343d580897) |
+| [v0.3.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.3.0) | 多模型工程与情景比较 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/c166b61e4aebf6d4bd5020c7da699e8e17eeff56...d115fc1b9cf2a8b056d4f33603579f3abc26d443) |
+| [v0.2.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.2.0) | 首个独立 Windows 桌面预览版 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/f401295125602393a149bb9b7df734032aa42cd4...c166b61e4aebf6d4bd5020c7da699e8e17eeff56) |
+
+</details>
+
+## 源码构建
+
+在 Windows x64 上准备 Rust、Cargo 和对应的链接工具链。以下 PowerShell 命令在仓库根目录执行。Cargo 缓存和构建结果均放在当前目录内，首次获取依赖需要网络。
+
+```powershell
+$env:CARGO_HOME = Join-Path $PWD 'target\cargo-home'
+$env:CARGO_TARGET_DIR = Join-Path $PWD 'target'
+cargo test --workspace --locked
+cargo build --release --locked -p sdmflow-desktop
+```
+
+桌面程序生成在 `target\release\sdmflow-desktop.exe`。旧版 `sdmflow-cli` 保留用于迁移和回归测试。原生引擎位于 [crates/sdmflow-engine](crates/sdmflow-engine)，桌面界面与工程管理位于 [crates/sdmflow-desktop](crates/sdmflow-desktop)。
+
+制作分发包时，用 Python 3.11 或更高版本运行 [stage.py](packaging/stage.py)，传入尚不存在的目标目录。需要 MAXENT 时，另传入符合 [maxent.py](packaging/maxent.py) 校验要求的组件目录。随后用 PowerShell 7 运行 [compile-installer.ps1](packaging/compile-installer.ps1)，指定 `-Package`、`-Compiler` 和 `-Output`，使用 NSIS 编译安装器。
+
+[验证脚本与复现方法](validation/README.md) · [开发计划](docs/development-plan.md) · [版本记录](CHANGELOG.md)
