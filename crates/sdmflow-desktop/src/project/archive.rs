@@ -179,12 +179,21 @@ pub(super) fn retain(
     let mut other = BTreeMap::new();
     let mut detail = json!({"fold":fold,"n_train":train_y.len(),"n_test":test_y.len(),"training_cutoff":p.binary().then_some(cutoff),
         "n_evaluation":eval_y.len(),"training_optima":optima,"selection":ranking,"tuning":tuning});
+    detail["base_settings"] = settings::snapshot(p, algo);
+    detail["effective_settings"] = match tuning {
+        Some(record) => record
+            .get("effective_settings")
+            .ok_or("SDMFLOW_MISSING_FIT_SETTINGS")?
+            .clone(),
+        None => detail["base_settings"].clone(),
+    };
     let mut core = model;
     while let Fitted::Calibrated { fit, .. } | Fitted::Expanded { fit, .. } = core {
         core = fit;
     }
     if let Fitted::Trees(tree) | Fitted::ContinuousTrees { tree, .. } = core {
         if let Some((trees, loss)) = tree.gbm_selection() {
+            detail["effective_settings"]["tree"]["trees"] = json!(trees);
             detail["gbm_selection"] = json!({"selected_trees":trees,"validation_loss":loss,"inner_folds":p.tree.gbm_cv_folds,"tree_limit":p.tree.trees});
         }
     }
@@ -216,6 +225,19 @@ pub(super) fn retain(
     } else {
         format!("folds/RUN{fold}/{algo}")
     };
+    if algo == "DNN" {
+        let settings = &p.parameters;
+        detail["dnn_training"] = json!({"training_rows":train_y.len(),"batch_size":settings.batch_size(true,train_y.len()),
+            "sample_sd":settings.dnn_sample_sd,"activation":settings.dnn_activation,"optimizer":settings.dnn_optimizer,
+            "learning_rate":settings.learning_rate,"epochs":settings.epochs.unwrap_or(if train_y.len()<300{250}else{80}),
+            "seed":p.seed.wrapping_add(fold as u64).max(1)});
+    }
+    if algo == "DNN" {
+        detail["effective_settings"]["parameters"]["batch"] =
+            detail["dnn_training"]["batch_size"].clone();
+        detail["effective_settings"]["parameters"]["epochs"] =
+            detail["dnn_training"]["epochs"].clone();
+    }
     if let Fitted::VoteForest(forest) = core {
         if !matches!(algo, "RF" | "RFd") {
             return Err("SDMFLOW_RF_MODEL".into());

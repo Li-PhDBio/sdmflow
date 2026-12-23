@@ -10,6 +10,10 @@ pub struct Parameters {
     pub maxent_iterations: usize,
     pub ann_units: usize,
     pub dnn_layers: Vec<usize>,
+    pub dnn_activation: String,
+    pub dnn_optimizer: String,
+    pub dnn_auto_batch: bool,
+    pub dnn_sample_sd: bool,
     pub regression_loss: String,
     pub ordinal_method: String,
     pub torch_cpu: bool,
@@ -29,6 +33,10 @@ impl Default for Parameters {
             maxent_iterations: 500,
             ann_units: 6,
             dnn_layers: vec![16, 8],
+            dnn_activation: "tanh".into(),
+            dnn_optimizer: "adam".into(),
+            dnn_auto_batch: false,
+            dnn_sample_sd: false,
             regression_loss: "scaled".into(),
             ordinal_method: "cumulative".into(),
             torch_cpu: false,
@@ -40,6 +48,13 @@ impl Default for Parameters {
     }
 }
 impl Parameters {
+    pub fn batch_size(&self, deep: bool, rows: usize) -> usize {
+        if deep && self.dnn_auto_batch {
+            ((rows as f64 * 0.1).round_ties_even() as usize).max(1)
+        } else {
+            self.batch
+        }
+    }
     pub fn validate(&self) -> Result<(), String> {
         if !(0.01..=10000.).contains(&self.smoothing)
             || ![self.mars_penalty, self.fda_penalty]
@@ -50,6 +65,8 @@ impl Parameters {
                 .all(|v| (0.001..=10000.).contains(v))
             || !(1..=100000).contains(&self.maxent_iterations)
             || !(1..=256).contains(&self.ann_units)
+            || !matches!(self.dnn_activation.as_str(), "tanh" | "selu")
+            || !matches!(self.dnn_optimizer.as_str(), "adam" | "sgd")
             || !(2..=8).contains(&self.dnn_layers.len())
             || !matches!(self.ordinal_method.as_str(), "cumulative" | "link")
             || !matches!(self.regression_loss.as_str(), "scaled" | "mse")

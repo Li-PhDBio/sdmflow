@@ -192,6 +192,14 @@ mod native {
         ("F1", "F1"),
     ];
     const ORDINAL: &[(&str, &str)] = &[("cumulative", "累积概率"), ("link", "参考链接值取整")];
+    const DNN_RECIPE: &[(&str, &str)] = &[
+        ("inherit", "跟随原参数或全局预设"),
+        ("cito_default", "cito 默认 · SGD 0.01"),
+        ("cito_lower", "cito 降低学习率 · SGD 0.001"),
+        ("selu_sgd", "SELU + SGD，手动参数"),
+        ("selu_adam", "SELU + Adam，手动参数"),
+        ("tanh_sgd", "tanh + SGD，手动参数"),
+    ];
     const LOSSES: &[(&str, &str)] = &[("scaled", "缩放后拟合"), ("mse", "均方误差")];
     const SOURCES: &[(&str, &str)] = &[
         ("full", "全数据模型"),
@@ -372,6 +380,7 @@ mod native {
         for (id, opts, v) in [
             (123, ORDINAL, p.parameters.ordinal_method.as_str()),
             (113, LOSSES, p.parameters.regression_loss.as_str()),
+            (142, DNN_RECIPE, p.dnn_recipe.as_str()),
             (95, SOURCES, p.member_source.as_str()),
             (
                 96,
@@ -603,6 +612,7 @@ mod native {
         p.reference_options = SendMessageW(GetDlgItem(hwnd, 122), BM_GETCHECK, 0, 0) == 1;
         p.scale_models = SendMessageW(GetDlgItem(hwnd, 125), BM_GETCHECK, 0, 0) == 1;
         p.parameters.regression_loss = param(113, LOSSES)?;
+        p.dnn_recipe = param(142, DNN_RECIPE)?;
         p.reference_sampling = SendMessageW(GetDlgItem(hwnd, 128), BM_GETCHECK, 0, 0) == 1;
         p.aggregation = text(130).parse().map_err(|_| "聚合倍数需为正整数")?;
         p.pa_seed = if text(132).is_empty() {
@@ -818,6 +828,7 @@ mod native {
         }
         for (id, x, y, w, opts) in [
             (123, 44, 430, 241, ORDINAL),
+            (142, 610, 302, 328, DNN_RECIPE),
             (113, 522, 401, 198, LOSSES),
             (95, 42, 164, 202, SOURCES),
             (96, 273, 164, 205, BY_SCORE),
@@ -1071,7 +1082,7 @@ mod native {
         control(
             141,
             "BUTTON",
-            "Bigboss 参数（8 种算法）",
+            "Bigboss（未设置）",
             360,
             154,
             398,
@@ -1111,7 +1122,7 @@ mod native {
         control(134, "BUTTON", "重置采样参数", 309, 515, 202, 42, 0);
         control(137, "BUTTON", "选择输出网格模板", 44, 478, 179, 34, 0);
         control(138, "BUTTON", "清除", 232, 478, 67, 34, 0);
-        for i in (112..=126).chain(128..=141) {
+        for i in (112..=126).chain(128..=142) {
             ShowWindow(GetDlgItem(hwnd, i), SW_HIDE);
         }
         set_form(hwnd, &Project::default());
@@ -1239,7 +1250,7 @@ mod native {
         if s.method {
             panel(dc, 16, 81, 956, 541, 0xffffff);
             label(dc, 42, 94, 290, 34, 20, true, teal, "参数预设与校准");
-            label(dc,44,200,875,64,15,false,gray,"两种预设互斥。Bigboss 映射 GLM、CTA、GBM、RF、RFd、XGBOOST、MARS 和 SRE，其余算法使用手动值。GBM 在训练集内做三折验证，最多 2500 棵树。");
+            label(dc,44,200,875,64,15,false,gray,"默认使用手动参数。与 biomod2 对照时可勾选参考参数，结果仍可能有差异。Bigboss 暂未设置，仅保留旧工程的参数。选择 cito 后 DNN 固定为 50、50，不参与宽度调参。");
             label(
                 dc,
                 44,
@@ -1262,7 +1273,18 @@ mod native {
                 gray,
                 "留空保持原设置。参考预设默认为 0.5。仅适用于二元平衡权重。",
             );
-            label(dc,360,341,561,58,14,false,gray,"在训练折拟合 Probit 校准曲线。验证样本不参与校准，SRE 保持原始输出。启用前请确认研究设计需要重新校准。");
+            label(
+                dc,
+                610,
+                269,
+                323,
+                25,
+                15,
+                true,
+                ink,
+                "DNN 训练方式（优先于上方预设）",
+            );
+            label(dc,360,341,561,58,14,false,gray,"校准只用训练折，SRE 不校准。cito 使用两层各 50 个单元和 100 轮训练。若损失发散，可选择较低学习率。");
             label(dc, 44, 400, 305, 24, 15, true, ink, "有序分类 GLM 与 GAM");
             label(dc,360,421,554,82,14,false,gray,"累积概率模式拟合各等级分界。参考模式把最低等级与其他等级分开建模，再按链接值取整。开启参考预设会自动使用后者。");
             let template = s
@@ -1275,7 +1297,7 @@ mod native {
                     "默认采用第一图层。可另选 WGS84 经纬度栅格，仅使用其网格。".into()
                 });
             label(dc, 320, 483, 625, 42, 14, false, ink, &template);
-            label(dc,306,528,601,63,14,false,gray,"模型参数和校准系数会保存在结果目录中。参考选项保留原有手动设置，关闭预设后即可恢复。");
+            label(dc,306,528,601,63,14,false,gray,"启用调参后，可在报告中查看各折和全数据拟合实际采用的参数。DNN 训练方式可单独指定。");
             EndPaint(hwnd, &ps);
             return;
         }
@@ -1484,7 +1506,32 @@ mod native {
         ] {
             label(dc, x, y, w, 22, 14, false, gray, name)
         }
-        label(dc, 28, 426, 478, 26, 17, true, teal, "03    模型与集成");
+        label(dc, 28, 426, 161, 26, 17, true, teal, "03    模型与集成");
+        let source = if SendMessageW(GetDlgItem(hwnd, 141), BM_GETCHECK, 0, 0) == 1 {
+            "Bigboss（旧工程）"
+        } else if SendMessageW(GetDlgItem(hwnd, 122), BM_GETCHECK, 0, 0) == 1 {
+            "参考参数"
+        } else {
+            "手动参数"
+        };
+        let choice = SendMessageW(GetDlgItem(hwnd, 142), CB_GETCURSEL, 0, 0);
+        let extra = match choice {
+            1 => " · DNN cito 0.01",
+            2 => " · DNN cito 0.001",
+            3..=5 => " · DNN 单独设置",
+            _ => "",
+        };
+        label(
+            dc,
+            196,
+            426,
+            327,
+            25,
+            14,
+            false,
+            gray,
+            &format!("参数来源  {source}{extra}"),
+        );
         label(
             dc,
             564,
@@ -1660,7 +1707,13 @@ mod native {
             false,
             ink,
             if s.status.is_empty() {
-                "就绪   ·   在本机计算，保留原始文件。"
+                if SendMessageW(GetDlgItem(hwnd, 141), BM_GETCHECK, 0, 0) == 1 {
+                    "旧工程沿用历史 Bigboss 参数。关闭后恢复手动模式。"
+                } else if SendMessageW(GetDlgItem(hwnd, 122), BM_GETCHECK, 0, 0) == 1 {
+                    "已启用参考参数，适合与 biomod2 进行配对核查。"
+                } else {
+                    "默认手动参数。对照 biomod2 可在“高级 → 参数预设与校准”中选择参考参数。"
+                }
             } else {
                 &s.status
             },
@@ -1765,6 +1818,9 @@ mod native {
             return Ok(());
         }
         if matches!(id, 122 | 141) {
+            if id == 141 {
+                SendMessageW(GetDlgItem(hwnd, 141), BM_SETCHECK, 0, 0);
+            }
             if SendMessageW(GetDlgItem(hwnd, id as i32), BM_GETCHECK, 0, 0) == 1 {
                 SendMessageW(
                     GetDlgItem(hwnd, if id == 122 { 141 } else { 122 }),
@@ -1780,6 +1836,7 @@ mod native {
                 SendMessageW(GetDlgItem(hwnd, ctrl), BM_SETCHECK, 0, 0);
             }
             SendMessageW(GetDlgItem(hwnd, 123), CB_SETCURSEL, 0, 0);
+            SendMessageW(GetDlgItem(hwnd, 142), CB_SETCURSEL, 0, 0);
             SetWindowTextW(GetDlgItem(hwnd, 124), wide("").as_ptr());
             return Ok(());
         }
@@ -1959,14 +2016,14 @@ mod native {
                 s.assembly = s.advanced && id == 94 && !s.assembly;
                 (s.advanced, s.learning, s.assembly, s.method, s.sampling)
             });
-            for i in (1..=103).chain(112..=116).chain(121..=141) {
+            for i in (1..=103).chain(112..=116).chain(121..=142) {
                 if i == 54 {
                     continue;
                 }
                 let show = match i {
                     1..=53 => !advanced,
                     76 | 94 | 121 => advanced,
-                    122..=126 | 137 | 138 | 141 => method,
+                    122..=126 | 137 | 138 | 141 | 142 => method,
                     127 => !advanced,
                     128..=136 | 139 | 140 => sampling,
                     55..=75 => advanced && !learning && !assembly && !method && !sampling,
@@ -2272,7 +2329,7 @@ mod native {
             let s = app.borrow();
             s.result.is_some() && s.output.is_some()
         });
-        for id in 1..=141 {
+        for id in 1..=142 {
             let c = GetDlgItem(hwnd, id);
             if !c.is_null() {
                 EnableWindow(
@@ -2297,6 +2354,18 @@ mod native {
                                     _ => true,
                                 }
                             })) as i32
+                    } else if id == 141 {
+                        let legacy = SendMessageW(c, BM_GETCHECK, 0, 0) == 1;
+                        SetWindowTextW(
+                            c,
+                            wide(if legacy {
+                                "Bigboss（旧工程，取消后关闭）"
+                            } else {
+                                "Bigboss（未设置）"
+                            })
+                            .as_ptr(),
+                        );
+                        (!busy && legacy) as i32
                     } else if id == 10 {
                         busy as i32
                     } else {
@@ -2323,7 +2392,7 @@ mod native {
                 if (w >> 16 == EN_CHANGE as usize
                     || w >> 16 == CBN_SELCHANGE as usize
                     || w >> 16 == 0)
-                    && matches!(w&65535,11..=47|53|55..=75|77..=93|95..=101|103|112..=115|122..=126|128..=132|134|135|141)
+                    && matches!(w&65535,11..=47|53|55..=75|77..=93|95..=101|103|112..=115|122..=126|128..=132|134|135|141|142)
                     && w & 65535 != 11 =>
             {
                 invalidate_results(hwnd);
@@ -2574,6 +2643,7 @@ mod native {
             chosen.pa_seed = Some(314);
             chosen.models_pa.insert("GLM".into(), vec![1, 3]);
             chosen.scale_models = true;
+            chosen.dnn_recipe = "cito_lower".into();
             chosen.reference_options = true;
             chosen.parameters.ordinal_method = "link".into();
             chosen.parameters.regression_loss = "mse".into();
@@ -2605,6 +2675,7 @@ mod native {
             assert_eq!(read.pa_seed, Some(314));
             assert_eq!(read.models_pa, chosen.models_pa);
             assert!(read.reference_options && read.scale_models);
+            assert_eq!(read.dnn_recipe, "cito_lower");
             assert_eq!(read.parameters.ordinal_method, "link");
             assert_eq!(read.parameters.regression_loss, "mse");
             assert_eq!((read.curve_points, read.surface_points), (33, 17));
@@ -2618,6 +2689,8 @@ mod native {
             assert!(APP.with(|a| a.borrow().method));
             SendMessageW(hwnd, WM_COMMAND, 126, 0);
             assert_eq!(read_form(hwnd).unwrap().prevalence, None);
+            assert!(!read_form(hwnd).unwrap().bigboss_options);
+            assert_eq!(read_form(hwnd).unwrap().dnn_recipe, "inherit");
             SendMessageW(hwnd, WM_COMMAND, 94, 0);
             assert!(!APP.with(|a| a.borrow().method));
             assert!(APP.with(|a| a.borrow().assembly));

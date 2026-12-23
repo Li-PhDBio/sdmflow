@@ -1,8 +1,19 @@
 # Sdmflow 版本记录
 
-本页按从新到旧的顺序记录 Windows 桌面重写分支的 19 个版本。版本号来自各次提交的 `crates/sdmflow-desktop/Cargo.toml`。点击版本号查看当时的源码，点击版本下方的对比链接检查文件变化。
+本页按从新到旧的顺序记录 Windows 桌面重写分支的 20 个版本。版本号来自各次提交的 `crates/sdmflow-desktop/Cargo.toml`。点击版本号查看当时的源码，点击版本下方的对比链接检查文件变化。
 
 [使用说明](docs/desktop.md) · [数值验证与已知差异](docs/compatibility.md) · [所有标签](https://github.com/Li-PhDBio/sdmflow/tags)
+
+## [v0.18.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.18.0) · DNN 训练、逐折参数与缓存校验
+
+- DNN 新增 SELU 和 SGD，可选择 cito 默认学习率或低学习率。固定 cito 结构只跳过 DNN 调参，手动方案仍能搜索宽度。
+- 新工程保留手动默认值，Bigboss 暂未设置。修复选择 DNN 方案时跳过二元参考权重默认值的问题。
+- 报告展示逐折与全数据实际参数，区分调参前设置。ODMAP 与复现说明补充 DNN 训练方式。
+- 加入发散报错、失败清理和跨版本工程测试。0.17.0 打不开 0.18.0 保存的工程。
+- 构建时递归跟踪引擎、桌面源码和清单，修改嵌套树模型文件也会使旧缓存失效。
+- 14 项低学习率非二元对照均通过。二元 DNN 的 cito 预设没有参考对照。详见[验证记录](docs/compatibility.md)。
+
+[发布说明与安装包](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.18.0) · [与上一版本比较](https://github.com/Li-PhDBio/sdmflow/compare/v0.17.0...v0.18.0)
 
 ## [v0.17.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.17.0) · 参考随机森林与逐样本投票表
 

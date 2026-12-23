@@ -63,9 +63,13 @@ public static class SdmflowWindowProbe {
             Visible(w,121,true);
             Send(w,0,0x0111,121);
             Visible(w,122,true);
+            Visible(w,142,true);
+            if(Send(w,142,0x0146,0)!=6) throw new Exception("Missing DNN choices");
+            Send(w,142,0x014e,2);
             Visible(w,141,true);
-            Send(w,141,0x00f5,0);
-            if(Send(w,141,0x00f0,0)!=1) throw new Exception("Bigboss toggle failed");
+            if((Style(Item(w,141),-16)&0x08000000)==0 || Send(w,141,0x00f0,0)!=0)
+                throw new Exception("Bigboss must remain unset for new projects");
+            if(Send(w,122,0x00f0,0)!=0) throw new Exception("Manual mode must be the default");
             Visible(w,137,true);
             Visible(w,138,true);
             Send(w,0,0x0111,138);
@@ -74,6 +78,7 @@ public static class SdmflowWindowProbe {
             if(Send(w,141,0x00f0,0)!=0 || Send(w,122,0x00f0,0)!=1 || Send(w,125,0x00f0,0)!=1)
                 throw new Exception("Checkbox did not change");
             Send(w,0,0x0111,126);
+            if(Send(w,142,0x0147,0)!=0) throw new Exception("DNN reset failed");
             if(Send(w,122,0x00f0,0)!=0 || Send(w,125,0x00f0,0)!=0)
                 throw new Exception("Reset failed");
             Send(w,0,0x0111,94);

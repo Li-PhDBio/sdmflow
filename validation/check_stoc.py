@@ -57,25 +57,35 @@ def compare(y, target, predicted, factor, algo):
     return [delta, corr, a, b, diff, None, passed]
 
 
-def check(exe, base, job, kind, algo, mode, seed, raw):
+def check(exe, base, job, kind, algo, mode, seed, raw, cito=None):
     categorical = kind in ("multiclass", "ordinal")
     option = "linear" if algo == "GLM" and mode == "linear" else "default"
     paired = mode != "default"
     filename = base / kind / f"{algo}-{option}-{seed}-pred.csv"
     if mode == "profile" and (algo == "DNN" or (algo == "XGBOOST" and categorical)):
         filename = base.parent / "controlled" / kind / f"{algo}-paired-{seed}-pred.csv"
+    if mode == "cito":
+        filename = cito / kind / f"seed{seed}.csv"
     if not filename.is_file():
         raise ValueError("reference unavailable")
     truth = {}
     for r in rows(filename):
-        key = r["run"], int(r["points"])
-        assert key not in truth and r["algo"] == algo
+        if mode == "cito":
+            fold = int(r["fold"])
+            key = ("allRun" if fold == 0 else f"RUN{fold}", int(r["points"]))
+            assert 0 <= fold <= 5 and 1 <= key[1] <= len(raw)
+        else:
+            key = r["run"], int(r["points"])
+            assert r["algo"] == algo
+        assert key not in truth
         truth[key] = float(r["pred"])
     assert len(truth) == 6 * len(raw)
     settings = dict(observations=str(base / kind / "stoc.csv"), response=kind,
                     cv="user", weights="uniform", table_columns=KEYS, models=[algo],
                     seed=seed, importance_reps=0, ensemble="EMmode" if categorical else "EMmean")
-    if mode == "profile":
+    if mode == "cito":
+        settings["dnn_recipe"] = "cito_lower"
+    elif mode == "profile":
         settings["reference_options"] = True
     elif paired:
         if kind == "ordinal" and algo in {"GLM", "GAM"}:
@@ -93,6 +103,15 @@ def check(exe, base, job, kind, algo, mode, seed, raw):
         subprocess.run([str(exe), "--project", str(config), str(out)], cwd=job, check=True,
                        env={**os.environ, "PATH": "", "JAVA_HOME": "", "R_HOME": "", "PYTHONPATH": ""},
                        timeout=1200, stdout=stream, stderr=subprocess.STDOUT)
+    if mode == "cito":
+        metrics = json.loads((out / "metrics.json").read_bytes())["DNN"]
+        assert len(metrics["folds"]) == 5
+        for k, part in enumerate([metrics, *metrics["folds"]]):
+            fit = part["dnn_training"]
+            assert fit["batch_size"] == round(sum(int(r["fold"]) != k for r in raw)*.1)
+            assert fit["activation"] == "selu" and fit["optimizer"] == "sgd"
+            assert fit["epochs"] == 100 and fit["learning_rate"] == .001 and fit["seed"] == seed+k
+            assert part["effective_settings"]["parameters"]["dnn_layers"] == [50,50]
     data = rows(out / "samples.csv")
     y = [float(r["response"]) for r in raw]
     for i, (src, dst) in enumerate(zip(raw, data, strict=True)):
@@ -142,7 +161,11 @@ def main():
     parser.add_argument("--modes", nargs="+", choices=["default", "matched", "linear","profile"],
                         default=["default", "matched", "linear"])
     parser.add_argument("--seeds", nargs="+", type=int, default=list(SEEDS))
+    parser.add_argument("--cito", type=lambda v: Path(v).resolve(strict=True),
+                        help="Run the complete 14-check cito_lower matrix against dnn_fold_reference.R")
     args = parser.parse_args()
+    if args.cito:
+        args.families, args.models, args.modes = list(FAMILIES), ["DNN"], ["cito"]
     job = args.work / ("family-" + str(time.time_ns()))
     job.mkdir()
     print("Output", job, flush=True)
@@ -169,10 +192,13 @@ def main():
                         continue
                     if mode == "matched" and algo not in {"RF", "XGBOOST", "GLM"} and not (kind=="ordinal" and algo=="GAM"):
                         continue
-                    for seed in (args.seeds if algo in STOCHASTIC else [42]):
+                    seeds = args.seeds if algo in STOCHASTIC else [42]
+                    if mode == "cito":
+                        seeds = SEEDS if kind == "abundance" else [42]
+                    for seed in seeds:
                         case = (kind, algo, mode, seed)
                         try:
-                            for result in check(args.exe, args.source, job, *case, raw):
+                            for result in check(args.exe, args.source, job, *case, raw, args.cito):
                                 print(*result, flush=True)
                                 writer.writerow(result)
                                 totals += 1
@@ -184,7 +210,7 @@ def main():
                             failures.append([*case, repr(exc)])
     print("Cases", totals, "not verified", len(failures))
     (job / "failures.json").write_text(json.dumps(failures, indent=2), encoding="utf-8")
-    if failures or not totals:
+    if failures or not totals or (args.cito and totals != 14):
         raise SystemExit(1)
 
 

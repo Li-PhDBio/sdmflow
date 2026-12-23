@@ -605,6 +605,45 @@ fn native_tune_records_inner_scores_for_all_models() {
         assert_eq!(selected[0]["n_train"], 34);
     }
     assert_eq!(metrics["GLM"]["tuning"][0]["candidates"][0]["value"], 0.25);
+    assert_eq!(metrics["GLM"]["base_settings"]["ridge"], 1.);
+    for (algo, key) in [
+        ("GLM", "/ridge"),
+        ("RF", "/tree/depth"),
+        ("SRE", "/sre_quantile"),
+        ("DNN", "/parameters/dnn_layers/0"),
+    ] {
+        for record in metrics[algo]["tuning"].as_array().unwrap() {
+            let fold = record["holdout"].as_u64().unwrap() as usize;
+            let row = if fold == 0 {
+                &metrics[algo]
+            } else {
+                &metrics[algo]["folds"][fold - 1]
+            };
+            let actual = row["effective_settings"]
+                .pointer(key)
+                .unwrap()
+                .as_f64()
+                .unwrap();
+            assert_eq!(Some(actual), record["chosen"].as_f64());
+            if fold > 0 {
+                let path = out.join(format!("folds/RUN{fold}/{algo}/metrics.json"));
+                let saved: serde_json::Value =
+                    serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+                assert_eq!(saved["effective_settings"], row["effective_settings"]);
+            }
+        }
+    }
+    let html = fs::read_to_string(out.join("report.html")).unwrap();
+    assert!(fs::read_to_string(out.join("report.md"))
+        .unwrap()
+        .contains("实际采用"));
+    assert!(html.contains("调参前") && html.contains("实际采用") && html.contains("ridge"));
+    let replay = root.join("replay");
+    execute(&cfg, &replay).unwrap();
+    assert_eq!(
+        fs::read(out.join("metrics.json")).unwrap(),
+        fs::read(replay.join("metrics.json")).unwrap()
+    );
 }
 
 #[test]

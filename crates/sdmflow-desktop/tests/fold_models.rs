@@ -699,3 +699,104 @@ fn random_forest_votes_are_traceable_before_calibration() {
     fs::write(out.join("RF_votes.csv"), "changed").unwrap();
     assert!(sdmflow_desktop::project::restore(&out).is_err());
 }
+
+#[test]
+fn dnn_recipe_is_local_and_does_not_mutate_manual_hyperparameters() {
+    let mut p = Project::default();
+    p.dnn_recipe = "cito_lower".into();
+    let network = p.options_for("DNN");
+    assert_eq!(network.parameters.dnn_activation, "selu");
+    assert_eq!(network.parameters.dnn_optimizer, "sgd");
+    assert_eq!(network.parameters.dnn_layers, [50, 50]);
+    assert!(network.parameters.torch_cpu && network.parameters.dnn_sample_sd);
+    assert_eq!(network.parameters.learning_rate, 0.001);
+    assert_eq!(network.parameters.batch_size(true, 1604), 160);
+    assert_eq!(network.parameters.batch_size(true, 1606), 161);
+    assert_eq!(network.parameters.epochs, Some(100));
+    assert_eq!(p.options_for("ANN").parameters.learning_rate, 0.01);
+    assert_eq!(p.parameters.dnn_layers, [16, 8]);
+    p.reference_options = true;
+    p.dnn_recipe = "selu_adam".into();
+    p.parameters.batch = 43;
+    let chosen = p.options_for("DNN");
+    assert_eq!(chosen.parameters.dnn_activation, "selu");
+    assert_eq!(chosen.parameters.dnn_optimizer, "adam");
+    assert_eq!(chosen.parameters.batch_size(true, 1606), 43);
+    assert_eq!(p.options_for("RF").tree.trees, 500);
+    p.dnn_recipe = "cito_default".into();
+    assert_eq!(p.options_for("DNN").parameters.learning_rate, 0.01);
+}
+
+#[test]
+fn cito_is_fixed_while_other_models_tune() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut p = job(tmp.path());
+    p.reference_options = true;
+    p.dnn_recipe = "cito_lower".into();
+    p.tune = true;
+    p.models = vec!["GLM".into(), "DNN".into()];
+    p.grid.insert("DNN".into(), vec![3., 4.]);
+    p.grid.insert("GLM".into(), vec![0.25, 0.5]);
+    p.weights = "balanced".into();
+    p.selection_dataset = "auto".into();
+    p.selection_metric = None;
+    p.member_source = "full".into();
+    p.em_by = "PA+run".into();
+    let d = p.options_for("DNN");
+    assert_eq!(d.prevalence, Some(0.5));
+    assert!(!d.tune);
+    assert!(p.options_for("GLM").tune);
+    let out = tmp.path().join("mixed");
+    execute(&p, &out).unwrap();
+    let scores = read(out.join("metrics.json"));
+    assert_eq!(scores["GLM"]["tuning"].as_array().unwrap().len(), 4);
+    assert_eq!(scores["DNN"]["tuning"], json!([]));
+    for entry in scores["DNN"]["folds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(std::iter::once(&scores["DNN"]))
+    {
+        assert_eq!(
+            entry["effective_settings"]["parameters"]["dnn_layers"],
+            json!([50, 50])
+        );
+        assert_eq!(entry["effective_settings"]["prevalence"], 0.5);
+    }
+    for file in ["ODMAP.csv", "reproduce.md", "report.md", "report.html"] {
+        assert!(
+            fs::read_to_string(out.join(file))
+                .unwrap()
+                .contains("cito_lower"),
+            "{file}"
+        );
+    }
+    p.dnn_recipe = "selu_sgd".into();
+    assert!(p.options_for("DNN").tune);
+}
+#[test]
+fn divergent_network_leaves_no_published_results() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut p = job(tmp.path());
+    p.models = vec!["DNN".into()];
+    p.dnn_recipe = "cito_default".into();
+    p.response = "abundance".into();
+    p.selection_dataset = "auto".into();
+    p.selection_metric = None;
+    p.member_source = "full".into();
+    p.em_by = "PA+run".into();
+    let input = fs::read_to_string(&p.observations)
+        .unwrap()
+        .replace("A,1,", "A,1e30,");
+    fs::write(&p.observations, &input).unwrap();
+    let dest = tmp.path().join("rejected");
+    let err = execute(&p, &dest).err().expect("divergence must fail");
+    assert!(err.to_string().contains("SDMFLOW_NET_DIVERGED"), "{err}");
+    assert!(!dest.exists());
+    assert!(fs::read_dir(tmp.path()).unwrap().all(|e| !e
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with(".partial")));
+    assert_eq!(fs::read_to_string(&p.observations).unwrap(), input);
+}

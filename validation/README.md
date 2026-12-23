@@ -151,3 +151,11 @@ check_portable.py 接收主程序路径、real_data.R 输出目录和可写工�
 3. check_binary_forest.py 依次接收基准目录、普通参考目录、Bigboss 参考目录、普通原生结果目录、Bigboss 原生结果目录。对每个样本核对 5 个折模型和一个全数据模型的投票数、分组、原始概率和参考预测。
 4. forest_stoc.R 接收 stoc_reference.R 的五类响应根目录、新输出根目录和响应名称列表 `count abundance relative ordinal multiclass`。脚本把同一份数值按 17 位有效数字写回新目录并检查读回值。运行 check_stoc.py，指定该新目录为输入，传入 `--modes profile --models RF`。最后将参考目录和原生结果目录传给 check_forest_counts.py，可再附实际运行的响应名称列表。
 5. 回归检查所有分折和全数据预测，绝对容差 1e-10。多分类与有序分类逐类别比较整数票数，要求每行合计 500 票、标签属于最高票类别，并单列并列最高时双方选择不同标签的数量。该检查不把并列处理记录为完全相同的最终类别。
+
+## 0.18.0 DNN 复核
+
+1. 使用 stoc_reference.R 产生的五类响应目录。selu_reference.R 接受新空目录，生成 selu_predictions.csv。对应 Rust 测试为 cito_selu_cpu_tracks_both_optimizers_and_automatic_batches。
+2. dnn_sensitivity.R 依次接收响应目录和新输出目录，固定同组随机种子，只调整学习率，检查相同模型矩阵。summary.csv 保留失败折。此项使用 biomod2 单次多折调用。
+3. dnn_fold_reference.R 接收响应目录、新输出目录、响应列表 count abundance relative ordinal multiclass。分折独立初始化 torch 随机种子，种子等于工程种子加折号，全数据折号为 0。
+4. 运行 `python check_stoc.py <Sdmflow.exe> <响应目录> <可写工作目录> --cito <逐折参考目录>`。程序强制执行全部七组拟合的折外与全数据检查，核验训练参数，恰好 14 项且全部通过才返回成功。不可关闭 Python 断言。
+5. check_018_projects.py 接受 0.17.0 程序、0.18.0 程序、旧版 acceptance.py 输出的单次验收目录和可写目录，检查双向兼容边界与异常退出。check_legacy_forecast.py 单独核查已有模型重放。

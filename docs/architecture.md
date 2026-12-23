@@ -1,4 +1,27 @@
-# sdmflow — 软件架构拓扑图
+# Sdmflow 桌面架构
+
+本文描述本地 0.18.0 开发中的 Rust 桌面应用。历史命令行原型单独保留在文末。
+
+## 应用边界
+
+- [sdmflow-desktop](../crates/sdmflow-desktop/src/main.rs) 提供 Win32 中文界面和同一可执行文件的批处理入口。界面把工程交给后台任务，用进度对象接收状态和取消请求。批处理入口包括数据核查、建模、重组、投影、迁移与恢复。
+- [工程管理](../crates/sdmflow-desktop/src/project.rs) 负责读取工程、验证配置、抽样、分折、候选选择、拟合调度与结果发布。当前按算法和验证折依次计算。后台运行只负责保持窗口响应。
+- [sdmflow-engine](../crates/sdmflow-engine/src/lib.rs) 提供设计矩阵、模型训练、预测、评分、校准和集成。树模型的森林、梯度提升和直方图分裂实现位于 [trees](../crates/sdmflow-engine/src/trees)。MAXENT 通过 [独立运行器](../crates/sdmflow-desktop/src/maxent_runner.rs) 使用配套组件。
+- [旧 CLI](../crates/sdmflow-cli) 保留用于历史迁移和测试。旧 CLI 中的 MAXENT 限制不适用于安装完整组件的桌面程序。R、Python 脚本承担对照验证或打包任务。软件的数据接口以 CSV、GeoTIFF 和原生 JSON 工程为主，不计划增加 RData 或 R 自定义函数运行环境。
+
+## 一次建模的数据流
+
+1. [栅格读取](../crates/sdmflow-desktop/src/lib.rs)和[坐标转换](../crates/sdmflow-desktop/src/crs.rs)确定目标网格。表格数据走 [table.rs](../crates/sdmflow-desktop/src/project/table.rs)。[数据核查](../crates/sdmflow-desktop/src/project/prepare.rs)可以独立导出样本、分折和核查报告。
+2. 外层验证折确定后，只在训练子集内比较候选参数。默认手动输入。参考参数用于配对检查，Bigboss 可选。物种专用建议参数须另用该物种数据训练和独立验证。
+3. [参数记录](../crates/sdmflow-desktop/src/project/settings.rs)保存候选入选时的设置。[归档](../crates/sdmflow-desktop/src/project/archive.rs)区分调参前参数、各折拟合和全数据拟合。命中缓存时读取原候选选择记录。
+4. 模型可重载、重组和投影。完成输出校验后，程序把临时目录重命名为最终目录。输入重定位走 [portable.rs](../crates/sdmflow-desktop/src/project/portable.rs)，仅接受与历史摘要一致的备份。
+
+## 缓存失效
+
+[build.rs](../crates/sdmflow-desktop/build.rs) 递归枚举桌面与引擎源码，并纳入构建脚本、两个包及工作区清单和锁文件。应用将路径、内容、工程配置、输入摘要和版本号共同用于续跑缓存键。旧缓存不会被自动覆盖。该策略偏保守，界面代码变化也会让训练缓存失效。
+
+<details>
+<summary>旧 CLI 原型架构，仅供追溯</summary>
 
 ## 1. 整体架构（分层视图）
 
@@ -526,3 +549,5 @@ sdmflow (Rust)
               │ /clean  → Cleaned
               └──────────────────────────
 ```
+
+</details>

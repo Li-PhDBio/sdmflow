@@ -1,16 +1,22 @@
 # Sdmflow
 
-**Windows x64 · 中文桌面工作台 · 0.17.0 开发版**
+**Windows x64 · 中文桌面工作台 · 0.18.0 开发版**
 
 Sdmflow 用于物种分布建模（Species Distribution Modelling，SDM）。从单物种观测表出发，可以先检查采样与交叉验证分组，再训练和比较模型，最后把同一组模型投影到不同环境情景，查看适生区的新增、丧失与稳定区域。
 
 [使用说明](docs/desktop.md) · [逐版更新记录](CHANGELOG.md) · [验证结果与已知差异](docs/compatibility.md) · [biomod2 接口清单](docs/biomod2-interfaces.md)
 
-## 运行软件
+## 0.18.0 更新
 
-[下载 0.17.0 Windows x64 安装包](https://github.com/Li-PhDBio/sdmflow/releases/download/v0.17.0/Sdmflow-0.17.0-Windows-x64-Setup.exe) · [查看 0.17.0 发布说明与校验值](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.17.0) · [所有版本](https://github.com/Li-PhDBio/sdmflow/releases)
+DNN 支持 Rust 原生 SELU、SGD 与 Adam。选择固定 cito 方案时使用两层各 50 个单元，跳过 DNN 宽度搜索。其他模型可以独立调参。新建工程默认手动设置，Bigboss 暂未设置。各折与全数据结果分别展示实际采用的参数。
 
-**已有安装包**　核对[安装器 SHA-256](docs/compatibility.md)，运行 `Sdmflow-0.17.0-Windows-x64-Setup.exe`，选择一个空目录。安装完成后启动 `Sdmflow.exe`。这个开发版尚未签名。
+本次只对照五种非二元响应，二元 DNN 的 cito 预设没有参考对照。0.17.0 打不开 0.18.0 保存的工程，请保留旧工程。见[验证记录](docs/compatibility.md)。
+
+## 已发布版本
+
+[下载 0.18.0 Windows x64 安装包](https://github.com/Li-PhDBio/sdmflow/releases/download/v0.18.0/Sdmflow-0.18.0-Windows-x64-Setup.exe) · [查看 0.18.0 发布说明与校验值](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.18.0) · [所有版本](https://github.com/Li-PhDBio/sdmflow/releases)
+
+**已有安装包**　核对[安装器 SHA-256](docs/compatibility.md)，运行 `Sdmflow-0.18.0-Windows-x64-Setup.exe`，选择一个空目录。安装完成后启动 `Sdmflow.exe`。这个开发版尚未签名。
 
 **从 GitHub 获取源码**　[版本标签](https://github.com/Li-PhDBio/sdmflow/tags)提供各版源码。GitHub 的 Source code 压缩包不含 Windows 安装器。`install.bat` 只会启动本地已有的 `artifacts\Sdmflow-Setup.exe`。自行编译请看下方的[源码构建](#源码构建)。
 
@@ -46,15 +52,13 @@ Example_species,102.78,24.53,1
 ### 3. 核查、训练和查看结果
 
 1. 打开 **采样与数据核查**，选择 **仅核查并导出分折**。检查每折样本数和类别构成。同一地点有多期记录时，可用自定义折表让同一地点始终落在同一折。
-2. 选择模型和验证方法。初次使用二元数据时，可先用 GLM 和 SRE 跑通流程。需要对照 biomod2 时，在 **高级 → 参数预设与校准** 选择参考参数或 Bigboss。
+2. 选择模型和验证方法。初次使用二元数据时，可先用 GLM 和 SRE 跑通流程。需要对照 biomod2 时，在 **高级 → 参数预设与校准** 选择参考参数。
 3. 点击 **开始建模 / 续跑**。结果写入观测表旁的 `Sdmflow-时间戳` 目录。打开 **查看报告与图表** 检查折外表现，再查看地图与像元值。
 4. 需要在新环境上预测时，使用 **加载模型投影** 打开已保存的 `models.json`。迁移到另一台电脑前，可导出包含原始数据的工程副本。
 
-### 0.17.0 的参数与续跑注意事项
+### 参数选择与复现
 
-- **新工程默认手动输入参数**。参考预设适用于与 biomod2 做同条件比较。Bigboss 是可选的特定配置，尚未针对你的物种和研究区域优化。选择参数时应使用目标物种的训练数据，并保留独立验证数据。
-- **内层调参后请读取 `metrics.json` 的 `tuning`**。本版的 `effective_settings` 保存调参前设置。`holdout` 为 0 的记录对应全数据拟合，其 `chosen` 为实际选中的值。其他编号对应各外折。
-- **自行编译时注意缓存**。同版本号下若只修改了 `forest.rs`、`gbm.rs` 或 `histogram.rs`，旧缓存可能仍会被复用。请在新的数据工作目录中重新拟合，保留旧结果以便对照。
+默认手动设置。固定 cito 方案只跳过 DNN 的宽度搜索，其他模型仍可调参。查看 `metrics.json` 的 `base_settings` 与 `effective_settings` 可以区分搜索前和实际采用的参数。旧版 0.17.0 的实际选中值请查看 `tuning` 中的 `chosen`。
 
 ## 模型与结果
 
@@ -69,7 +73,11 @@ Example_species,102.78,24.53,1
 | 如何复核数据来源、重载和复现结果？ | `project.json`、`models.json`、`audit.json`、`reproduce.md` |
 | 如何离线查看图表或整理方法记录？ | `report.html`、`report.md`、`ODMAP.csv` |
 
-## 0.17.0 的验证范围
+## 0.18.0 的验证范围
+
+在 DataSTOC 上，低学习率 cito 方案的 14 项非二元对照均达到原验收门槛。分类预测逐行一致，数值预测仍存在差异。各项结果及学习率敏感性试验见[兼容性文档](docs/compatibility.md)。
+
+### 0.17.0 的随机森林对照
 
 本项目以 [biomod2 4.3-4-9](https://github.com/biomodhub/biomod2/tree/47ce9f2d88b6c392a34381ed2dbed3cec79f86a6) 为对照。0.17.0 重点修正了参考随机森林的抽样、分裂和投票。在输入值、顺序、权重和分折相同的条件下，安装版得到以下结果。
 
@@ -88,10 +96,11 @@ Example_species,102.78,24.53,1
 [逐版更新记录](CHANGELOG.md)列出每个版本的功能变化、复现注意事项、原始提交和代码差异。旧原型的模拟输出不得用于研究分析。
 
 <details>
-<summary>展开查看 0.2.0 至 0.17.0 的全部 19 个版本</summary>
+<summary>展开查看 0.2.0 至 0.18.0 的全部 20 个版本</summary>
 
 | 源码 | 主要变化 | 代码对比 | 发布说明与安装包 |
 |---|---|---|---|
+| [v0.18.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.18.0) | DNN 训练、实际参数报告与缓存校验 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/v0.17.0...v0.18.0) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.18.0) |
 | [v0.17.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.17.0) | 参考随机森林与逐样本投票表 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/513aca63cf26c3fbab7d0a769dd30bc1a02457fb...5d91e4a85f5b87267966b9c26e25a245ba251725) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.17.0) |
 | [v0.16.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.16.0) | Bigboss 预设与 GBM 内部选树 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/75c0f2f34a89ee501e4d305d583984015ce2d9b6...513aca63cf26c3fbab7d0a769dd30bc1a02457fb) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.16.0) |
 | [v0.15.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.15.0) | 丢失输入的重新定位 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/993cb5c10b17948d6cedd916dd24ddd5f567ae70...75c0f2f34a89ee501e4d305d583984015ce2d9b6) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.15.0) |

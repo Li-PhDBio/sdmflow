@@ -819,3 +819,55 @@ fn binary_cta_returns_probabilities_of_the_cross_validated_subtree() {
         assert!((fit.predict(x) - expected).abs() < 1e-12);
     }
 }
+
+#[test]
+fn cito_selu_cpu_tracks_both_optimizers_and_automatic_batches() {
+    use sdmflow_engine::{
+        model_trait::TrainingData, models::Fitted, options::Parameters, trees::TreeOptions,
+    };
+    let d = TrainingData {
+        features: (1..=103)
+            .map(|i| {
+                let x = i as f64;
+                vec![x.sin(), x.cos(), x / 103.]
+            })
+            .collect(),
+        labels: (1..=103).map(|i| (i % 3) as f64).collect(),
+        weights: None,
+        variable_names: vec!["a".into(), "b".into(), "v".into()],
+        fold_ids: None,
+    };
+    let points = include_str!("../../../validation/fixtures/selu_predictions.csv");
+    let mut count = 0;
+    for optimizer in ["sgd", "adam"] {
+        for epoch in [1, 3, 10] {
+            let params: Parameters = serde_json::from_value(serde_json::json!({
+                "regression_loss":"mse","torch_cpu":true,"decay":0.,"epochs":epoch,
+                "dnn_activation":"selu","dnn_optimizer":optimizer,"dnn_auto_batch":true,
+                "dnn_sample_sd":true,"learning_rate":0.001
+            }))
+            .unwrap();
+            let model =
+                Fitted::other_options("DNN", &d, "count", 0., &TreeOptions::default(), 42, &params)
+                    .unwrap();
+            let reload: Fitted =
+                serde_json::from_slice(&serde_json::to_vec(&model).unwrap()).unwrap();
+            for row in points.lines().skip(1) {
+                let fields: Vec<_> = row.split(',').collect();
+                if fields[0] != optimizer || fields[1] != epoch.to_string() {
+                    continue;
+                }
+                let i = fields[2].parse::<usize>().unwrap() - 1;
+                let expected = fields[3].parse::<f64>().unwrap().max(0.);
+                let actual = model.predict(&d.features[i]);
+                assert_eq!(actual, reload.predict(&d.features[i]));
+                assert!(
+                    (actual - expected).abs() < 1e-5,
+                    "{optimizer} epoch={epoch} row={i}, {actual} vs {expected}"
+                );
+                count += 1;
+            }
+        }
+    }
+    assert_eq!(count, 618);
+}

@@ -190,6 +190,7 @@ pub(super) fn write_all(
         );
     }
     doc.push_str("</div><small>线段表示全距，色带表示四分位区间，竖线为中位数，橙点和数字为均值。单折仅显示该折数值。</small></section>");
+    doc.push_str(&super::settings::tuning_table(fit, true));
     doc.push_str("<details><summary>已拟合模型与逐折预测</summary><p>查看各次训练所用的样本量、模型文件及预测值。全数据拟合使用同一个模型包。校准系数和阈值可在 <a href=\"fitted_models.csv\">模型清单</a> 中核查。</p>");
     if p.scale_models {
         doc.push_str("<p>Probit 校准仅使用对应训练集的预测和观测值。SRE 不作校准。</p>");
@@ -206,8 +207,13 @@ pub(super) fn write_all(
     {
         doc.push_str(r#"<p>回归森林采用参考抽样。响应相同的节点可能出现零增益分裂。<a href="metrics.json">核对各折 forest.boundary_repairs 记录的边界调整次数</a>。</p>"#);
     }
+    if names.iter().any(|n| n == "DNN") {
+        let chosen = p.options_for("DNN");
+        let net = &chosen.parameters;
+        doc.push_str(&format!(r#"<p>DNN 隐层激活 {}，优化器 {}，学习率 {}。各折的批大小、轮数和种子见 <a href="metrics.json">dnn_training</a>。</p>"#,esc(&net.dnn_activation),esc(&net.dnn_optimizer),net.learning_rate));
+    }
     if p.bigboss_options {
-        doc.push_str("<p>已启用 Bigboss 参数映射。查看 <a href=\"metrics.json\">各模型的参数来源与 GBM 内层选树记录</a>。未映射的算法沿用手动参数。</p>");
+        doc.push_str("<p>已沿用旧工程的 Bigboss 参数映射。查看 <a href=\"metrics.json\">各模型的参数来源与 GBM 内层选树记录</a>。未映射的算法沿用手动参数。</p>");
     }
     if p.reference_options {
         doc.push_str("<p>已启用按算法设置的参考参数。查看 <a href=\"metrics.json\">参数与调参记录</a> 了解各模型的设置。</p>");

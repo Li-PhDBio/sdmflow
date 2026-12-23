@@ -8,6 +8,7 @@ mod groups;
 mod partitions;
 mod portable;
 mod prepare;
+mod settings;
 pub use portable::{export_portable, recover_portable};
 pub use prepare::{prepare, Preparation};
 mod splits;
@@ -82,6 +83,7 @@ pub struct Project {
     pub prevalence: Option<f64>,
     pub scale_models: bool,
     pub reference_options: bool,
+    pub dnn_recipe: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bigboss_options: bool,
     pub cutoff: f64,
@@ -155,6 +157,7 @@ impl Default for Project {
             prevalence: None,
             scale_models: false,
             reference_options: false,
+            dnn_recipe: "inherit".into(),
             bigboss_options: false,
             cutoff: 0.5,
             auto_threshold: false,
@@ -186,7 +189,45 @@ impl Project {
     pub fn options_for(&self, algo: &str) -> Self {
         let mut q = self.clone();
         let boss = self.uses_bigboss(algo);
-        if self.reference_options || boss {
+        if (self.reference_options || boss) && q.binary() && q.weights == "balanced" {
+            q.prevalence = Some(q.prevalence.unwrap_or(0.5));
+        }
+        if algo == "DNN" && self.dnn_recipe != "inherit" {
+            let p = &mut q.parameters;
+            p.dnn_activation = if self.dnn_recipe == "tanh_sgd" {
+                "tanh"
+            } else {
+                "selu"
+            }
+            .into();
+            p.dnn_optimizer = if self.dnn_recipe == "selu_adam" {
+                "adam"
+            } else {
+                "sgd"
+            }
+            .into();
+            if matches!(self.dnn_recipe.as_str(), "cito_default" | "cito_lower") {
+                q.tune = false;
+                p.dnn_layers = vec![50, 50];
+                p.torch_cpu = true;
+                p.dnn_auto_batch = true;
+                p.dnn_sample_sd = true;
+                p.epochs = Some(100);
+                p.learning_rate = if self.dnn_recipe == "cito_lower" {
+                    0.001
+                } else {
+                    0.01
+                };
+                p.decay = 0.;
+                p.regression_loss = "mse".into();
+            }
+        } else if self.reference_options || boss {
+            if algo == "DNN" {
+                q.parameters.dnn_activation = "tanh".into();
+                q.parameters.dnn_optimizer = "adam".into();
+                q.parameters.dnn_auto_batch = false;
+                q.parameters.dnn_sample_sd = false;
+            }
             match algo {
                 "GLM" => {
                     q.formula = "quadratic".into();
@@ -277,9 +318,6 @@ impl Project {
             }
             if q.response == "ordinal" && matches!(algo, "GLM" | "GAM") {
                 q.parameters.ordinal_method = "link".into();
-            }
-            if q.binary() && q.weights == "balanced" {
-                q.prevalence = Some(q.prevalence.unwrap_or(0.5));
             }
         }
         q
@@ -380,6 +418,12 @@ impl Project {
         self.validate_for(false)
     }
     fn validate_for(&self, preparing: bool) -> Result<()> {
+        if !matches!(
+            self.dnn_recipe.as_str(),
+            "inherit" | "cito_default" | "cito_lower" | "selu_adam" | "selu_sgd" | "tanh_sgd"
+        ) {
+            return Err("SDMFLOW_DNN_RECIPE: 无效的 DNN 训练方式".into());
+        }
         if self.reference_options && self.bigboss_options {
             return Err("SDMFLOW_OPTION_STRATEGY: 参考参数和 Bigboss 只能选一项".into());
         }
@@ -1440,7 +1484,7 @@ fn build(
         let calibration = &details["calibration"];
         report.insert(
             algo.clone(),
-            json!({"class_weights":details["class_weights"],"effective_settings":{"strategy":if p.uses_bigboss(algo){"bigboss"}else if p.reference_options{"reference"}else{"manual"},"sre_quantile":p.sre_quantile,"tree":p.tree,"formula":p.formula,"ridge":p.ridge,"parameters":p.parameters,"prevalence":p.prevalence},"forest":details["forest"],"gbm_selection":details["gbm_selection"],"scaling":details["scaling"],"tuning":tuning,"folds":validation,"out_of_fold":pooled,"calibration":calibration,"evaluation":details["evaluation"],"selection":details["selection"],"training_optima":details["training_optima"]}),
+            json!({"class_weights":details["class_weights"],"base_settings":settings::snapshot(p,algo),"effective_settings":details["effective_settings"],"dnn_training":details["dnn_training"],"forest":details["forest"],"gbm_selection":details["gbm_selection"],"scaling":details["scaling"],"tuning":tuning,"folds":validation,"out_of_fold":pooled,"calibration":calibration,"evaluation":details["evaluation"],"selection":details["selection"],"training_optima":details["training_optima"]}),
         );
         fits.push(fit);
         oof.push(held);
@@ -2147,43 +2191,17 @@ struct Cache {
     path: PathBuf,
     key: String,
 }
+const CACHE_INPUTS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/cache_inputs.rs"));
 impl Cache {
     fn new(out: &Path, p: &Project, hashes: &BTreeMap<PathBuf, String>) -> Result<Self> {
         let mut digest = Sha256::new();
         digest.update(serde_json::to_vec(&(p, hashes))?);
         digest.update(env!("CARGO_PKG_VERSION").as_bytes());
-        for code in [
-            include_bytes!("project.rs").as_slice(),
-            include_bytes!("project/archive.rs").as_slice(),
-            include_bytes!("project/splits.rs").as_slice(),
-            include_bytes!("project/blends.rs").as_slice(),
-            include_bytes!("../../sdmflow-engine/src/selection.rs").as_slice(),
-            include_bytes!("../../sdmflow-engine/src/calibration.rs").as_slice(),
-            include_bytes!("project/table.rs").as_slice(),
-            include_bytes!("project/background.rs").as_slice(),
-            include_bytes!("project/prepare.rs").as_slice(),
-            include_bytes!("../../sdmflow-engine/src/background.rs").as_slice(),
-            include_bytes!("project/partitions.rs").as_slice(),
-            include_bytes!("lib.rs").as_slice(),
-            include_bytes!("crs.rs").as_slice(),
-            include_bytes!("../../sdmflow-engine/src/models.rs").as_slice(),
-            include_bytes!("../../sdmflow-engine/src/model_glm.rs").as_slice(),
-            include_bytes!("../../sdmflow-engine/src/trees.rs").as_slice(),
-            include_bytes!("../../sdmflow-engine/src/trees/poisson.rs").as_slice(),
-            include_bytes!("../../sdmflow-engine/src/sampling.rs").as_slice(),
-            include_bytes!("../../sdmflow-engine/src/design.rs").as_slice(),
-            include_bytes!("../../sdmflow-engine/src/outcomes.rs").as_slice(),
-            include_bytes!("../../sdmflow-engine/src/options.rs").as_slice(),
-            include_bytes!("../../sdmflow-engine/src/splines.rs").as_slice(),
-            include_bytes!("../../sdmflow-engine/src/splines/categories.rs").as_slice(),
-            include_bytes!("../../sdmflow-engine/src/entropy.rs").as_slice(),
-            include_bytes!("../../sdmflow-engine/src/net.rs").as_slice(),
-            include_bytes!("../../sdmflow-engine/src/maxent.rs").as_slice(),
-            include_bytes!("maxent_runner.rs").as_slice(),
-            include_bytes!("../../sdmflow-engine/src/evaluation.rs").as_slice(),
-            include_bytes!("../../../Cargo.lock").as_slice(),
-        ] {
-            digest.update(code)
+        for &(path, code) in CACHE_INPUTS {
+            digest.update((path.len() as u64).to_le_bytes());
+            digest.update(path.as_bytes());
+            digest.update((code.len() as u64).to_le_bytes());
+            digest.update(code);
         }
         let key = format!("{:x}", digest.finalize());
         let folder = out.parent().ok_or("输出路径无效")?.join(".sdmflow-cache");
@@ -2218,6 +2236,7 @@ fn analysis(
     curve.write_record(["model", "variable", "value", "prediction"])?;
     let mut report = String::from("# Sdmflow 建模记录\n\n");
     report.push_str(&format!("{} 个有效样本，{} 个环境变量。交叉验证使用 {}。集成方法为 {}。请按响应类型解释预测结果。\n\n",samples.len(),model.variables.len(),p.cv,p.ensemble));
+    report.push_str(&settings::tuning_table(trained, false));
     let (key1, key2) = p.keys();
     report.push_str(&format!(
         "| 模型 | 折外 {key1} | 折外 {key2} | 纳入集成 |\n|---|---:|---:|---|\n"
@@ -2489,9 +2508,10 @@ fn calibrate(
     }
     let (chosen, mut config) = best.ok_or("内层候选模型全部失败")?;
     config.seed = p.seed;
+    let applied = settings::snapshot(&config, algo);
     Ok((
         config,
-        json!({"holdout":excluded,"n_train":inner.len(),"folds":k,"metric":p.tuning_metric.as_deref().unwrap_or(p.keys().0),"candidates":candidates,"chosen":chosen}),
+        json!({"holdout":excluded,"n_train":inner.len(),"folds":k,"metric":p.tuning_metric.as_deref().unwrap_or(p.keys().0),"candidates":candidates,"chosen":chosen,"effective_settings":applied}),
     ))
 }
 
@@ -2815,4 +2835,27 @@ pub fn reassemble(
     progress.check()?;
     fs::rename(temp.path(), out)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod cache_coverage {
+    #[test]
+    fn nested_tree_sources_are_part_of_the_cache_key() {
+        for name in ["forest.rs", "gbm.rs", "histogram.rs", "poisson.rs"] {
+            let suffix = format!("sdmflow-engine/src/trees/{name}");
+            let (_, bytes) = super::CACHE_INPUTS
+                .iter()
+                .find(|(path, _)| path.ends_with(&suffix))
+                .expect("missing tree source");
+            assert_eq!(
+                *bytes,
+                std::fs::read(
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("..")
+                        .join(suffix)
+                )
+                .unwrap()
+            );
+        }
+    }
 }

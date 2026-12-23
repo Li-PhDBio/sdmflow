@@ -190,11 +190,18 @@ pub(super) fn protocol(
                 .into(),
         );
     }
+    let dnn = if p.models.iter().any(|name| name == "DNN") {
+        let chosen = p.options_for("DNN");
+        let net = &chosen.parameters;
+        format!("DNN recipe={}, activation={}, optimizer={}, layers={:?}, lr={}, epochs={}, batch={}, tune_width={}",p.dnn_recipe,net.dnn_activation,net.dnn_optimizer,net.dnn_layers,net.learning_rate,net.epochs.map_or("auto".into(),|n|n.to_string()),if net.dnn_auto_batch{"10% train".into()}else{net.batch.to_string()},chosen.tune)
+    } else {
+        String::new()
+    };
     set(
         61,
         format!(
-            "seed={}, weights={}, inner_cv={}, reference_options={}, bigboss_options={}, scale_models={}, project.json, fitted_models.csv",
-            p.seed, p.weights, p.tune,p.reference_options,p.bigboss_options,p.scale_models
+            "seed={}, weights={}, inner_cv={}, reference_options={}, bigboss_options={}, scale_models={}{} project.json, fitted_models.csv",
+            p.seed, p.weights, p.tune,p.reference_options,p.bigboss_options,p.scale_models,if dnn.is_empty(){",".into()}else{format!(", {dnn},")}
         ),
     );
     set(
@@ -289,6 +296,11 @@ pub(super) fn protocol(
         p.seed,
         techniques
     );
+    if !dnn.is_empty() {
+        recipe.push_str(&format!(
+            "{dnn}\n\n每折实际参数见 metrics.json 的 dnn_training 和 effective_settings。\n\n"
+        ));
+    }
     recipe.push_str("打开结果目录里的 project.json 并确认源文件未发生变化。在软件中选择新的输出位置或从命令行以新的空目录名执行以下命令。\n\n");
     recipe.push_str("    Sdmflow.exe --project \"project.json\" \"replication\"\n\n");
     recipe.push_str("输入摘要记录在 audit.json。每次拟合的训练和留出记录可从 folds 目录独立复查。表格数据的原始记录序号从表头下一条开始。模型参数和分组清单分别见 models.json 和 catalog.json。\n\nODMAP 表格采用 Zurell 等人提出的[物种分布模型报告规范](https://doi.org/10.1111/ecog.04960)，字段顺序与 biomod2 4.3-4-9 的 ODMAP 数据对象一致。未提供的研究信息没有自动推断。\n");

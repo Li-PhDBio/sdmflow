@@ -14,6 +14,8 @@ pub struct Network {
     layers: Vec<Dense>,
     #[serde(default)]
     linear: bool,
+    #[serde(default)]
+    selu: bool,
 }
 pub(crate) fn softmax(scores: &mut [f64]) {
     let largest = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -44,14 +46,22 @@ fn rng(seed: &mut u64) -> u64 {
     *seed ^= *seed << 17;
     *seed
 }
+const SELU_SCALE: f64 = 1.0507009873554805;
+const SELU_NEG: f64 = 1.7580993408473766;
 impl Dense {
-    fn apply(&self, values: &[f64], next: &mut [f64], last: bool, linear: bool) {
+    fn apply(&self, values: &[f64], next: &mut [f64], last: bool, linear: bool, selu: bool) {
         for (row, y) in self.coefficients.chunks_exact(self.inputs + 1).zip(next) {
             let z = row[0] + row[1..].iter().zip(values).map(|(a, b)| a * b).sum::<f64>();
             *y = if last && linear {
                 z
             } else if last {
                 1. / (1. + (-z).exp())
+            } else if selu {
+                if z > 0. {
+                    SELU_SCALE * z
+                } else {
+                    SELU_NEG * z.exp_m1()
+                }
             } else {
                 z.tanh()
             };
@@ -77,6 +87,7 @@ impl Network {
                 &mut right[0],
                 i + 1 == self.layers.len(),
                 self.linear || layer.units > 1,
+                self.selu,
             );
         }
         let final_layer = &mut states[self.layers.len()];
@@ -157,8 +168,20 @@ impl Network {
                 coefficients,
             });
         }
+        let mut scale = Standard::learn(&data.features)?;
+        if deep && params.dnn_sample_sd {
+            if n < 2 {
+                return Err("SDMFLOW_DNN_SAMPLE_SIZE".into());
+            }
+            let adjust = (n as f64 / (n - 1) as f64).sqrt();
+            for sd in &mut scale.sd {
+                *sd *= adjust;
+            }
+        }
+        let sgd = deep && params.dnn_optimizer == "sgd";
         let mut model = Self {
-            scale: Standard::learn(&data.features)?,
+            selu: deep && params.dnn_activation == "selu",
+            scale,
             layers,
             linear,
         };
@@ -174,7 +197,7 @@ impl Network {
         let mut order = (0..n).collect::<Vec<_>>();
         let mut step = 0i32;
         let iter = params.epochs.unwrap_or(if n < 300 { 250 } else { 80 });
-        for _ in 0..iter {
+        for epoch in 0..iter {
             if let Some(rng) = &mut tensor {
                 rng.permutation(&mut order);
             } else {
@@ -182,7 +205,7 @@ impl Network {
                     order.swap(i, rng(&mut seed) as usize % (i + 1));
                 }
             }
-            for batch in order.chunks(params.batch) {
+            for batch in order.chunks(params.batch_size(deep, n)) {
                 step += 1;
                 for row in &mut grad {
                     row.fill(0.);
@@ -190,6 +213,13 @@ impl Network {
                 let mut total = 0.;
                 for &idx in batch {
                     let pred = model.pass(&data.features[idx], &mut state);
+                    if !pred.is_finite()
+                        || (linear
+                            && params.torch_cpu
+                            && (pred - data.labels[idx]).abs() > (f32::MAX as f64).sqrt())
+                    {
+                        return Err(format!("SDMFLOW_NET_DIVERGED: 第 {} 轮预测或损失超出数值范围，请降低学习率或检查响应值",epoch+1));
+                    }
                     let weight = data.weights.as_ref().map_or(1., |w| w[idx]);
                     total += weight;
                     let last = model.layers.len();
@@ -218,7 +248,15 @@ impl Network {
                         }
                         if layer_id > 0 {
                             for (d, &y) in previous.iter_mut().zip(values) {
-                                *d *= 1. - y * y
+                                *d *= if model.selu {
+                                    if y > 0. {
+                                        SELU_SCALE
+                                    } else {
+                                        y + SELU_NEG
+                                    }
+                                } else {
+                                    1. - y * y
+                                }
                             }
                         }
                     }
@@ -238,11 +276,23 @@ impl Network {
                             params.decay
                         };
                         let g = grad[i][j] / total * if linear { 2. } else { 1. } + decay * *param;
-                        first[i][j] = 0.9 * first[i][j] + 0.1 * g;
-                        second[i][j] = 0.999 * second[i][j] + 0.001 * g * g;
-                        *param -= rate * first[i][j] / (second[i][j].sqrt() + eps);
-                        if !param.is_finite() {
-                            return Err("SDMFLOW_NET_DIVERGED".into());
+                        if !g.is_finite() || (!sgd && !(g * g).is_finite()) {
+                            return Err(format!(
+                                "SDMFLOW_NET_DIVERGED: 第 {} 轮梯度非有限，请降低学习率",
+                                epoch + 1
+                            ));
+                        }
+                        if sgd {
+                            *param -= params.learning_rate * g;
+                        } else {
+                            first[i][j] = 0.9 * first[i][j] + 0.1 * g;
+                            second[i][j] = 0.999 * second[i][j] + 0.001 * g * g;
+                            *param -= rate * first[i][j] / (second[i][j].sqrt() + eps);
+                        }
+                        if !param.is_finite()
+                            || (deep && params.torch_cpu && param.abs() > f32::MAX as f64)
+                        {
+                            return Err(format!("SDMFLOW_NET_DIVERGED: 第 {} 轮更新失败，请降低学习率或检查响应值范围",epoch+1));
                         }
                     }
                 }
