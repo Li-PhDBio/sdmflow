@@ -8,6 +8,8 @@ Sdmflow 用于物种分布建模（Species Distribution Modelling，SDM）。从
 
 ## 运行软件
 
+[下载 0.17.0 Windows x64 安装包](https://github.com/Li-PhDBio/sdmflow/releases/download/v0.17.0/Sdmflow-0.17.0-Windows-x64-Setup.exe) · [查看 0.17.0 发布说明与校验值](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.17.0) · [所有版本](https://github.com/Li-PhDBio/sdmflow/releases)
+
 **已有安装包**　核对[安装器 SHA-256](docs/compatibility.md)，运行 `Sdmflow-0.17.0-Windows-x64-Setup.exe`，选择一个空目录。安装完成后启动 `Sdmflow.exe`。这个开发版尚未签名。
 
 **从 GitHub 获取源码**　[版本标签](https://github.com/Li-PhDBio/sdmflow/tags)提供各版源码。GitHub 的 Source code 压缩包不含 Windows 安装器。`install.bat` 只会启动本地已有的 `artifacts\Sdmflow-Setup.exe`。自行编译请看下方的[源码构建](#源码构建)。
@@ -48,6 +50,12 @@ Example_species,102.78,24.53,1
 3. 点击 **开始建模 / 续跑**。结果写入观测表旁的 `Sdmflow-时间戳` 目录。打开 **查看报告与图表** 检查折外表现，再查看地图与像元值。
 4. 需要在新环境上预测时，使用 **加载模型投影** 打开已保存的 `models.json`。迁移到另一台电脑前，可导出包含原始数据的工程副本。
 
+### 0.17.0 的参数与续跑注意事项
+
+- **新工程默认手动输入参数**。参考预设适用于与 biomod2 做同条件比较。Bigboss 是可选的特定配置，尚未针对你的物种和研究区域优化。选择参数时应使用目标物种的训练数据，并保留独立验证数据。
+- **内层调参后请读取 `metrics.json` 的 `tuning`**。本版的 `effective_settings` 保存调参前设置。`holdout` 为 0 的记录对应全数据拟合，其 `chosen` 为实际选中的值。其他编号对应各外折。
+- **自行编译时注意缓存**。同版本号下若只修改了 `forest.rs`、`gbm.rs` 或 `histogram.rs`，旧缓存可能仍会被复用。请在新的数据工作目录中重新拟合，保留旧结果以便对照。
+
 ## 模型与结果
 
 二元数据支持 14 种算法，包括 GLM、GAM、CTA、RF、RFd、GBM、XGBOOST、MARS、FDA、SRE、ANN、DNN、MAXNET 和 MAXENT。其他响应类型各有适用的模型集合，详见[响应数据和算法](docs/desktop.md#响应数据和算法)。
@@ -82,27 +90,27 @@ Example_species,102.78,24.53,1
 <details>
 <summary>展开查看 0.2.0 至 0.17.0 的全部 19 个版本</summary>
 
-| 源码 | 主要变化 | 代码对比 |
-|---|---|---|
-| [v0.17.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.17.0) | 参考随机森林与逐样本投票表 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/513aca63cf26c3fbab7d0a769dd30bc1a02457fb...5d91e4a85f5b87267966b9c26e25a245ba251725) |
-| [v0.16.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.16.0) | Bigboss 预设与 GBM 内部选树 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/75c0f2f34a89ee501e4d305d583984015ce2d9b6...513aca63cf26c3fbab7d0a769dd30bc1a02457fb) |
-| [v0.15.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.15.0) | 丢失输入的重新定位 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/993cb5c10b17948d6cedd916dd24ddd5f567ae70...75c0f2f34a89ee501e4d305d583984015ce2d9b6) |
-| [v0.14.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.14.0) | 非二元交叉验证与六物种投影 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/de189b56583679a22d67cb884a0e14158f98ac07...993cb5c10b17948d6cedd916dd24ddd5f567ae70) |
-| [v0.13.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.13.0) | 分类栅格多层优先掩膜 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/1c0c9e80d4c6cf19c0c26eea7d0d86bb6945b6fc...de189b56583679a22d67cb884a0e14158f98ac07) |
-| [v0.12.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.12.0) | 跨越 180° 的网格与全球经度换算 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/6bb22e9c483e7118e281ba1fea985ec7de5b1008...1c0c9e80d4c6cf19c0c26eea7d0d86bb6945b6fc) |
-| [v0.11.1](https://github.com/Li-PhDBio/sdmflow/tree/v0.11.1) | 独立输出网格模板 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/fdcc6c00b5858eba95e96f997376d967d1206dd1...6bb22e9c483e7118e281ba1fea985ec7de5b1008) |
-| [v0.11.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.11.0) | 投影坐标栅格输入 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/41c47f07dd367dceccecd8be2c38492067c55513...fdcc6c00b5858eba95e96f997376d967d1206dd1) |
-| [v0.10.1](https://github.com/Li-PhDBio/sdmflow/tree/v0.10.1) | 可迁移工程 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/085f9b05c485cbefe5b9ad9d4c8d709ecbbc818f...41c47f07dd367dceccecd8be2c38492067c55513) |
-| [v0.10.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.10.0) | 拟合前数据核查与背景抽样 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/a1401d5889e21ead0585cf53e79a71ae93086a5a...085f9b05c485cbefe5b9ad9d4c8d709ecbbc818f) |
-| [v0.9.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.9.0) | 参考参数与折内预测校准 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/d3b4fae235b896bf706536aaf39c35e7d0c613a0...a1401d5889e21ead0585cf53e79a71ae93086a5a) |
-| [v0.8.1](https://github.com/Li-PhDBio/sdmflow/tree/v0.8.1) | 复现二元随机分折 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/da7d797e10018c24712ebfe8641ca7b4a51aaea5...d3b4fae235b896bf706536aaf39c35e7d0c613a0) |
-| [v0.8.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.8.0) | 折模型归档与交互式地图 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/d9fa659413f5a6f39e49e91ca493e8f2ad92906d...da7d797e10018c24712ebfe8641ca7b4a51aaea5) |
-| [v0.7.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.7.0) | 显式重采样与有序等级变化 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/ea8ea5b755404d661e5e1ba3b8ffef252b2fcfc5...d9fa659413f5a6f39e49e91ca493e8f2ad92906d) |
-| [v0.6.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.6.0) | 表格建模、独立评估与分组集成 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/0c8daefd37c5fe9e9d96469cde372a5539f6b5c7...ea8ea5b755404d661e5e1ba3b8ffef252b2fcfc5) |
-| [v0.5.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.5.0) | 六类响应与训练集内调参 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/61f0a929609744447f7e710e583dcd343d580897...0c8daefd37c5fe9e9d96469cde372a5539f6b5c7) |
-| [v0.4.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.4.0) | 扩展算法与离线 Maxent 组件 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/d115fc1b9cf2a8b056d4f33603579f3abc26d443...61f0a929609744447f7e710e583dcd343d580897) |
-| [v0.3.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.3.0) | 多模型工程与情景比较 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/c166b61e4aebf6d4bd5020c7da699e8e17eeff56...d115fc1b9cf2a8b056d4f33603579f3abc26d443) |
-| [v0.2.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.2.0) | 首个独立 Windows 桌面预览版 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/f401295125602393a149bb9b7df734032aa42cd4...c166b61e4aebf6d4bd5020c7da699e8e17eeff56) |
+| 源码 | 主要变化 | 代码对比 | 发布说明与安装包 |
+|---|---|---|---|
+| [v0.17.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.17.0) | 参考随机森林与逐样本投票表 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/513aca63cf26c3fbab7d0a769dd30bc1a02457fb...5d91e4a85f5b87267966b9c26e25a245ba251725) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.17.0) |
+| [v0.16.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.16.0) | Bigboss 预设与 GBM 内部选树 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/75c0f2f34a89ee501e4d305d583984015ce2d9b6...513aca63cf26c3fbab7d0a769dd30bc1a02457fb) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.16.0) |
+| [v0.15.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.15.0) | 丢失输入的重新定位 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/993cb5c10b17948d6cedd916dd24ddd5f567ae70...75c0f2f34a89ee501e4d305d583984015ce2d9b6) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.15.0) |
+| [v0.14.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.14.0) | 非二元交叉验证与六物种投影 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/de189b56583679a22d67cb884a0e14158f98ac07...993cb5c10b17948d6cedd916dd24ddd5f567ae70) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.14.0) |
+| [v0.13.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.13.0) | 分类栅格多层优先掩膜 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/1c0c9e80d4c6cf19c0c26eea7d0d86bb6945b6fc...de189b56583679a22d67cb884a0e14158f98ac07) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.13.0) |
+| [v0.12.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.12.0) | 跨越 180° 的网格与全球经度换算 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/6bb22e9c483e7118e281ba1fea985ec7de5b1008...1c0c9e80d4c6cf19c0c26eea7d0d86bb6945b6fc) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.12.0) |
+| [v0.11.1](https://github.com/Li-PhDBio/sdmflow/tree/v0.11.1) | 独立输出网格模板 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/fdcc6c00b5858eba95e96f997376d967d1206dd1...6bb22e9c483e7118e281ba1fea985ec7de5b1008) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.11.1) |
+| [v0.11.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.11.0) | 投影坐标栅格输入 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/41c47f07dd367dceccecd8be2c38492067c55513...fdcc6c00b5858eba95e96f997376d967d1206dd1) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.11.0) |
+| [v0.10.1](https://github.com/Li-PhDBio/sdmflow/tree/v0.10.1) | 可迁移工程 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/085f9b05c485cbefe5b9ad9d4c8d709ecbbc818f...41c47f07dd367dceccecd8be2c38492067c55513) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.10.1) |
+| [v0.10.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.10.0) | 拟合前数据核查与背景抽样 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/a1401d5889e21ead0585cf53e79a71ae93086a5a...085f9b05c485cbefe5b9ad9d4c8d709ecbbc818f) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.10.0) |
+| [v0.9.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.9.0) | 参考参数与折内预测校准 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/d3b4fae235b896bf706536aaf39c35e7d0c613a0...a1401d5889e21ead0585cf53e79a71ae93086a5a) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.9.0) |
+| [v0.8.1](https://github.com/Li-PhDBio/sdmflow/tree/v0.8.1) | 复现二元随机分折 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/da7d797e10018c24712ebfe8641ca7b4a51aaea5...d3b4fae235b896bf706536aaf39c35e7d0c613a0) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.8.1) |
+| [v0.8.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.8.0) | 折模型归档与交互式地图 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/d9fa659413f5a6f39e49e91ca493e8f2ad92906d...da7d797e10018c24712ebfe8641ca7b4a51aaea5) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.8.0) |
+| [v0.7.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.7.0) | 显式重采样与有序等级变化 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/ea8ea5b755404d661e5e1ba3b8ffef252b2fcfc5...d9fa659413f5a6f39e49e91ca493e8f2ad92906d) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.7.0) |
+| [v0.6.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.6.0) | 表格建模、独立评估与分组集成 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/0c8daefd37c5fe9e9d96469cde372a5539f6b5c7...ea8ea5b755404d661e5e1ba3b8ffef252b2fcfc5) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.6.0) |
+| [v0.5.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.5.0) | 六类响应与训练集内调参 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/61f0a929609744447f7e710e583dcd343d580897...0c8daefd37c5fe9e9d96469cde372a5539f6b5c7) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.5.0) |
+| [v0.4.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.4.0) | 扩展算法与离线 Maxent 组件 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/d115fc1b9cf2a8b056d4f33603579f3abc26d443...61f0a929609744447f7e710e583dcd343d580897) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.4.0) |
+| [v0.3.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.3.0) | 多模型工程与情景比较 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/c166b61e4aebf6d4bd5020c7da699e8e17eeff56...d115fc1b9cf2a8b056d4f33603579f3abc26d443) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.3.0) |
+| [v0.2.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.2.0) | 首个独立 Windows 桌面预览版 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/f401295125602393a149bb9b7df734032aa42cd4...c166b61e4aebf6d4bd5020c7da699e8e17eeff56) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.2.0) |
 
 </details>
 
