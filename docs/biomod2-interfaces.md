@@ -11,14 +11,14 @@
 | 分类变量和抽样 | `bm_SampleFactorLevels`、`bm_SampleBinaryVector` | 分类水平覆盖、优先列、二元向量抽样 | 覆盖优先列、已采水平和原始候选池。采样页支持按顺序追加多张优先掩膜。对照 3 个种子和 3 种优先设置，18 个代表像元编号全部匹配。 |
 | 划分 | `bm_CrossValidation`、`bm_CrossValidation_block`、`bm_CrossValidation_env`、`bm_CrossValidation_kfold`、`bm_CrossValidation_random`、`bm_CrossValidation_strat`、`bm_CrossValidation_user.defined`、`get_calib_lines` | calibration.csv、partitions.csv、核查报告 | 空间、环境、重复及用户设计有独立输入。另核验五种非二元响应的 245 组空间划分和 135 组随机或 K 折重复。无零值时采用显式高低响应子集，与参考高层接口的单值回收行为有差异。 |
 | 建模配置 | `bm_MakeFormula`、`bm_ModelingOptions`、`BIOMOD.options.dataset`、`BIOMOD.options.default`、`get_options` | 高级参数、参数预设、project.json、metrics.json | 覆盖一次、二次、三次、平滑及交互项。已映射 Bigboss 的 GLM、CTA、GBM、RF、RFd、MARS、SRE 和 XGBOOST 主要参数。尚未覆盖全部控制项和用户函数。 |
-| 调参 | `bm_Tuning` | 训练数据内部的分折搜索和候选日志 | 原生网格和指标已实现。外部调参器、搜索空间和控制参数仍有差异。 |
+| 调参 | `bm_Tuning` | 训练数据内部的分折搜索和候选日志 | 原生网格和指标已实现。评分缺失的候选保留错误原因并跳过。外部调参器、搜索空间和控制参数仍有差异。 |
 | 训练 | `BIOMOD_Modeling`、`bm_RunModel`、`bm_RunModelsLoop`、`bm_SRE`、`get_built_models`、`get_formal_model`、`get_scaling_model` | 按算法指定背景组、分折训练、参数与校准、catalog.json、models.json、fitted_models.csv | 14 个二元模型，38 个非二元组合。参考 RF、RFd 可核查分类投票及回归边界调整。预设、默认失败与后端替代分别记录，不能据此认定训练过程完全相同。 |
-| 指标 | `bm_CalculateStatAbun`、`bm_CalculateStatBin`、`bm_FindOptimStat`、`get_optim_value`、`get_evaluations` | evaluations.csv、metrics.json、训练阈值和筛选依据 | 已核验二元、连续和类别的固定案例。最优值方向由筛选和调参使用，尚无逐项的公开查询界面。 |
-| 模型分析 | `bm_ModelAnalysis`、`bm_VariablesImportance`、`get_variables_importance` | model_analysis.csv、fit_statistics.csv、importance.csv | 有曲线、残差和置换对照。标签冲突保留输入表的原始标签。 |
+| 指标 | `bm_CalculateStatAbun`、`bm_CalculateStatBin`、`bm_FindOptimStat`、`get_optim_value`、`get_evaluations` | evaluations.csv、metrics.json、训练阈值和筛选依据 | 已核验二元、连续和类别的固定案例。指标说明、`--metrics` 与 metric_guide.csv 提供目标值和方向，已核验 16 个二元目标值。 |
+| 模型分析 | `bm_ModelAnalysis`、`bm_VariablesImportance`、`get_variables_importance` | model_analysis.csv、fit_statistics.csv、importance.csv、permutation.csv、importance_summary.csv | 有曲线、残差与各折置换对照。常量预测记缺失。标签冲突保留输入表的原始标签。 |
 | 模型重载 | `BIOMOD_LoadModels`、`load_stored_object`、`get_kept_models`、`get_predictions`、`predict`、`get_projected_models` | 模型重载、训练与预测导出、成员清单、图层列表 | 使用 Sdmflow 原生模型格式。未支持加载任意 RData 或第三方自定义对象。 |
 | 集合预测 | `BIOMOD_EnsembleModeling`、`BIOMOD_EnsembleForecasting` | 集合模型配置、筛选和重组、members.json | 多种统计量和多期投影已核验。还有自定义函数、筛选例外和不确定性表达方式待对照。 |
 | 栅格与范围 | `BIOMOD_Projection`、`bm_BinaryTransformation`、`BIOMOD_RangeSize`、`bm_RangeSize` | 情景、二值和过滤、差异图、范围与面积统计 | 已核验同投影重采样及两期变化。已核验 Web Mercator 与 WGS84 UTM 转入 EPSG:4326。已验证跨 180° 的四个 UTM 分区及同一全球数据集变换经度前后的范围统计。其他坐标系与全部分类变化策略未完成。 |
-| 诊断图 | `bm_PlotEvalBoxplot`、`bm_PlotEvalMean`、`bm_PlotRangeSize`、`bm_PlotResponseCurves`、`bm_PlotVarImpBoxplot`、`plot` | 离线报告及交互式地图 | 部分图形是原生表达。分组维度任选、样式控制和逐图数值证据仍需扩展。 |
+| 诊断图 | `bm_PlotEvalBoxplot`、`bm_PlotEvalMean`、`bm_PlotRangeSize`、`bm_PlotResponseCurves`、`bm_PlotVarImpBoxplot`、`plot` | 离线报告及交互式地图 | statistics.html 及汇总表提供 7 种分组。已与 GLM、SRE 的参考均值、标准差和置换结果核验，其他场景和样式仍需扩展。 |
 | 复现与归档 | `BIOMOD_Report`、`.transform_model.as.col`、`print`、`show`、`summary` | report.html、report.md、ODMAP.csv、reproduce.md、批次索引 | 工作流字段和报告核验已开展。独立复现说明使用 Sdmflow 项目，未支持所有 RMarkdown 模板及格式转换。 |
 | 工程路径与内存 | `free`、`set_new_dirname` | 相对路径解析、结果目录复核、按需读取、自动资源释放 | 可将已核验的单次、批量或核查工程导出为相对路径副本，入口位于采样与数据核查页。“重新定位原始文件”按 SHA-256 匹配逐项选择的备份。受损的迁移副本沿用原结果清单和摘要。不能用不同内容的数据替换历史输入。 |
 | 维护函数 | `zzz_bm` | 独立测试目录和未完成输出清理 | 上游包检查后的清理函数，未在用户工作区执行上游清理行为。 |

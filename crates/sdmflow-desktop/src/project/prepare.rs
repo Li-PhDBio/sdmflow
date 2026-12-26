@@ -77,6 +77,7 @@ pub(super) fn masks(file: &Path, p: &Project, rows: &[Record], k: usize) -> Resu
 }
 
 pub fn prepare(p: &Project, out: &Path, progress: &Progress) -> Result<Preparation> {
+    let _precision = execution::numeric_context();
     if out.try_exists()? {
         return Err("SDMFLOW_OUTPUT_EXISTS: 输出目录已存在".into());
     }
@@ -311,7 +312,7 @@ pub(super) fn batch_report(root: &Path, p: &Project, index: &[serde_json::Value]
         p.cv_repetitions,
         figures::esc(&p.ensemble)
     );
-    doc.push_str(r#"<p><a href="summary.csv">逐次评分</a>　<a href="calibration.csv">训练掩码矩阵</a>　<a href="runs.json">运行清单</a>"#);
+    doc.push_str(r#"<p><a href="statistics.html">分组统计与指标说明</a>　<a href="summary.csv">逐次评分</a>　<a href="calibration.csv">训练掩码矩阵</a>　<a href="runs.json">运行清单</a>"#);
     if p.response == "presence" {
         doc.push_str(r#"　<a href="pa_table.csv">背景组清单</a>"#);
     }

@@ -1,6 +1,6 @@
 # Sdmflow 桌面架构
 
-本文描述本地 0.18.0 开发中的 Rust 桌面应用。历史命令行原型单独保留在文末。
+本文描述本地 0.19.0 候选版的 Rust 桌面应用。历史命令行原型单独保留在文末。
 
 ## 应用边界
 
@@ -9,12 +9,20 @@
 - [sdmflow-engine](../crates/sdmflow-engine/src/lib.rs) 提供设计矩阵、模型训练、预测、评分、校准和集成。树模型的森林、梯度提升和直方图分裂实现位于 [trees](../crates/sdmflow-engine/src/trees)。MAXENT 通过 [独立运行器](../crates/sdmflow-desktop/src/maxent_runner.rs) 使用配套组件。
 - [旧 CLI](../crates/sdmflow-cli) 保留用于历史迁移和测试。旧 CLI 中的 MAXENT 限制不适用于安装完整组件的桌面程序。R、Python 脚本承担对照验证或打包任务。软件的数据接口以 CSV、GeoTIFF 和原生 JSON 工程为主，不计划增加 RData 或 R 自定义函数运行环境。
 
+## 拟合与统计
+
+[training.rs](../crates/sdmflow-desktop/src/project/training.rs) 构造各算法的交叉验证折和全数据拟合任务，在外层训练数据中选择参数。[execution.rs](../crates/sdmflow-desktop/src/project/execution.rs) 限制同一任务内的并发数。每次拟合使用独立的模型和随机流，完成后按任务索引归档。MAXENT 单独运行，背景组和交叉验证重复依次调度。缓存键排除并行数，保留源文件、版本、建模设置和输入摘要。
+
+Windows x64 GNU 的主线程与工作线程可能使用不同的 x87 精度。计算入口和工作线程在作用域内统一精度并在退出时恢复原控制字。构建的逐文件复核由 [benchmark_fits.py](../validation/benchmark_fits.py) 执行。
+
+[analysis.rs](../crates/sdmflow-engine/src/analysis.rs) 提供指标定义和置换计算。[statistics.rs](../crates/sdmflow-desktop/src/project/statistics.rs) 生成明细，按数据分区、评分口径和任务分组汇总。长序列通过[临时文件](../crates/sdmflow-desktop/src/project/statistics/aggregate.rs)分批处理。报告不参与调参或成员筛选。
+
 ## 一次建模的数据流
 
 1. [栅格读取](../crates/sdmflow-desktop/src/lib.rs)和[坐标转换](../crates/sdmflow-desktop/src/crs.rs)确定目标网格。表格数据走 [table.rs](../crates/sdmflow-desktop/src/project/table.rs)。[数据核查](../crates/sdmflow-desktop/src/project/prepare.rs)可以独立导出样本、分折和核查报告。
-2. 外层验证折确定后，只在训练子集内比较候选参数。默认手动输入。参考参数用于配对检查，Bigboss 可选。物种专用建议参数须另用该物种数据训练和独立验证。
+2. 外层验证折确定后，只在训练子集内比较候选参数。默认手动输入。参考参数用于配对检查，Bigboss 映射仅供复核旧工程。物种专用建议参数须另用该物种数据训练和独立验证。
 3. [参数记录](../crates/sdmflow-desktop/src/project/settings.rs)保存候选入选时的设置。[归档](../crates/sdmflow-desktop/src/project/archive.rs)区分调参前参数、各折拟合和全数据拟合。命中缓存时读取原候选选择记录。
-4. 模型可重载、重组和投影。完成输出校验后，程序把临时目录重命名为最终目录。输入重定位走 [portable.rs](../crates/sdmflow-desktop/src/project/portable.rs)，仅接受与历史摘要一致的备份。
+4. 模型可重载、重组和投影。重载比较只读取经原清单核验的基准图。折模型没有基准图。重组时按实际变量顺序记录摘要。完成输出校验后，程序把临时目录重命名为最终目录。输入重定位走 [portable.rs](../crates/sdmflow-desktop/src/project/portable.rs)，仅接受与历史摘要一致的备份。
 
 ## 缓存失效
 

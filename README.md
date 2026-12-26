@@ -1,16 +1,22 @@
 # Sdmflow
 
-**Windows x64 · 中文桌面工作台 · 0.18.0 开发版**
+**Windows x64 · 中文桌面工作台 · 0.19.0 本地候选版**
 
 Sdmflow 用于物种分布建模（Species Distribution Modelling，SDM）。从单物种观测表出发，可以先检查采样与交叉验证分组，再训练和比较模型，最后把同一组模型投影到不同环境情景，查看适生区的新增、丧失与稳定区域。
 
 [使用说明](docs/desktop.md) · [逐版更新记录](CHANGELOG.md) · [验证结果与已知差异](docs/compatibility.md) · [biomod2 接口清单](docs/biomod2-interfaces.md)
 
+## 0.19.0 本地候选版
+
+可设置 1 至 8 个并行拟合任务，默认 1。新增指标说明、各折变量置换明细和分组统计报告。独立评估时统一检查样本重叠，重载比较前校验基准图与投影模板，调参跳过评分无定义的候选。详见[逐版更新记录](CHANGELOG.md)和[核验范围](docs/compatibility.md)。
+
+[离线界面原型](design/desktop/README.md)用于评估新布局，实际建模请使用 Windows 程序。原型没有接入训练引擎。仓库的[协作说明](AGENTS.md)列出独立测试和界面设计的分工。
+
 ## 0.18.0 更新
 
 DNN 支持 Rust 原生 SELU、SGD 与 Adam。选择固定 cito 方案时使用两层各 50 个单元，跳过 DNN 宽度搜索。其他模型可以独立调参。新建工程默认手动设置，Bigboss 暂未设置。各折与全数据结果分别展示实际采用的参数。
 
-本次只对照五种非二元响应，二元 DNN 的 cito 预设没有参考对照。0.17.0 打不开 0.18.0 保存的工程，请保留旧工程。见[验证记录](docs/compatibility.md)。
+0.18.0 只对照五种非二元响应。0.19.0 已补充两个物种的二元 cito 对照。0.17.0 打不开 0.18.0 保存的工程，请保留旧工程。见[验证记录](docs/compatibility.md)。
 
 ## 已发布版本
 

@@ -3,12 +3,16 @@ pub use archive::restore;
 mod archive;
 mod background;
 mod blends;
+mod execution;
 mod figures;
 mod groups;
 mod partitions;
 mod portable;
 mod prepare;
 mod settings;
+mod statistics;
+pub use statistics::export_metric_guide;
+mod training;
 pub use portable::{export_portable, recover_portable};
 pub use prepare::{prepare, Preparation};
 mod splits;
@@ -64,6 +68,7 @@ pub struct Project {
     pub balance: String,
     pub folds: usize,
     pub seed: u64,
+    pub workers: usize,
     pub background: usize,
     pub background_sizes: Vec<usize>,
     pub models_pa: BTreeMap<String, Vec<usize>>,
@@ -140,6 +145,7 @@ impl Default for Project {
             balance: "presences".into(),
             folds: 5,
             seed: 42,
+            workers: 1,
             background: 10000,
             background_sizes: vec![],
             models_pa: BTreeMap::new(),
@@ -418,6 +424,9 @@ impl Project {
         self.validate_for(false)
     }
     fn validate_for(&self, preparing: bool) -> Result<()> {
+        if !(1..=execution::MAX_WORKERS).contains(&self.workers) {
+            return Err("SDMFLOW_WORKERS: 并行训练任务数必须在 1 至 8 之间".into());
+        }
         if !matches!(
             self.dnn_recipe.as_str(),
             "inherit" | "cito_default" | "cito_lower" | "selu_adam" | "selu_sgd" | "tanh_sgd"
@@ -471,6 +480,29 @@ impl Project {
             && ((!self.binary() && self.cv == "biomod_sample") || self.seed > i32::MAX as u64)
         {
             return Err("SDMFLOW_REFERENCE_SPLIT_OPTIONS: 向量抽样仅支持二元响应，参考分折的随机种子不能超过 2147483647".into());
+        }
+        if !preparing {
+            let metrics = sdmflow_engine::analysis::metrics(&self.response)?;
+            for key in self
+                .selection_metric
+                .as_deref()
+                .filter(|&v| v != "user")
+                .into_iter()
+                .chain(self.tuning_metric.as_deref().filter(|_| self.tune))
+            {
+                if key == "MPA" || !metrics.iter().any(|m| m.key == key) {
+                    return Err(format!(
+                        "SDMFLOW_UNKNOWN_METRIC: {} 无法使用 {key} 作为评分",
+                        self.response
+                    )
+                    .into());
+                }
+            }
+            if self.selection_metric.as_deref() == Some("BIAS")
+                && self.score_threshold.is_some_and(|v| v < 0.)
+            {
+                return Err("SDMFLOW_BIAS_TOLERANCE: 允许偏离 1 的距离必须大于或等于零".into());
+            }
         }
         if !matches!(self.member_source.as_str(), "full" | "folds" | "both")
             || !matches!(
@@ -1243,48 +1275,6 @@ fn validation_check(p: &Project, rows: &[Record], k: usize) -> Result<()> {
     }
     Ok(())
 }
-fn train(p: &Project, names: &[String], rows: &[Record], holdout: usize) -> Result<TrainingData> {
-    let part = rows
-        .iter()
-        .filter(|r| holdout == 0 || r.fold != holdout)
-        .collect::<Vec<_>>();
-    let n = part.len() as f64;
-    let positives = part.iter().map(|r| r.y).sum::<f64>();
-    let class_weights = p
-        .prevalence
-        .map(|v| {
-            sdmflow_engine::calibration::prevalence_weights(
-                positives as usize,
-                (n - positives) as usize,
-                v,
-            )
-        })
-        .transpose()?;
-    Ok(TrainingData {
-        features: part.iter().map(|r| r.x.clone()).collect(),
-        labels: part.iter().map(|r| r.y).collect(),
-        weights: Some(
-            part.iter()
-                .map(|r| {
-                    if let Some((yes, no)) = class_weights {
-                        if r.y == 1. {
-                            yes
-                        } else {
-                            no
-                        }
-                    } else if p.weights == "balanced" {
-                        0.5 * n / if r.y == 1. { positives } else { n - positives }
-                    } else {
-                        r.weight
-                    }
-                })
-                .collect(),
-        ),
-        variable_names: names.to_vec(),
-        fold_ids: None,
-    })
-}
-
 #[derive(Serialize, Deserialize)]
 struct Bundle {
     version: usize,
@@ -1308,6 +1298,8 @@ impl Bundle {
     }
 }
 struct Trained {
+    importances: Vec<Vec<Option<f64>>>,
+    execution: execution::Plan,
     bundle: Bundle,
     report: serde_json::Value,
     oof: Vec<Vec<f64>>,
@@ -1315,243 +1307,6 @@ struct Trained {
     metrics: evaluation::Measures,
     members: Vec<archive::Member>,
 }
-#[allow(clippy::too_many_arguments)]
-fn build(
-    stage: &Path,
-    external: &[Record],
-    p: &Project,
-    rows: &[Record],
-    features: &[String],
-    k: usize,
-    progress: &Progress,
-    cache: &Cache,
-) -> Result<Trained> {
-    let ys = rows.iter().map(|r| r.y).collect::<Vec<_>>();
-    let classes = if p.factor() {
-        ys.iter().copied().fold(0., f64::max) as usize + 1
-    } else {
-        2
-    };
-    let mut members = Vec::new();
-    let mut report = serde_json::Map::new();
-    let mut cutoffs = vec![];
-    let mut oof_cuts: Vec<Vec<f64>> = vec![];
-    let mut oof = vec![];
-    let mut full = vec![];
-    let (mut fits, mut weights, mut selected) = (vec![], vec![], vec![]);
-    for (id, algo) in p.models.iter().enumerate() {
-        let effective = p.options_for(algo);
-        let p = &effective;
-        let mut tuning = Vec::new();
-        let learner = |fold: usize| -> Result<archive::Fold> {
-            if let Some(record) = cache.read_fit(algo, fold) {
-                if fold != 0 {
-                    progress.reused.fetch_add(1, Ordering::Relaxed);
-                } else {
-                    progress.reused_full.fetch_add(1, Ordering::Relaxed);
-                }
-                return Ok(record);
-            }
-            let mut tuning_record = None;
-            let chosen;
-            let p = if p.tune {
-                let (params, record) = calibrate(p, algo, features, rows, fold, progress, cache)?;
-                chosen = params;
-                tuning_record = Some(record);
-                &chosen
-            } else {
-                p
-            };
-            let data = train(p, features, rows, fold)?;
-            let model: Result<Fitted> = if algo == "MAXENT" {
-                if p.weights == "user" {
-                    return Err("MAXENT 不支持用户指定样本权重".into());
-                }
-                let coords = rows
-                    .iter()
-                    .filter(|r| fold == 0 || r.fold != fold)
-                    .map(|r| (r.lon, r.lat))
-                    .collect::<Vec<_>>();
-                crate::maxent_runner::train(&data, &coords, &cache.path, progress, &p.parameters)
-            } else {
-                Ok(sdmflow_engine::design::fit(
-                    algo,
-                    &data,
-                    &p.response,
-                    p.ridge,
-                    p.sre_quantile,
-                    &p.tree,
-                    if algo == "CTA"
-                        || (matches!(algo.as_str(), "RF" | "RFd") && p.tree.rf_reference)
-                    {
-                        p.seed
-                    } else {
-                        p.seed.wrapping_add(fold as u64)
-                    },
-                    &p.formula,
-                    p.interactions,
-                    &p.categorical,
-                    &p.parameters,
-                )?)
-            };
-            let record = archive::Fold {
-                model: p.postfit(algo, model?, &data)?,
-                tuning: tuning_record,
-            };
-            progress.check()?;
-            cache.store_fit(algo, fold, &record)?;
-            Ok(record)
-        };
-        let mut held = vec![f64::NAN; rows.len()];
-        let mut validation = vec![];
-        let mut held_cuts = vec![p.cutoff; rows.len()];
-        for fold in 1..=k {
-            progress.step(format!("{algo} 交叉验证  {fold} / {k}"))?;
-            let checkpoint = learner(fold)?;
-            let values = rows
-                .iter()
-                .map(|r| checkpoint.model.predict(&r.x))
-                .collect::<Vec<_>>();
-            let (member, details, threshold) = archive::retain(
-                p,
-                stage,
-                algo,
-                fold,
-                0,
-                features,
-                classes,
-                rows,
-                external,
-                &checkpoint.model,
-                &values,
-                checkpoint.tuning.as_ref(),
-            )?;
-            for (i, _) in rows.iter().enumerate().filter(|(_, r)| r.fold == fold) {
-                held_cuts[i] = threshold;
-                held[i] = values[i];
-            }
-            if let Some(selected) = checkpoint.tuning {
-                tuning.push(selected);
-            }
-            members.push(member);
-            validation.push(details);
-        }
-        let test_y = rows
-            .iter()
-            .filter(|r| r.fold > 0)
-            .map(|r| r.y)
-            .collect::<Vec<_>>();
-        let test_scores = held
-            .iter()
-            .copied()
-            .filter(|x| x.is_finite())
-            .collect::<Vec<_>>();
-        let pooled = p.measure(&test_y, &test_scores, classes)?;
-        let measure = pooled["raw"][p.keys().0].as_f64().ok_or("评估分数无效")?;
-        let auc = if p.binary() || p.factor() {
-            measure
-        } else {
-            1. / (measure + 1e-12)
-        };
-        if p.min_auc.is_none_or(|threshold| auc >= threshold) {
-            selected.push(id);
-            weights.push(auc)
-        }
-        progress.step(format!("{algo} 全数据拟合"))?;
-        let checkpoint = learner(0)?;
-        let fit = checkpoint.model;
-        let pred = rows.iter().map(|r| fit.predict(&r.x)).collect::<Vec<_>>();
-        let (member, details, threshold) = archive::retain(
-            p,
-            stage,
-            algo,
-            0,
-            id,
-            features,
-            classes,
-            rows,
-            external,
-            &fit,
-            &pred,
-            checkpoint.tuning.as_ref(),
-        )?;
-        if let Some(selected) = checkpoint.tuning {
-            tuning.push(selected);
-        }
-        members.push(member);
-        cutoffs.push(threshold);
-        oof_cuts.push(held_cuts);
-        let calibration = &details["calibration"];
-        report.insert(
-            algo.clone(),
-            json!({"class_weights":details["class_weights"],"base_settings":settings::snapshot(p,algo),"effective_settings":details["effective_settings"],"dnn_training":details["dnn_training"],"forest":details["forest"],"gbm_selection":details["gbm_selection"],"scaling":details["scaling"],"tuning":tuning,"folds":validation,"out_of_fold":pooled,"calibration":calibration,"evaluation":details["evaluation"],"selection":details["selection"],"training_optima":details["training_optima"]}),
-        );
-        fits.push(fit);
-        oof.push(held);
-        full.push(pred);
-    }
-    if selected.is_empty() {
-        return Err("SDMFLOW_NO_SELECTED_MODELS".into());
-    }
-    if weights.iter().sum::<f64>() == 0. {
-        if p.ensemble == "EMwmean" {
-            return Err("SDMFLOW_ZERO_ENSEMBLE_WEIGHT".into());
-        }
-        weights.fill(1.);
-    }
-
-    let mut ensemble_oof = vec![];
-    for i in 0..rows.len() {
-        if rows[i].fold == 0 {
-            ensemble_oof.push(f64::NAN);
-            continue;
-        }
-        let vals = selected.iter().map(|&j| oof[j][i]).collect::<Vec<_>>();
-        let cuts = selected.iter().map(|&j| oof_cuts[j][i]).collect::<Vec<_>>();
-        ensemble_oof.push(p.aggregate(&vals, &weights, &cuts)?);
-    }
-    let test_y = rows
-        .iter()
-        .filter(|r| r.fold > 0)
-        .map(|r| r.y)
-        .collect::<Vec<_>>();
-    let tested = ensemble_oof
-        .iter()
-        .copied()
-        .filter(|v| v.is_finite())
-        .collect::<Vec<_>>();
-    let scores = p.measure(&test_y, &tested, classes)?;
-    let metrics: evaluation::Measures = serde_json::from_value(scores["raw"].clone())?;
-    report.insert("ensemble".into(),json!({"method":p.ensemble,"descriptive_pooled_scores":scores,"selection_uses_oof":p.min_auc.is_some()||p.ensemble=="EMwmean","included":selected.iter().map(|&i|p.models[i].as_str()).collect::<Vec<_>>()}));
-    oof.push(ensemble_oof);
-    let ranges = (0..features.len())
-        .map(|j| {
-            rows.iter()
-                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), r| {
-                    (a.min(r.x[j]), b.max(r.x[j]))
-                })
-        })
-        .collect();
-    Ok(Trained {
-        members,
-        bundle: Bundle {
-            version: 1,
-            variables: features.to_vec(),
-            names: p.models.clone(),
-            fits,
-            selected,
-            reference: None,
-            cutoffs,
-            weights,
-            ranges,
-        },
-        report: serde_json::Value::Object(report),
-        oof,
-        full,
-        metrics,
-    })
-}
-
 fn write_samples(dir: &Path, rows: &[Record], trained: &Trained) -> Result<()> {
     let bundle = &trained.bundle;
     let mut w = csv::Writer::from_path(dir.join("samples.csv"))?;
@@ -1632,7 +1387,7 @@ fn project(
     };
     let ordinal = p.response == "ordinal";
     let mut baseline = now
-        .filter(|d| (ordinal || p.binary()) && d.join(baseline_file).is_file())
+        .filter(|_| ordinal || p.binary())
         .map(|d| Layer::open(&d.join(baseline_file)))
         .transpose()?;
     let mut mask = p.mask.as_deref().map(Layer::open).transpose()?;
@@ -1920,6 +1675,7 @@ pub fn execute(p: &Project, out: &Path) -> Result<Summary> {
     run_with(p, out, &Progress::default())
 }
 pub fn run_with(p: &Project, out: &Path, progress: &Progress) -> Result<Summary> {
+    let _precision = execution::numeric_context();
     p.validate()?;
     progress.step("核对输入与文件摘要")?;
     if out.try_exists()? {
@@ -1981,11 +1737,18 @@ fn collect_samples(p: &Project, progress: &Progress) -> Result<PreparedData> {
     } else {
         let rows = table::observations(p, &mut dropped, progress)?;
         if !external.is_empty() {
+            // Both partitions must use the same identity, even when just one CSV has coordinates.
+            let spatial = rows
+                .iter()
+                .chain(&external)
+                .all(|r| r.lon.is_finite() && r.lat.is_finite());
+            let bits = |x: f64| if x == 0. { 0 } else { x.to_bits() };
             let key = |r: &Record| {
-                if r.lon.is_finite() {
-                    vec![r.lon.to_bits(), r.lat.to_bits()]
+                if spatial {
+                    let lon = if r.lon == -180. { 180. } else { r.lon };
+                    vec![bits(lon), bits(r.lat)]
                 } else {
-                    r.x.iter().map(|x| x.to_bits()).collect()
+                    r.x.iter().copied().map(bits).collect()
                 }
             };
             let candidates = external.iter().map(key).collect::<HashSet<_>>();
@@ -2055,7 +1818,7 @@ fn run_one(p: &Project, out: &Path, cache_location: &Path, progress: &Progress) 
         .prefix(".partial-")
         .tempdir_in(out.parent().ok_or("SDMFLOW_OUTPUT_PATH")?)?;
     let stage = transaction.path().to_path_buf();
-    let mut trained = build(&stage, &external, p, &rows, &names, k, progress, &cache)?;
+    let mut trained = training::build(&stage, &external, p, &rows, &names, k, progress, &cache)?;
     fs::write(stage.join("project.json"), serde_json::to_vec_pretty(&p)?)?;
     fs::write(
         stage.join("metrics.json"),
@@ -2094,6 +1857,7 @@ fn run_one(p: &Project, out: &Path, cache_location: &Path, progress: &Progress) 
     }
     progress.step("生成模型诊断与图表")?;
     diagnostics::write_rows(&stage, &rows, &trained, p)?;
+    statistics::write_single(&stage, p, &species, &trained, progress)?;
     let odmap = diagnostics::protocol(&stage, p, &trained, &species, &rows, external.len())?;
     figures::write_all(p, &stage, &rows, &trained, &odmap)?;
     let outputs = archive::checksums(&stage)?;
@@ -2114,7 +1878,7 @@ fn run_one(p: &Project, out: &Path, cache_location: &Path, progress: &Progress) 
     fs::write(
         stage.join("audit.json"),
         serde_json::to_vec_pretty(
-            &json!({"summary_sha256":outputs,"species":species,"catalog_sha256":checksum(&stage.join("catalog.json"))?,"model_sha256":model_sha,"project_sha256":project_sha,"reused_folds":progress.reused.load(Ordering::Relaxed),"reused_full":progress.reused_full.load(Ordering::Relaxed),"input_sha256":hashes,"excluded":dropped,"n_observations":rows.len(),"n_presences":p.binary().then_some(n_pres),
+            &json!({"summary_sha256":outputs,"execution":trained.execution,"species":species,"catalog_sha256":checksum(&stage.join("catalog.json"))?,"model_sha256":model_sha,"project_sha256":project_sha,"reused_folds":progress.reused.load(Ordering::Relaxed),"reused_full":progress.reused_full.load(Ordering::Relaxed),"input_sha256":hashes,"excluded":dropped,"n_observations":rows.len(),"n_presences":p.binary().then_some(n_pres),
         "n_negative":p.binary().then_some(rows.len()-n_pres),"training_only_for_levels":protected,"aggregation":p.aggregation,"reference_sampling":p.reference_sampling,"requested_background":if p.response=="presence"{Some(p.background)}else{None},"folds":k,"status":"complete"}),
         )?,
     )?;
@@ -2195,7 +1959,10 @@ const CACHE_INPUTS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/cache
 impl Cache {
     fn new(out: &Path, p: &Project, hashes: &BTreeMap<PathBuf, String>) -> Result<Self> {
         let mut digest = Sha256::new();
-        digest.update(serde_json::to_vec(&(p, hashes))?);
+        // Scheduling affects throughput but never the estimator or its random stream.
+        let mut scientific = p.clone();
+        scientific.workers = 1;
+        digest.update(serde_json::to_vec(&(&scientific, hashes))?);
         digest.update(env!("CARGO_PKG_VERSION").as_bytes());
         for &(path, code) in CACHE_INPUTS {
             digest.update((path.len() as u64).to_le_bytes());
@@ -2229,9 +1996,6 @@ fn analysis(
     progress: &Progress,
 ) -> Result<()> {
     let model = &trained.bundle;
-    let mut rng = p.seed;
-    let mut imp = csv::Writer::from_path(stage.join("importance.csv"))?;
-    imp.write_record(["model", "variable", "replicate", "one_minus_correlation"])?;
     let mut curve = csv::Writer::from_path(stage.join("curves.csv"))?;
     curve.write_record(["model", "variable", "value", "prediction"])?;
     let mut report = String::from("# Sdmflow 建模记录\n\n");
@@ -2297,24 +2061,6 @@ fn analysis(
                 j + 1,
                 model.variables.len()
             ))?;
-            let mut ids = (0..samples.len()).collect::<Vec<_>>();
-            for r in 0..p.importance_reps {
-                for i in (1..ids.len()).rev() {
-                    ids.swap(i, random(&mut rng) as usize % (i + 1))
-                }
-                let mut x = means.clone();
-                let v = samples
-                    .iter()
-                    .zip(&ids)
-                    .map(|(row, &i)| {
-                        x.clone_from(&row.x);
-                        x[j] = samples[i].x[j];
-                        fit.predict(&x)
-                    })
-                    .collect::<Vec<_>>();
-                let importance = evaluation::correlation(&trained.full[idx], &v).map(|c| 1. - c);
-                imp.serialize((name, var, r + 1, importance))?;
-            }
             let (lo, hi) = model.ranges[j];
             let mut x = means.clone();
             let values = levels.get(&j).cloned().unwrap_or_else(|| {
@@ -2334,7 +2080,6 @@ fn analysis(
             }
         }
     }
-    imp.flush()?;
     curve.flush()?;
     report.push_str(&format!(
         "\n响应类型为 {}，置换重复 {} 次。连续变量固定值策略为 {}，分类变量使用众数。\n",
@@ -2351,168 +2096,9 @@ fn analysis(
         );
     }
     report.push_str("\n查看[已拟合模型清单](fitted_models.csv)和[逐折评估](evaluations.csv)。\n");
+    report.push_str("\n[分组均值、标准差、箱线图和指标说明](statistics.html)\n");
     fs::write(stage.join("report.md"), report)?;
     Ok(())
-}
-
-fn calibrate(
-    p: &Project,
-    algo: &str,
-    features: &[String],
-    rows: &[Record],
-    excluded: usize,
-    progress: &Progress,
-    cache: &Cache,
-) -> Result<(Project, serde_json::Value)> {
-    let defaults = match algo {
-        "GLM" => vec![0.01, 0.1, 1., 10.],
-        "SRE" => vec![0., 0.025, 0.05, 0.1],
-        "CTA" => vec![0.001, 0.01, 0.05],
-        "GBM" => vec![1., 2., 4.],
-        "RF" | "RFd" | "XGBOOST" => vec![3., 6., 10.],
-        "GAM" => vec![0.1, 1., 10.],
-        "MARS" | "FDA" => vec![0.5, 1.5, 3.],
-        "MAXENT" | "MAXNET" => vec![0.5, 1., 2.],
-        "ANN" => vec![2., 6., 12.],
-        "DNN" => vec![8., 16., 32.],
-        _ => return Err("未知调参算法".into()),
-    };
-    let values = p.grid.get(algo).cloned().unwrap_or(defaults);
-    let mut inner = rows
-        .iter()
-        .filter(|r| excluded == 0 || r.fold != excluded)
-        .cloned()
-        .collect::<Vec<_>>();
-    let mut cfg = p.clone();
-    let groups = if p.factor() || p.binary() {
-        1 + inner.iter().map(|r| r.y as usize).max().unwrap_or(0)
-    } else {
-        1
-    };
-    let smallest = (0..groups)
-        .map(|i| {
-            inner
-                .iter()
-                .filter(|r| groups == 1 || r.y as usize == i)
-                .count()
-        })
-        .min()
-        .unwrap_or(0);
-    if smallest < 2 {
-        return Err("无法在训练折内形成至少两组样本，请关闭调参或补充数据".into());
-    }
-    cfg.folds = 3.min(smallest);
-    cfg.cv = "kfold".into();
-    cfg.seed = p.seed.wrapping_add(31 * excluded as u64).max(1);
-    let k = folds(&cfg, features, &mut inner)?;
-    let mut candidates = Vec::new();
-    let mut best = None;
-    let mut quality = f64::NEG_INFINITY;
-    for value in values {
-        progress.step(format!("内层调参 {algo}  外折 {excluded}  参数值 {value}"))?;
-        let mut candidate = cfg.clone();
-        if matches!(algo, "GBM" | "RF" | "RFd" | "XGBOOST" | "ANN" | "DNN") && value.fract() != 0. {
-            return Err("候选数值需要整数".into());
-        }
-        match algo {
-            "GAM" => candidate.parameters.smoothing = value,
-            "MARS" => candidate.parameters.mars_penalty = value,
-            "FDA" => candidate.parameters.fda_penalty = value,
-            "MAXENT" => candidate.parameters.maxent_penalty = value,
-            "MAXNET" => candidate.parameters.maxnet_penalty = value,
-            "ANN" => candidate.parameters.ann_units = value as usize,
-            "DNN" => {
-                candidate.parameters.dnn_layers =
-                    vec![value as usize, ((value as usize) / 2).max(1)]
-            }
-            "GLM" => candidate.ridge = value,
-            "SRE" => candidate.sre_quantile = value,
-            "CTA" => candidate.tree.cta_cp = value,
-            "GBM" => candidate.tree.gbm_depth = value as usize,
-            "RF" | "RFd" if candidate.tree.rf_reference => {
-                candidate.tree.rf_depth_limit = Some(value as usize);
-                candidate.tree.depth = value as usize;
-            }
-            _ => candidate.tree.depth = value as usize,
-        }
-        candidate.parameters.validate()?;
-        let mut held = vec![0.; inner.len()];
-        let mut failure = None;
-        for fold in 1..=k {
-            progress.check()?;
-            let training = train(&candidate, features, &inner, fold)?;
-            let model = if algo == "MAXENT" {
-                let xy = inner
-                    .iter()
-                    .filter(|r| r.fold != fold)
-                    .map(|r| (r.lon, r.lat))
-                    .collect::<Vec<_>>();
-                crate::maxent_runner::train(
-                    &training,
-                    &xy,
-                    &cache.path,
-                    progress,
-                    &candidate.parameters,
-                )
-                .map_err(|e| e.to_string())
-            } else {
-                sdmflow_engine::design::fit(
-                    algo,
-                    &training,
-                    &candidate.response,
-                    candidate.ridge,
-                    candidate.sre_quantile,
-                    &candidate.tree,
-                    if matches!(algo, "RF" | "RFd") && candidate.tree.rf_reference {
-                        cfg.seed
-                    } else {
-                        cfg.seed.wrapping_add(fold as u64)
-                    },
-                    &candidate.formula,
-                    candidate.interactions,
-                    &candidate.categorical,
-                    &candidate.parameters,
-                )
-            };
-            match model.and_then(|fit| candidate.postfit(algo, fit, &training)) {
-                Ok(model) => {
-                    for (i, r) in inner.iter().enumerate().filter(|(_, r)| r.fold == fold) {
-                        held[i] = model.predict(&r.x);
-                    }
-                }
-                Err(e) => {
-                    failure = Some(e);
-                    break;
-                }
-            }
-        }
-        if let Some(error) = failure {
-            candidates.push(json!({"value":value,"error":error}));
-            continue;
-        }
-        let actual = inner.iter().map(|v| v.y).collect::<Vec<_>>();
-        let key = p.tuning_metric.as_deref().unwrap_or(p.keys().0);
-        let score = p.measure(&actual, &held, groups)?["raw"][key]
-            .as_f64()
-            .ok_or("调参指标缺失")?;
-        candidates.push(json!({"value":value,"score":score}));
-        let utility = match key {
-            "RMSE" | "MSE" | "MAE" | "Max_error" | "FAR" | "POFD" => -score,
-            "BIAS" => -(score - 1.).abs(),
-            _ => score,
-        };
-        if utility > quality + 1e-12 {
-            best = Some((value, candidate));
-            quality = utility;
-        }
-    }
-    let (chosen, mut config) = best.ok_or("内层候选模型全部失败")?;
-    config.seed = p.seed;
-    let applied = settings::snapshot(&config, algo);
-    Ok((
-        config,
-        json!({"holdout":excluded,"n_train":inner.len(),"folds":k,"metric":p.tuning_metric.as_deref().unwrap_or(p.keys().0),"candidates":candidates,"chosen":chosen,"effective_settings":applied}),
-    ))
 }
 
 fn replicate(p: &Project, pa: usize, cv: usize) -> Project {
@@ -2529,7 +2115,9 @@ fn replicate(p: &Project, pa: usize, cv: usize) -> Project {
         job.models_pa.clear();
         job.grid.retain(|algo, _| job.models.contains(algo));
     }
-    if p.response == "presence" && (p.reference_sampling || !p.background_sizes.is_empty()) {
+    if p.cv_repetitions > 1
+        || p.response == "presence" && (p.reference_sampling || !p.background_sizes.is_empty())
+    {
         job.cv_series_length = Some(p.cv_repetitions);
     }
     background::resolve(&mut job);
@@ -2579,6 +2167,7 @@ fn repeats(p: &Project, out: &Path, progress: &Progress) -> Result<Summary> {
     }
     background::join(&stage, p)?;
     prepare::joined_masks(&stage, p, progress)?;
+    statistics::write_batch(&stage, p, &index, progress)?;
     prepare::batch_report(&stage, p, &index)?;
     fs::write(stage.join("runs.json"), serde_json::to_vec_pretty(&index)?)?;
     fs::write(stage.join("project.json"), serde_json::to_vec_pretty(p)?)?;
@@ -2610,7 +2199,7 @@ fn repeats(p: &Project, out: &Path, progress: &Progress) -> Result<Summary> {
     }
     w.flush()?;
     drop(w);
-    fs::write(stage.join("report.md"),format!("# 重复任务\n\n已运行 {} 个伪缺失样本集，每组 {} 次交叉验证。每次任务目录均保存独立结果。summary.csv 是逐次评分，窗口显示跨任务平均指标和最后一次的栅格缩略图。\n",p.pa_repetitions,p.cv_repetitions))?;
+    fs::write(stage.join("report.md"),format!("# 重复任务\n\n[查看分组统计](statistics.html)\n\n已运行 {} 个伪缺失样本集，每组 {} 次交叉验证。每次任务目录均保存独立结果。summary.csv 是逐次评分，窗口显示跨任务平均指标和最后一次的栅格缩略图。\n",p.pa_repetitions,p.cv_repetitions))?;
     progress.check()?;
     archive::seal(&stage, "batch-audit.json", progress)?;
     progress.check()?;
@@ -2624,6 +2213,7 @@ pub fn forecast(
     out: &Path,
     progress: &Progress,
 ) -> Result<Summary> {
+    let _precision = execution::numeric_context();
     progress.step("检查已保存的模型和变量顺序")?;
     if out.try_exists()? {
         return Err("输出文件夹已存在".into());
@@ -2636,7 +2226,7 @@ pub fn forecast(
     {
         return Err("模型文件过大".into());
     }
-    let audit: serde_json::Value = serde_json::from_slice(&fs::read(audit_file)?)?;
+    let audit = archive::json_file(&audit_file)?;
     if audit["status"] != "complete"
         || audit["model_sha256"] != checksum(&model_file)?
         || audit["project_sha256"] != checksum(&project_file)?
@@ -2680,7 +2270,27 @@ pub fn forecast(
     if table::csv(&sorted) {
         p.template = None;
     }
-    let template_sha = p.template.as_deref().map(checksum).transpose()?;
+    let template_sha = archive::checked_template(previous, &audit, p.template.as_deref())
+        .map_err(|e| format!("SDMFLOW_TEMPLATE: 投影模板与训练记录不符或无法核验 ({e})"))?;
+    let has_baseline = !table::csv(&sorted)
+        && !p.layers.is_empty()
+        && !table::csv(&p.layers)
+        && audit["kind"] != "fold"
+        && (p.binary() || p.response == "ordinal");
+    let baseline_file = if p.binary() {
+        "current/binary.tif"
+    } else {
+        "current/prediction.tif"
+    };
+    let baseline = || {
+        has_baseline
+            .then(|| archive::checked_baseline(previous, &audit, baseline_file))
+            .transpose()
+            .map_err(|e| {
+                format!("SDMFLOW_BASELINE: 原始基准图缺失或校验失败 {baseline_file} ({e})")
+            })
+    };
+    let baseline_sha = baseline()?;
     let digests = sorted
         .iter()
         .map(|p| checksum(p))
@@ -2691,14 +2301,11 @@ pub fn forecast(
         &model,
         &sorted,
         &path.join("current"),
-        if base.join("binary.tif").is_file() || base.join("prediction.tif").is_file() {
-            Some(base.as_path())
-        } else {
-            None
-        },
+        has_baseline.then_some(base.as_path()),
         progress,
     )?;
-    if template_sha != p.template.as_deref().map(checksum).transpose()?
+    if baseline_sha != baseline()?
+        || template_sha != p.template.as_deref().map(checksum).transpose()?
         || digests
             != sorted
                 .iter()
@@ -2710,7 +2317,7 @@ pub fn forecast(
     fs::write(
         path.join("forecast.json"),
         serde_json::to_vec_pretty(
-            &json!({"layers":sorted,"sha256":digests,"template":p.template,"template_sha256":template_sha,"trained_model":audit["model_sha256"],"status":"complete"}),
+            &json!({"layers":sorted,"sha256":digests,"template":p.template,"template_sha256":template_sha,"baseline":has_baseline.then_some(baseline_file),"baseline_sha256":baseline_sha,"trained_model":audit["model_sha256"],"status":"complete"}),
         )?,
     )?;
     progress.check()?;
@@ -2734,6 +2341,7 @@ pub fn reassemble(
     out: &Path,
     progress: &Progress,
 ) -> Result<()> {
+    let _precision = execution::numeric_context();
     progress.step("核对已保存的模型目录和项目参数")?;
     if out.try_exists()? || layers.is_empty() {
         return Err("需要新的输出目录和预测变量".into());
@@ -2810,14 +2418,16 @@ pub fn reassemble(
         .prefix(".partial-ensemble-")
         .tempdir_in(out.parent().ok_or("无效路径")?)?;
     let template_sha = original.template.as_deref().map(checksum).transpose()?;
-    let inputs = layers
+    let inputs = original
+        .layers
         .iter()
         .map(|p| checksum(p))
         .collect::<Result<Vec<_>>>()?;
     blends::generate(&original, previous, temp.path(), &index, progress)?;
     if template_sha != original.template.as_deref().map(checksum).transpose()?
         || inputs
-            != layers
+            != original
+                .layers
                 .iter()
                 .map(|p| checksum(p))
                 .collect::<Result<Vec<_>>>()?

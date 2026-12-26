@@ -92,6 +92,7 @@ pub(super) fn write_model(root: &Path, p: &Project, b: &Bundle, kind: &str) -> R
         root.join("audit.json"),
         serde_json::to_vec_pretty(&json!({
             "status":"complete","kind":kind,"model_sha256":hash,
+            "template_sha256":p.template.as_deref().map(checksum).transpose()?,
             "project_sha256":checksum(&root.join("project.json"))?
         }))?,
     )?;
@@ -395,6 +396,99 @@ pub(super) fn json_file(path: &Path) -> Result<serde_json::Value> {
         return Err("SDMFLOW_RESULT_SIZE".into());
     }
     Ok(serde_json::from_slice(&fs::read(path)?)?)
+}
+
+// Legacy ensembles and folds stored their input checksums in the enclosing run.
+fn parent_audit(dir: &Path, kind: &str) -> Result<(PathBuf, serde_json::Value)> {
+    let (depth, folder) = match kind {
+        "ensemble" => (2, "ensembles"),
+        "fold" => (3, "folds"),
+        _ => return Err("SDMFLOW_PARENT_KIND".into()),
+    };
+    let container = dir
+        .ancestors()
+        .nth(depth - 1)
+        .ok_or("SDMFLOW_PARENT_PATH")?;
+    if container.file_name().and_then(|n| n.to_str()) != Some(folder)
+        || !container.symlink_metadata()?.is_dir()
+    {
+        return Err("SDMFLOW_PARENT_PATH".into());
+    }
+    let root = container.parent().ok_or("SDMFLOW_PARENT_PATH")?;
+    for file in ["assembly.json", "audit.json", "batch-audit.json"] {
+        let path = root.join(file);
+        if path.try_exists()? {
+            let audit = json_file(&path)?;
+            if audit["status"] == "complete" {
+                return Ok((root.to_owned(), audit));
+            }
+        }
+    }
+    Err("SDMFLOW_PARENT_AUDIT".into())
+}
+
+pub(super) fn checked_template(
+    dir: &Path,
+    audit: &serde_json::Value,
+    template: Option<&Path>,
+) -> Result<Option<String>> {
+    let Some(file) = template else {
+        return Ok(None);
+    };
+    let project = json_file(&dir.join("project.json"))?;
+    let key = project["template"]
+        .as_str()
+        .ok_or("SDMFLOW_TEMPLATE_PATH")?;
+    let parent;
+    let source = if audit.get("template_sha256").is_none() && audit["kind"].is_string() {
+        parent = parent_audit(dir, audit["kind"].as_str().unwrap())?.1;
+        &parent
+    } else {
+        audit
+    };
+    let expected = source["template_sha256"]
+        .as_str()
+        .or_else(|| source["input_sha256"][key].as_str())
+        .ok_or("SDMFLOW_TEMPLATE_DIGEST")?;
+    let actual = checksum(file)?;
+    if expected != actual {
+        return Err("SDMFLOW_TEMPLATE_CHANGED".into());
+    }
+    Ok(Some(actual))
+}
+
+pub(super) fn checked_baseline(dir: &Path, audit: &serde_json::Value, key: &str) -> Result<String> {
+    let parent;
+    let (root, record) = if audit.get("artifacts_sha256").is_none() && audit["kind"] == "ensemble" {
+        parent = parent_audit(dir, "ensemble")?;
+        (parent.0.as_path(), &parent.1)
+    } else {
+        (dir, audit)
+    };
+    let path = root.join("artifacts.json");
+    let meta = path.symlink_metadata()?;
+    if !meta.is_file() || meta.len() > 64 * 1024 * 1024 {
+        return Err("SDMFLOW_ARTIFACT_TYPE".into());
+    }
+    let bytes = fs::read(path)?;
+    if record["artifacts_sha256"] != format!("{:x}", Sha256::digest(&bytes)) {
+        return Err("SDMFLOW_ARTIFACT_CHECKSUM".into());
+    }
+    let manifest: BTreeMap<String, String> = serde_json::from_slice(&bytes)?;
+    let file = dir.join(key);
+    let relative = file
+        .strip_prefix(root)?
+        .to_str()
+        .ok_or("SDMFLOW_ARTIFACT_PATH")?
+        .replace('\\', "/");
+    if !dir.join("current").symlink_metadata()?.is_dir() || !file.symlink_metadata()?.is_file() {
+        return Err("SDMFLOW_ARTIFACT_TYPE".into());
+    }
+    let digest = checksum(&file)?;
+    if manifest.get(&relative) != Some(&digest) {
+        return Err("SDMFLOW_RESULT_CHECKSUM".into());
+    }
+    Ok(digest)
 }
 
 pub fn restore(dir: &Path) -> Result<Option<Summary>> {

@@ -1,7 +1,8 @@
 param(
   [Parameter(Mandatory)][string]$Application,
   [Parameter(Mandatory)][string]$Data,
-  [Parameter(Mandatory)][string]$Output
+  [Parameter(Mandatory)][string]$Output,
+  [ValidateRange(1,8)][int]$Workers=1
 )
 $ErrorActionPreference = 'Stop'
 $Application = (Resolve-Path -LiteralPath $Application).Path
@@ -60,7 +61,7 @@ function Assert-SdmflowOutputs([string]$Root, [string]$AuditFile) {
 }
 $cfg = [ordered]@{
   observations=$obs; response='binary'; cv='user'; weights='uniform'; models=$models
-  layers=$current; scenarios=@{future=$future}; ridge=0; importance_reps=1
+  layers=$current; scenarios=@{future=$future}; ridge=0; importance_reps=1; workers=$Workers
 }
 $settings = Join-Path $Output 'project.json'
 $utf8 = New-Object Text.UTF8Encoding($false)
@@ -70,6 +71,14 @@ $replay = Join-Path $Output 'forecast'
 $recombined = Join-Path $Output 'recombined'
 Invoke-SdmflowCheck -Arguments @('--project',$settings,$fit)
 Assert-SdmflowOutputs $fit 'audit.json'
+$execution = (Read-SdmflowJson (Join-Path $fit 'audit.json')).execution
+if ($execution.workers_requested -ne $Workers -or $execution.worker_limit -gt $Workers -or $execution.peak_active -lt 1 -or $execution.peak_active -gt $execution.worker_limit -or $execution.jobs -ne 84 -or $execution.serial_maxent_jobs -ne 6) { throw 'Worker limit or MAXENT scheduling mismatch' }
+$permutation = Import-Csv -LiteralPath (Join-Path $fit 'permutation.csv') -Encoding UTF8
+if ($permutation.Count -ne 420) {throw 'Incomplete permutation results'}
+foreach ($layer in @('statistics.html', 'metric_guide.csv', 'evaluation_summary.csv', 'importance_summary.csv')) {
+  if ((Get-Item -LiteralPath (Join-Path $fit $layer)).Length -eq 0){ throw "Empty summary $layer" }
+}
+"Workers requested $Workers, peak $($execution.peak_active), 420 permutation scores"
 $catalog = Read-SdmflowJson "$fit\catalog.json"
 if ($catalog.members.Count -ne 84) { throw 'Expected 14 models with 5 folds and 1 full fit each' }
 $metrics = Read-SdmflowJson "$fit\metrics.json"

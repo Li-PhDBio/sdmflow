@@ -1,8 +1,8 @@
-use super::{evaluation, fs, Path, Project, Record, Result, Trained};
+use super::{fs, Path, Project, Record, Result, Trained};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-const CSS: &str = r#"
+pub(super) const CSS: &str = r#"
 body{font:16px/1.6 "Microsoft YaHei UI","Segoe UI",sans-serif;color:#182e35;margin:0 auto;max-width:1160px;background:#f6f6f0;padding:34px}
 header{background:#17343d;color:#f5f4eb;padding:26px 32px;border-top:6px solid #ddb165}
 header b{color:#afdfcd;letter-spacing:.12em}
@@ -31,15 +31,28 @@ fn fmt(x: &serde_json::Value) -> String {
         .unwrap_or_else(|| "NA".into())
 }
 pub(super) fn boxplot(groups: &[(String, Vec<f64>)]) -> String {
+    let items = groups
+        .iter()
+        .filter_map(|(name, values)| {
+            let series = values.iter().copied().map(Some).collect::<Vec<_>>();
+            sdmflow_engine::analysis::Summary::from_scores(&series)
+                .ok()
+                .map(|s| (name.clone(), s))
+        })
+        .collect::<Vec<_>>();
+    box_summary(&items)
+}
+
+pub(super) fn box_summary(groups: &[(String, sdmflow_engine::analysis::Summary)]) -> String {
     let width = 560;
     let h = groups.len() * 32 + 42;
     let min = groups
         .iter()
-        .flat_map(|g| g.1.iter().copied())
+        .filter_map(|g| g.1.min)
         .fold(f64::INFINITY, f64::min);
     let max = groups
         .iter()
-        .flat_map(|g| g.1.iter().copied())
+        .filter_map(|g| g.1.max)
         .fold(f64::NEG_INFINITY, f64::max);
     if !min.is_finite() {
         return "<small>无有效记录</small>".into();
@@ -62,16 +75,13 @@ pub(super) fn boxplot(groups: &[(String, Vec<f64>)]) -> String {
             esc(name),
             esc(&short)
         );
-        if v.is_empty() {
+        let (Some(low), Some(high), Some(q1), Some(q3), Some(median), Some(mean)) =
+            (v.min, v.max, v.q25, v.q75, v.median, v.mean)
+        else {
+            let _ = write!(s, r#"<text x="120" y="{}">无有效值</text>"#, y + 4);
             continue;
-        }
-        let mut v = v.clone();
-        v.sort_by(f64::total_cmp);
-        let (l, r) = (x(v[0]), x(v[v.len() - 1]));
-        let a = x(evaluation::quantile(&v, 0.25));
-        let b = x(evaluation::quantile(&v, 0.75));
-        let m = x(evaluation::quantile(&v, 0.5));
-        let mean = v.iter().sum::<f64>() / v.len() as f64;
+        };
+        let (l, r, a, b, m) = (x(low), x(high), x(q1), x(q3), x(median));
         let _ = write!(
             s,
             r##"<path stroke="#709b94" d="M{l:.2} {y} H{r:.2}"/><rect x="{a:.2}" y="{}" width="{:.2}" height="16" fill="#c8e6dc"/><path stroke="#15685f" stroke-width="2" d="M{m:.2} {}v16"/><circle r="4" cx="{:.2}" cy="{y}" fill="#bf6a27"><title>{mean:.5}</title></circle><text x="499" y="{}">{mean:.4}</text>"##,
@@ -152,6 +162,9 @@ pub(super) fn write_all(
         esc(&p.ensemble),
         p.seed
     );
+    doc.push_str(
+        r#"<section><a href="statistics.html">分组统计、置换重要性和指标说明 →</a></section>"#,
+    );
     let (a, b) = p.keys();
     let _=write!(doc,"<section><h2>折外评估</h2><table><tr><th>模型</th><th>{a}</th><th>{b}</th><th>参与集成</th></tr>");
     for (i, name) in names.iter().enumerate() {
@@ -190,6 +203,7 @@ pub(super) fn write_all(
         );
     }
     doc.push_str("</div><small>线段表示全距，色带表示四分位区间，竖线为中位数，橙点和数字为均值。单折仅显示该折数值。</small></section>");
+    let _=write!(doc,"<p>并行训练上限 {}，本次允许 {}，实际同时处理最多 {} 项。拟合与重载共 {} 项，其中单独运行的 MAXENT 任务 {} 项。</p>",p.workers,fit.execution.worker_limit,fit.execution.peak_active,fit.execution.jobs,fit.execution.serial_maxent_jobs);
     doc.push_str(&super::settings::tuning_table(fit, true));
     doc.push_str("<details><summary>已拟合模型与逐折预测</summary><p>查看各次训练所用的样本量、模型文件及预测值。全数据拟合使用同一个模型包。校准系数和阈值可在 <a href=\"fitted_models.csv\">模型清单</a> 中核查。</p>");
     if p.scale_models {

@@ -712,3 +712,161 @@ fn installation_never_changes_path_or_replaces_projects() {
     assert!(!package.contains("rmdir /r "));
     assert!(!package.contains("writeregstr"));
 }
+
+#[test]
+fn forecast_checks_saved_baseline_and_template_before_comparing() {
+    use sdmflow_desktop::project::{execute, forecast, Progress, Project};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let now = root.join("temp.tif");
+    let next = root.join("future/temp.tif");
+    fs::create_dir(root.join("future")).unwrap();
+    let template = root.join("grid.tif");
+    let data = (0..16).map(|i| (i % 4) as f32).collect::<Vec<_>>();
+    layer(&now, 100., &data);
+    layer(&next, 100., &data.iter().rev().copied().collect::<Vec<_>>());
+    fs::copy(&now, &template).unwrap();
+    let csv = root.join("sites.csv");
+    for response in ["binary", "ordinal"] {
+        let mut s = String::from("species,longitude,latitude,response,fold\n");
+        for i in 0..16 {
+            let value = if response == "binary" {
+                usize::from(i % 4 < 2)
+            } else {
+                (i % 4).min(2)
+            };
+            s.push_str(&format!(
+                "S,{},{},{},{}\n",
+                100.5 + (i % 4) as f64,
+                3.5 - (i / 4) as f64,
+                value,
+                1 + i / 4
+            ));
+        }
+        fs::write(&csv, s).unwrap();
+        let p:Project=serde_json::from_value(serde_json::json!({
+            "observations":csv,"layers":[now],"models":["CTA"],"template":template,"cv":"user","response":response,
+            "weights":"uniform","ensemble":if response=="binary"{"EMmean"}else{"EMmode"},
+            "tree":{"cta_min_leaf":1,"cta_min_split":2,"cta_xval":0},"importance_reps":0
+        })).unwrap();
+        let dir = root.join(response);
+        execute(&p, &dir).unwrap();
+        let run = |parent: &Path, output: &str| {
+            forecast(
+                parent,
+                std::slice::from_ref(&next),
+                &dir.join(output),
+                &Progress::default(),
+            )
+        };
+        run(&dir, "valid").unwrap();
+        let base = dir.join(if response == "binary" {
+            "current/binary.tif"
+        } else {
+            "current/prediction.tif"
+        });
+        let original = fs::read(&base).unwrap();
+        fs::copy(&next, &base).unwrap();
+        let error = run(&dir, "corrupt")
+            .err()
+            .expect("replaced baseline must never be trusted")
+            .to_string();
+        assert!(error.contains("SDMFLOW_BASELINE"), "{error}");
+        assert!(!dir.join("corrupt").exists());
+        fs::remove_file(&base).unwrap();
+        assert!(run(&dir, "missing").is_err());
+        assert!(!dir.join("missing").exists());
+        fs::write(&base, original).unwrap();
+        let fold = dir.join("folds/RUN1/CTA");
+        run(&fold, "fold-replay").unwrap();
+        assert!(!dir.join("fold-replay/current/change.tif").exists());
+        fs::copy(&next, &template).unwrap();
+        for source in [&dir, &fold] {
+            let error = run(source, "template-failure").err().unwrap().to_string();
+            assert!(error.contains("SDMFLOW_TEMPLATE"), "{error}");
+            assert!(!dir.join("template-failure").exists());
+        }
+        fs::copy(&now, &template).unwrap();
+        run(&dir, "restored").unwrap();
+        assert_eq!(
+            fs::read(dir.join("valid/current/change.tif")).unwrap(),
+            fs::read(dir.join("restored/current/change.tif")).unwrap()
+        );
+    }
+}
+
+#[test]
+fn assembly_digests_follow_the_sorted_projection_layers() {
+    use sdmflow_desktop::project::{execute, forecast, reassemble, Progress, Project};
+    use sha2::{Digest, Sha256};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let a = root.join("temp.tif");
+    let b = root.join("precip.tif");
+    layer(
+        &a,
+        100.,
+        &(0..16).map(|i| (i % 4) as f32).collect::<Vec<_>>(),
+    );
+    layer(
+        &b,
+        100.,
+        &(0..16).map(|i| (i % 5) as f32).collect::<Vec<_>>(),
+    );
+    let csv = root.join("sites.csv");
+    let mut s = String::from("species,longitude,latitude,response,fold\n");
+    for i in 0..16 {
+        s.push_str(&format!(
+            "S,{},{},{},{}\n",
+            100.5 + (i % 4) as f64,
+            3.5 - (i / 4) as f64,
+            usize::from(i % 4 < 2),
+            1 + i / 4
+        ));
+    }
+    fs::write(&csv, s).unwrap();
+    let mut p: Project = serde_json::from_value(serde_json::json!({
+        "observations":csv,"layers":[a,b],"models":["GLM","SRE"],"cv":"user","response":"binary",
+        "weights":"uniform","importance_reps":0
+    }))
+    .unwrap();
+    let source = root.join("original");
+    execute(&p, &source).unwrap();
+    p.member_source = "folds".into();
+    p.em_by = "all".into();
+    p.selection_dataset = "validation".into();
+    let out = root.join("reversed");
+    let layers = [b, a];
+    reassemble(&source, &p, &layers, &out, &Progress::default()).unwrap();
+    let audit: serde_json::Value =
+        serde_json::from_slice(&fs::read(out.join("assembly.json")).unwrap()).unwrap();
+    for (i, path) in audit["configuration"]["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        let data = fs::read(path.as_str().unwrap()).unwrap();
+        assert_eq!(
+            audit["layer_sha256"][i],
+            format!("{:x}", Sha256::digest(data))
+        );
+    }
+    let ensemble = out.join("ensembles/all");
+    forecast(
+        &ensemble,
+        &layers,
+        &root.join("valid"),
+        &Progress::default(),
+    )
+    .unwrap();
+    fs::copy(&layers[0], ensemble.join("current/binary.tif")).unwrap();
+    assert!(forecast(
+        &ensemble,
+        &layers,
+        &root.join("wrong"),
+        &Progress::default()
+    )
+    .is_err());
+    assert!(!root.join("wrong").exists());
+}

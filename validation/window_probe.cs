@@ -63,6 +63,9 @@ public static class SdmflowWindowProbe {
             Visible(w,121,true);
             Send(w,0,0x0111,121);
             Visible(w,122,true);
+            Visible(w,143,true);
+            if(Send(w,143,0x0146,0)!=8 || Send(w,143,0x0147,0)!=0) throw new Exception("Training worker limits");
+            Send(w,143,0x014e,3);
             Visible(w,142,true);
             if(Send(w,142,0x0146,0)!=6) throw new Exception("Missing DNN choices");
             Send(w,142,0x014e,2);
@@ -78,14 +81,19 @@ public static class SdmflowWindowProbe {
             if(Send(w,141,0x00f0,0)!=0 || Send(w,122,0x00f0,0)!=1 || Send(w,125,0x00f0,0)!=1)
                 throw new Exception("Checkbox did not change");
             Send(w,0,0x0111,126);
+            if(Send(w,143,0x0147,0)!=0) throw new Exception("Worker count reset failed");
             if(Send(w,142,0x0147,0)!=0) throw new Exception("DNN reset failed");
             if(Send(w,122,0x00f0,0)!=0 || Send(w,125,0x00f0,0)!=0)
                 throw new Exception("Reset failed");
             Send(w,0,0x0111,94);
             Visible(w,122,false);
+            Visible(w,143,false);
             Visible(w,116,true);
+            Visible(w,144,true);
+            if(Send(w,96,0x0146,0)!=17) throw new Exception("Missing binary selection metrics");
             Send(w,0,0x0111,116);
             Visible(w,117,true);
+            Visible(w,144,false);
             if(Send(w,117,0x0146,0)!=41) throw new Exception("ODMAP field count");
             Send(w,0,0x0111,120);
             if(Send(w,117,0x0147,0)!=1) throw new Exception("ODMAP navigation");

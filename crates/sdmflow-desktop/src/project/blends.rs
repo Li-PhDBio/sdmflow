@@ -101,9 +101,15 @@ fn select(
     let mut weight = 0.;
     let mut exclusion = score.is_none().then_some("unavailable");
     if let Some(s) = score {
-        let valid = p
-            .score_threshold
-            .is_none_or(|limit| if maximize { s >= limit } else { s <= limit });
+        let valid = p.score_threshold.is_none_or(|limit| {
+            if metric == "BIAS" {
+                (s - 1.).abs() <= limit
+            } else if maximize {
+                s >= limit
+            } else {
+                s <= limit
+            }
+        });
         if !valid {
             exclusion = Some("threshold");
         }
@@ -320,6 +326,7 @@ pub(super) fn generate(
                 progress,
             )?;
         }
+        archive::seal(&path, "audit.json", progress)?;
         included += 1;
     }
     if included == 0 {

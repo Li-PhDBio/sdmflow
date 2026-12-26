@@ -159,3 +159,12 @@ check_portable.py 接收主程序路径、real_data.R 输出目录和可写工�
 3. dnn_fold_reference.R 接收响应目录、新输出目录、响应列表 count abundance relative ordinal multiclass。分折独立初始化 torch 随机种子，种子等于工程种子加折号，全数据折号为 0。
 4. 运行 `python check_stoc.py <Sdmflow.exe> <响应目录> <可写工作目录> --cito <逐折参考目录>`。程序强制执行全部七组拟合的折外与全数据检查，核验训练参数，恰好 14 项且全部通过才返回成功。不可关闭 Python 断言。
 5. check_018_projects.py 接受 0.17.0 程序、0.18.0 程序、旧版 acceptance.py 输出的单次验收目录和可写目录，检查双向兼容边界与异常退出。check_legacy_forecast.py 单独核查已有模型重放。
+
+## 0.19.0 数值与安装复核
+
+各命令按下列顺序传参。生成参考文件使用单独的可写数据副本，原始科研资料只读。Python 验证脚本依靠断言检查结果，请勿使用 -O。实际结果和已知差异见[兼容性记录](../docs/compatibility.md)。
+
+1. 在含 real_data.R 生成的 GuloGulo 模型归档的验证副本中运行 grouped_reference.R，依次给出数据副本目录、空白参考输出目录。check_grouped.py 依次接收程序、同一物种数据目录、参考输出目录、可写验证目录。核查目标值、均值、样本标准差、置换和批次统计。
+2. 对 GuloGulo、PantheraOnca 分别运行 binary_cito.R，依次传入带 observations.csv 和 current 子目录的物种目录、空白参考输出目录。默认使用 42、314、2718 三个种子。需要 biomod2 4.3-4-9、cito 1.2.1 和可工作的 CPU 版 torch 0.17.0。运行 check_binary_cito.py 时依次给出程序、物种目录、相应参考输出目录、可写验证目录。按种子及折号核对样本、参数、预测和 AUC。五种非二元响应沿用 0.18.0 的 check_stoc.py --cito。
+3. 在 Windows 上运行 benchmark_fits.py，依次给出程序、GuloGulo 数据目录、可写验证目录，并指定 `--workers 1 2 4 8 --repeats 3`。timings.csv 记录新拟合和缓存续跑的进程耗时、峰值工作集、读写量和校验文件数。对旧版程序可单独传入 --legacy。
+4. 安装后执行 windows_gui.ps1 核对控件，windows_offline.ps1 增加 `-Workers 4` 检查并行拟合、独立运行时路径、评分与重载。check_legacy_forecast.py 和 check_portable.py 分别验证历史模型和迁移后的工程。单机环境变量隔离不能证明全新断网系统也通过。

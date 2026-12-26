@@ -4,6 +4,22 @@ use std::path::PathBuf;
 fn main() {
     let mut args = std::env::args_os().skip(1);
     if let Some(flag) = args.next() {
+        if flag == "--metrics" {
+            let (Some(kind), Some(path)) = (args.next(), args.next()) else {
+                std::process::exit(2)
+            };
+            if args.next().is_some() {
+                std::process::exit(2)
+            }
+            if let Err(error) = sdmflow_desktop::project::export_metric_guide(
+                &kind.to_string_lossy(),
+                path.as_ref(),
+            ) {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         if flag == "--recover" {
             let (Some(dir), Some(out)) = (args.next(), args.next()) else {
                 std::process::exit(2)
@@ -63,14 +79,13 @@ fn main() {
                 std::process::exit(2)
             };
             let layers = args.map(PathBuf::from).collect::<Vec<_>>();
-            if sdmflow_desktop::project::forecast(
+            if let Err(e) = sdmflow_desktop::project::forecast(
                 file.as_ref(),
                 &layers,
                 out.as_ref(),
                 &Default::default(),
-            )
-            .is_err()
-            {
+            ) {
+                eprintln!("{e}");
                 std::process::exit(1)
             }
             return;
@@ -181,17 +196,17 @@ mod native {
         ("absence", "缺失或低响应样本"),
         ("all", "所有样本"),
     ];
-    const TUNE_SCORE: &[(&str, &str)] = &[
-        ("auto", "随响应类型"),
-        ("AUCroc", "AUCroc"),
-        ("TSS", "TSS"),
-        ("KAPPA", "Kappa"),
-        ("RMSE", "RMSE"),
-        ("MAE", "MAE"),
-        ("Accuracy", "准确率"),
-        ("F1", "F1"),
-    ];
     const ORDINAL: &[(&str, &str)] = &[("cumulative", "累积概率"), ("link", "参考链接值取整")];
+    const WORKERS: &[(&str, &str)] = &[
+        ("1", "1（串行）"),
+        ("2", "2"),
+        ("3", "3"),
+        ("4", "4"),
+        ("5", "5"),
+        ("6", "6"),
+        ("7", "7"),
+        ("8", "8"),
+    ];
     const DNN_RECIPE: &[(&str, &str)] = &[
         ("inherit", "跟随原参数或全局预设"),
         ("cito_default", "cito 默认 · SGD 0.01"),
@@ -206,18 +221,44 @@ mod native {
         ("folds", "各验证折模型"),
         ("both", "全部拟合"),
     ];
-    const BY_SCORE: &[(&str, &str)] = &[
-        ("auto", "随响应类型"),
-        ("AUCroc", "AUCroc"),
-        ("TSS", "TSS"),
-        ("KAPPA", "Kappa"),
-        ("ACCURACY", "ACCURACY"),
-        ("RMSE", "RMSE"),
-        ("MAE", "MAE"),
-        ("Accuracy", "分类准确率"),
-        ("F1", "F1"),
-        ("user", "自定义分数"),
-    ];
+    fn metric_options(response: &str, selection: bool) -> Vec<(&'static str, &'static str)> {
+        let mut options = vec![("auto", "随响应类型")];
+        for item in sdmflow_engine::analysis::metrics(response).unwrap_or_default() {
+            if item.key != "MPA" {
+                options.push((item.key, item.title));
+            }
+        }
+        if selection {
+            options.push(("user", "自定义分数"));
+        }
+        options
+    }
+    unsafe fn sync_scores(
+        hwnd: HWND,
+        response: &str,
+        selection: Option<&str>,
+        tuning: Option<&str>,
+    ) {
+        for (id, wanted) in [(90, tuning), (96, selection)] {
+            let choices = metric_options(response, id == 96);
+            let ctrl = GetDlgItem(hwnd, id);
+            SendMessageW(ctrl, CB_RESETCONTENT, 0, 0);
+            for (key, title) in &choices {
+                let label = if matches!(*key, "user" | "auto") {
+                    title.to_string()
+                } else {
+                    format!("{key} · {title}")
+                };
+                SendMessageW(ctrl, CB_ADDSTRING, 0, wide(&label).as_ptr() as isize);
+            }
+            let selected = choices
+                .iter()
+                .position(|(code, _)| *code == wanted.unwrap_or("auto"))
+                .unwrap_or(0);
+            SendMessageW(ctrl, CB_SETCURSEL, selected, 0);
+            SendMessageW(ctrl, CB_SETDROPPEDWIDTH, 345, 0);
+        }
+    }
     const SUBSETS: &[(&str, &str)] = &[
         ("auto", "优先验证集"),
         ("calibration", "校准集"),
@@ -377,20 +418,20 @@ mod native {
     }
     unsafe fn set_form(hwnd: HWND, p: &Project) {
         APP.with(|a| a.borrow_mut().form.odmap = p.odmap.clone());
+        sync_scores(
+            hwnd,
+            &p.response,
+            p.selection_metric.as_deref(),
+            p.tuning_metric.as_deref(),
+        );
         for (id, opts, v) in [
             (123, ORDINAL, p.parameters.ordinal_method.as_str()),
             (113, LOSSES, p.parameters.regression_loss.as_str()),
             (142, DNN_RECIPE, p.dnn_recipe.as_str()),
             (95, SOURCES, p.member_source.as_str()),
-            (
-                96,
-                BY_SCORE,
-                p.selection_metric.as_deref().unwrap_or("auto"),
-            ),
             (97, SUBSETS, p.selection_dataset.as_str()),
             (93, ALIGN, p.alignment.as_str()),
             (89, BALANCE, p.balance.as_str()),
-            (90, TUNE_SCORE, p.tuning_metric.as_deref().unwrap_or("auto")),
             (11, RESPONSE, p.response.as_str()),
             (12, CV, &p.cv),
             (14, WEIGHT, &p.weights),
@@ -403,6 +444,12 @@ mod native {
             let selected = opts.iter().position(|s| s.0 == v).unwrap_or(usize::MAX);
             SendMessageW(GetDlgItem(hwnd, id), CB_SETCURSEL, selected, 0);
         }
+        SendMessageW(
+            GetDlgItem(hwnd, 143),
+            CB_SETCURSEL,
+            p.workers.saturating_sub(1),
+            0,
+        );
         for (id, value) in [
             (
                 98,
@@ -613,6 +660,7 @@ mod native {
         p.scale_models = SendMessageW(GetDlgItem(hwnd, 125), BM_GETCHECK, 0, 0) == 1;
         p.parameters.regression_loss = param(113, LOSSES)?;
         p.dnn_recipe = param(142, DNN_RECIPE)?;
+        p.workers = param(143, WORKERS)?.parse().map_err(|_| err)?;
         p.reference_sampling = SendMessageW(GetDlgItem(hwnd, 128), BM_GETCHECK, 0, 0) == 1;
         p.aggregation = text(130).parse().map_err(|_| "聚合倍数需为正整数")?;
         p.pa_seed = if text(132).is_empty() {
@@ -659,7 +707,7 @@ mod native {
         p.surface_points = text(115).parse().map_err(|_| err)?;
         p.member_source = param(95, SOURCES)?;
         p.selection_dataset = param(97, SUBSETS)?;
-        let score = param(96, BY_SCORE)?;
+        let score = param(96, &metric_options(&p.response, true))?;
         p.selection_metric = (score != "auto").then_some(score);
         p.score_threshold = if text(98).is_empty() {
             None
@@ -760,7 +808,7 @@ mod native {
         };
         p.alignment = param(93, ALIGN)?;
         p.balance = param(89, BALANCE)?;
-        let tune_key = param(90, TUNE_SCORE)?;
+        let tune_key = param(90, &metric_options(&p.response, false))?;
         p.tuning_metric = (tune_key != "auto").then_some(tune_key);
         p.grid = if text(91).is_empty() {
             Default::default()
@@ -829,13 +877,14 @@ mod native {
         for (id, x, y, w, opts) in [
             (123, 44, 430, 241, ORDINAL),
             (142, 610, 302, 328, DNN_RECIPE),
+            (143, 757, 156, 181, WORKERS),
             (113, 522, 401, 198, LOSSES),
             (95, 42, 164, 202, SOURCES),
-            (96, 273, 164, 205, BY_SCORE),
+            (96, 273, 164, 205, &[]),
             (97, 505, 164, 204, SUBSETS),
             (93, 522, 474, 198, ALIGN),
             (89, 43, 474, 199, BALANCE),
-            (90, 274, 474, 208, TUNE_SCORE),
+            (90, 274, 474, 208, &[]),
             (55, 43, 162, 196, FORMULA),
             (57, 522, 162, 198, FIXED),
             (11, 28, 265, 147, RESPONSE),
@@ -1020,6 +1069,7 @@ mod native {
         for id in 55..=103 {
             ShowWindow(GetDlgItem(hwnd, id), SW_HIDE);
         }
+        control(144, "BUTTON", "指标说明", 537, 518, 188, 40, 0);
         control(116, "BUTTON", "ODMAP 研究信息", 747, 518, 189, 40, 0);
         let selector = control(
             117,
@@ -1083,9 +1133,9 @@ mod native {
             141,
             "BUTTON",
             "Bigboss（未设置）",
-            360,
+            330,
             154,
-            398,
+            351,
             35,
             BS_AUTOCHECKBOX as u32,
         );
@@ -1122,7 +1172,7 @@ mod native {
         control(134, "BUTTON", "重置采样参数", 309, 515, 202, 42, 0);
         control(137, "BUTTON", "选择输出网格模板", 44, 478, 179, 34, 0);
         control(138, "BUTTON", "清除", 232, 478, 67, 34, 0);
-        for i in (112..=126).chain(128..=142) {
+        for i in (112..=126).chain(128..=144) {
             ShowWindow(GetDlgItem(hwnd, i), SW_HIDE);
         }
         set_form(hwnd, &Project::default());
@@ -1250,7 +1300,8 @@ mod native {
         if s.method {
             panel(dc, 16, 81, 956, 541, 0xffffff);
             label(dc, 42, 94, 290, 34, 20, true, teal, "参数预设与校准");
-            label(dc,44,200,875,64,15,false,gray,"默认使用手动参数。与 biomod2 对照时可勾选参考参数，结果仍可能有差异。Bigboss 暂未设置，仅保留旧工程的参数。选择 cito 后 DNN 固定为 50、50，不参与宽度调参。");
+            label(dc, 757, 129, 183, 23, 14, true, ink, "并行训练任务上限");
+            label(dc,44,200,888,66,15,false,gray,"默认使用手动参数。与 biomod2 对照时可勾选参考参数，结果仍可能有差异。Bigboss 仅供旧工程。固定 cito 方案跳过宽度搜索。并行数受可用处理器和预计内存限制，MAXENT 单独运行。");
             label(
                 dc,
                 44,
@@ -1318,7 +1369,7 @@ mod native {
             ] {
                 label(dc, x, y, 210, 24, 14, false, gray, name);
             }
-            label(dc,270,208,650,72,15,false,gray,"默认保留各折模型。选择验证折或全部拟合后，按主页的分组方法另存集成结果。训练折之外的数据不用于确定分折阈值。");
+            label(dc,270,208,650,72,15,false,gray,"点击“指标说明”查看适用指标与目标值。误差类指标按最大值筛选，BIAS 填写允许偏离 1 的最大距离，其余分数按最低值筛选。");
             label(
                 dc,
                 42,
@@ -1762,6 +1813,26 @@ mod native {
             SendMessageW(GetDlgItem(hwnd, 90), CB_SETCURSEL, 0, 0);
             return Ok(());
         }
+        if id == 144 {
+            let idx = SendMessageW(GetDlgItem(hwnd, 11), CB_GETCURSEL, 0, 0) as usize;
+            let (kind, title) = RESPONSE.get(idx).ok_or("请选择响应类型")?;
+            let mut info = String::from(
+                "指标目标与集成筛选阈值分别设置。BIAS 的筛选值是允许偏离 1 的最大距离。\n\n",
+            );
+            for m in sdmflow_engine::analysis::metrics(kind)? {
+                info.push_str(&format!(
+                    "{}  {}　目标 {}　{}\n",
+                    m.key, m.title, m.target, m.interpretation
+                ));
+            }
+            MessageBoxW(
+                hwnd,
+                wide(&info).as_ptr(),
+                wide(&format!("评分指标 · {title}")).as_ptr(),
+                MB_OK | MB_ICONINFORMATION,
+            );
+            return Ok(());
+        }
         if id == 103 {
             for ctrl in 95..=97 {
                 SendMessageW(GetDlgItem(hwnd, ctrl), CB_SETCURSEL, 0, 0);
@@ -1837,6 +1908,7 @@ mod native {
             }
             SendMessageW(GetDlgItem(hwnd, 123), CB_SETCURSEL, 0, 0);
             SendMessageW(GetDlgItem(hwnd, 142), CB_SETCURSEL, 0, 0);
+            SendMessageW(GetDlgItem(hwnd, 143), CB_SETCURSEL, 0, 0);
             SetWindowTextW(GetDlgItem(hwnd, 124), wide("").as_ptr());
             return Ok(());
         }
@@ -1846,7 +1918,7 @@ mod native {
                 s.reporting = !s.reporting;
                 s.reporting
             });
-            for i in (95..=103).chain([76, 94, 121]) {
+            for i in (95..=103).chain([76, 94, 121, 144]) {
                 ShowWindow(GetDlgItem(hwnd, i), if show { SW_HIDE } else { SW_SHOW });
             }
             for i in 117..=120 {
@@ -2016,14 +2088,14 @@ mod native {
                 s.assembly = s.advanced && id == 94 && !s.assembly;
                 (s.advanced, s.learning, s.assembly, s.method, s.sampling)
             });
-            for i in (1..=103).chain(112..=116).chain(121..=142) {
+            for i in (1..=103).chain(112..=116).chain(121..=144) {
                 if i == 54 {
                     continue;
                 }
                 let show = match i {
                     1..=53 => !advanced,
                     76 | 94 | 121 => advanced,
-                    122..=126 | 137 | 138 | 141 | 142 => method,
+                    122..=126 | 137 | 138 | 141 | 142 | 143 => method,
                     127 => !advanced,
                     128..=136 | 139 | 140 => sampling,
                     55..=75 => advanced && !learning && !assembly && !method && !sampling,
@@ -2329,7 +2401,7 @@ mod native {
             let s = app.borrow();
             s.result.is_some() && s.output.is_some()
         });
-        for id in 1..=142 {
+        for id in 1..=144 {
             let c = GetDlgItem(hwnd, id);
             if !c.is_null() {
                 EnableWindow(
@@ -2392,7 +2464,7 @@ mod native {
                 if (w >> 16 == EN_CHANGE as usize
                     || w >> 16 == CBN_SELCHANGE as usize
                     || w >> 16 == 0)
-                    && matches!(w&65535,11..=47|53|55..=75|77..=93|95..=101|103|112..=115|122..=126|128..=132|134|135|141|142)
+                    && matches!(w&65535,11..=47|53|55..=75|77..=93|95..=101|103|112..=115|122..=126|128..=132|134|135|141|142|143)
                     && w & 65535 != 11 =>
             {
                 invalidate_results(hwnd);
@@ -2403,6 +2475,10 @@ mod native {
             WM_COMMAND if w >> 16 == CBN_SELCHANGE as usize && w & 65535 == 11 => {
                 invalidate_results(hwnd);
                 let idx = SendMessageW(GetDlgItem(hwnd, 11), CB_GETCURSEL, 0, 0) as usize;
+                if let Some((response, _)) = RESPONSE.get(idx) {
+                    sync_scores(hwnd, response, None, None);
+                    SetWindowTextW(GetDlgItem(hwnd, 98), wide("").as_ptr());
+                }
                 let binary = idx < 2;
                 if idx != 0 {
                     SendMessageW(GetDlgItem(hwnd, 128), BM_SETCHECK, 0, 0);
@@ -2630,6 +2706,7 @@ mod native {
             assert_eq!(original.member_source, "full");
             let mut chosen = original.clone();
             chosen.selection_metric = Some("TSS".into());
+            chosen.tuning_metric = Some("FAR".into());
             chosen.selection_dataset = "validation".into();
             chosen.member_source = "folds".into();
             chosen.score_threshold = Some(0.7);
@@ -2644,6 +2721,7 @@ mod native {
             chosen.models_pa.insert("GLM".into(), vec![1, 3]);
             chosen.scale_models = true;
             chosen.dnn_recipe = "cito_lower".into();
+            chosen.workers = 4;
             chosen.reference_options = true;
             chosen.parameters.ordinal_method = "link".into();
             chosen.parameters.regression_loss = "mse".into();
@@ -2674,6 +2752,7 @@ mod native {
             assert_eq!(masks.priority_masks, chosen.priority_masks);
             assert_eq!(read.pa_seed, Some(314));
             assert_eq!(read.models_pa, chosen.models_pa);
+            assert_eq!(read.workers, 4);
             assert!(read.reference_options && read.scale_models);
             assert_eq!(read.dnn_recipe, "cito_lower");
             assert_eq!(read.parameters.ordinal_method, "link");
@@ -2682,6 +2761,7 @@ mod native {
             assert_eq!(read.odmap, chosen.odmap);
             assert_eq!(read.weight_decay, Some(1.6));
             assert_eq!(read.selection_metric, chosen.selection_metric);
+            assert_eq!(read.tuning_metric, chosen.tuning_metric);
             assert_eq!(read.chosen_members, chosen.chosen_members);
             set_form(hwnd, &original);
             SendMessageW(hwnd, WM_COMMAND, 54, 0);
@@ -2691,6 +2771,7 @@ mod native {
             assert_eq!(read_form(hwnd).unwrap().prevalence, None);
             assert!(!read_form(hwnd).unwrap().bigboss_options);
             assert_eq!(read_form(hwnd).unwrap().dnn_recipe, "inherit");
+            assert_eq!(read_form(hwnd).unwrap().workers, 1);
             SendMessageW(hwnd, WM_COMMAND, 94, 0);
             assert!(!APP.with(|a| a.borrow().method));
             assert!(APP.with(|a| a.borrow().assembly));

@@ -26,7 +26,7 @@ pub(super) fn validate(p: &Project) -> Result<()> {
     Ok(())
 }
 
-fn csv_text(v: &str) -> String {
+pub(super) fn csv_text(v: &str) -> String {
     if v.trim_start().starts_with(['=', '+', '-', '@']) {
         format!("'{v}")
     } else {
@@ -213,8 +213,8 @@ pub(super) fn protocol(
         set(
             65,
             format!(
-                "Permutation, 1 - Pearson correlation, {} repeats, importance.csv",
-                p.importance_reps
+                "Permutation of all modeling rows per fit, 1 - max(0, rounded {} correlation), {} repeats, permutation.csv",
+                if p.factor(){"Spearman"}else{"Pearson"}, p.importance_reps
             ),
         )
     }
@@ -296,6 +296,7 @@ pub(super) fn protocol(
         p.seed,
         techniques
     );
+    recipe.push_str(&format!("并行训练任务上限为 {}。实际并行情况见 audit.json 的 execution。更改并行数不改变种子和分折。\n\n",p.workers));
     if !dnn.is_empty() {
         recipe.push_str(&format!(
             "{dnn}\n\n每折实际参数见 metrics.json 的 dnn_training 和 effective_settings。\n\n"

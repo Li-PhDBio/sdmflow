@@ -49,7 +49,7 @@ pub fn quantile(sorted: &[f64], q: f64) -> f64 {
     sorted[pos.floor() as usize] * (1. - t) + sorted[pos.ceil() as usize] * t
 }
 
-fn rank(values: &[f64]) -> Vec<f64> {
+pub(crate) fn rank(values: &[f64]) -> Vec<f64> {
     let mut ids: Vec<_> = (0..values.len()).collect();
     ids.sort_by(|&a, &b| values[a].total_cmp(&values[b]));
     let mut dst = vec![0.; ids.len()];
