@@ -1,13 +1,21 @@
 # Sdmflow 桌面架构
 
-本文描述本地 0.19.0 候选版的 Rust 桌面应用。历史命令行原型单独保留在文末。
+本文描述本地 0.20.0 候选版的 Rust 桌面应用。历史命令行原型单独保留在文末。
 
 ## 应用边界
 
 - [sdmflow-desktop](../crates/sdmflow-desktop/src/main.rs) 提供 Win32 中文界面和同一可执行文件的批处理入口。界面把工程交给后台任务，用进度对象接收状态和取消请求。批处理入口包括数据核查、建模、重组、投影、迁移与恢复。
-- [工程管理](../crates/sdmflow-desktop/src/project.rs) 负责读取工程、验证配置、抽样、分折、候选选择、拟合调度与结果发布。当前按算法和验证折依次计算。后台运行只负责保持窗口响应。
+- [工程管理](../crates/sdmflow-desktop/src/project.rs) 负责读取工程、验证配置、抽样、分折、候选选择、拟合调度与结果发布。默认串行。可设置原生拟合任务并行上限，窗口线程不执行模型训练。
 - [sdmflow-engine](../crates/sdmflow-engine/src/lib.rs) 提供设计矩阵、模型训练、预测、评分、校准和集成。树模型的森林、梯度提升和直方图分裂实现位于 [trees](../crates/sdmflow-engine/src/trees)。MAXENT 通过 [独立运行器](../crates/sdmflow-desktop/src/maxent_runner.rs) 使用配套组件。
 - [旧 CLI](../crates/sdmflow-cli) 保留用于历史迁移和测试。旧 CLI 中的 MAXENT 限制不适用于安装完整组件的桌面程序。R、Python 脚本承担对照验证或打包任务。软件的数据接口以 CSV、GeoTIFF 和原生 JSON 工程为主，不计划增加 RData 或 R 自定义函数运行环境。
+
+## Windows 工作台
+
+- [controls.rs](../crates/sdmflow-desktop/src/native/controls.rs) 按原编号创建 144 个控件。页面切换复用相同控件和字段。五页导航使用 150 至 154，检查器使用 155 和 166。地图单独保存视图和鼠标交互状态。
+- [layout.rs](../crates/sdmflow-desktop/src/native/layout.rs) 输出逻辑像素坐标、裁切范围和滚动上限。[desk.rs](../crates/sdmflow-desktop/src/native/desk.rs) 负责窗口尺寸、键盘、滚动、CSV 预读与只读详情。窗口过窄时收起检查器并将导航移到顶部。切换工程后丢弃上份记录的预读通道和文本，重新载入 ODMAP 编辑字段。
+- [render.rs](../crates/sdmflow-desktop/src/native/render.rs) 使用 Win32 GDI 绘制窗口、图标、等高线和按钮。原生复选框与下拉列表保留系统输入行为。预览图取自本次运行的 Summary，深浅外观不会改写输出图层或系统设置。
+- [主窗口](../crates/sdmflow-desktop/src/main.rs) 继续使用原来的 Project、Progress 和后台任务。UI 和命令行共享数据核查、拟合、重组和投影入口。单独读取指标只显示选定文件的折外评分，不挂载结果目录，不改当前模型。
+- [设计原型](../design/desktop/README.md) 用于对照交互与布局。安装器不包含网页运行时，界面不需要本地服务或浏览器。离线 HTML 报告仍可通过系统浏览器查看。
 
 ## 拟合与统计
 

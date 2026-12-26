@@ -38,7 +38,7 @@ try {
     } finally {
         $child.Dispose()
     }
-    'PASS GUI navigation, worker limit, score options, training profiles, calibration, sampling, reset, 41 ODMAP fields and clean exit'
+    'PASS five workspace pages, 144 original controls, scrolling, worker limit, score options, training profiles, calibration, sampling, reset, 41 ODMAP fields and clean exit'
 } finally {
     $env:TEMP=$oldTemp
     $env:TMP=$oldTmp

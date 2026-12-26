@@ -139,8 +139,12 @@ fn main() {
 
 #[cfg(windows)]
 mod native {
+    mod controls;
+    mod desk;
+    mod layout;
     mod maps;
     mod protocol;
+    mod render;
     use sdmflow_desktop::Summary;
     use std::{
         cell::RefCell,
@@ -165,6 +169,7 @@ mod native {
     }
     #[derive(Default)]
     struct Screen {
+        ui: desk::Ui,
         locate: Option<std::sync::mpsc::Receiver<LocateRequest>>,
         form: Project,
         advanced: bool,
@@ -339,6 +344,10 @@ mod native {
         let mut buf = vec![0u16; 65536];
         let multi = matches!(id, 2 | 8 | 140);
         let (pattern, caption) = match id {
+            167 => (
+                "评分文件\0metrics.json\0JSON\0*.json\0",
+                "载入单次建模结果中的 metrics.json",
+            ),
             110 => (
                 "Sdmflow\0layers.json;project.json;runs.json;assembly.json\0",
                 "选择已有结果目录中的项目或图层索引",
@@ -417,7 +426,18 @@ mod native {
         }
     }
     unsafe fn set_form(hwnd: HWND, p: &Project) {
-        APP.with(|a| a.borrow_mut().form.odmap = p.odmap.clone());
+        // 切换工程前丢弃旧预览，先装载新字段再恢复文字变更通知。
+        SetWindowTextW(GetDlgItem(hwnd, 163), wide("").as_ptr());
+        APP.with(|a| {
+            let mut s = a.borrow_mut();
+            s.form.odmap = p.odmap.clone();
+            s.ui.clear_preview();
+            s.ui.project.clear();
+            s.ui.error = false;
+            s.ui.back = layout::Page::Data;
+        });
+        SendMessageW(GetDlgItem(hwnd, 117), CB_SETCURSEL, 0, 0);
+        protocol::select(hwnd, 117);
         sync_scores(
             hwnd,
             &p.response,
@@ -826,358 +846,6 @@ mod native {
             .collect();
         Ok(p)
     }
-    unsafe fn controls(hwnd: HWND, font: HFONT, module: HINSTANCE) {
-        let control =
-            |id: usize, kind: &str, caption: &str, x: i32, y: i32, w: i32, h: i32, style: u32| {
-                let c = CreateWindowExW(
-                    if kind == "EDIT" { WS_EX_CLIENTEDGE } else { 0 },
-                    wide(kind).as_ptr(),
-                    wide(caption).as_ptr(),
-                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | style,
-                    x,
-                    y,
-                    w,
-                    h,
-                    hwnd,
-                    id as HMENU,
-                    module,
-                    null(),
-                );
-                SendMessageW(c, WM_SETFONT, font as usize, 1);
-                c
-            };
-        for (id, x, y, w, label) in [
-            (104, 751, 86, 91, "看地图"),
-            (110, 853, 86, 106, "打开地图"),
-            (106, 567, 82, 64, "放大"),
-            (107, 638, 82, 64, "缩小"),
-            (108, 711, 82, 75, "复位"),
-            (109, 856, 17, 104, "返回工程"),
-            (111, 796, 82, 162, "下一图层"),
-            (54, 124, 17, 64, "高级"),
-            (1, 28, 119, 123, "记录 CSV"),
-            (2, 160, 119, 136, "当前环境层"),
-            (3, 756, 601, 205, "开始建模 / 续跑"),
-            (51, 195, 17, 134, "独立验证 CSV"),
-            (52, 339, 17, 67, "清除"),
-            (48, 417, 17, 126, "加载模型投影"),
-            (49, 554, 17, 126, "结果目录"),
-            (50, 751, 558, 210, "查看报告与图表"),
-            (127, 558, 558, 182, "采样与数据核查"),
-            (4, 694, 17, 124, "打开工程"),
-            (5, 830, 17, 127, "另存工程"),
-            (6, 305, 119, 124, "研究区掩膜"),
-            (7, 438, 119, 83, "清除"),
-            (8, 28, 170, 145, "添加投影情景"),
-            (9, 181, 170, 115, "清空情景"),
-            (10, 602, 601, 130, "取消任务"),
-        ] {
-            control(id, "BUTTON", label, x, y, w, 34, 0);
-        }
-        for (id, x, y, w, opts) in [
-            (123, 44, 430, 241, ORDINAL),
-            (142, 610, 302, 328, DNN_RECIPE),
-            (143, 757, 156, 181, WORKERS),
-            (113, 522, 401, 198, LOSSES),
-            (95, 42, 164, 202, SOURCES),
-            (96, 273, 164, 205, &[]),
-            (97, 505, 164, 204, SUBSETS),
-            (93, 522, 474, 198, ALIGN),
-            (89, 43, 474, 199, BALANCE),
-            (90, 274, 474, 208, &[]),
-            (55, 43, 162, 196, FORMULA),
-            (57, 522, 162, 198, FIXED),
-            (11, 28, 265, 147, RESPONSE),
-            (12, 184, 265, 154, CV),
-            (14, 414, 265, 107, WEIGHT),
-            (15, 28, 327, 126, PA),
-            (17, 28, 531, 126, ENS),
-            (53, 553, 564, 182, GROUP),
-        ] {
-            let ctrl = control(
-                id,
-                "COMBOBOX",
-                "",
-                x,
-                y,
-                w,
-                250,
-                CBS_DROPDOWNLIST as u32 | WS_VSCROLL,
-            );
-            for option in opts {
-                SendMessageW(ctrl, CB_ADDSTRING, 0, wide(option.1).as_ptr() as isize);
-            }
-        }
-        for (id, x, y, w) in [
-            (124, 44, 302, 241),
-            (112, 754, 163, 191),
-            (114, 754, 234, 191),
-            (115, 754, 401, 191),
-            (98, 742, 164, 196),
-            (99, 42, 243, 196),
-            (100, 42, 327, 893),
-            (101, 42, 406, 893),
-            (44, 28, 587, 95),
-            (45, 141, 587, 95),
-            (46, 254, 587, 91),
-            (56, 274, 162, 208),
-            (59, 43, 229, 905),
-            (60, 43, 471, 196),
-            (61, 274, 471, 208),
-            (62, 43, 327, 196),
-            (63, 274, 327, 208),
-            (64, 522, 327, 198),
-            (65, 754, 327, 191),
-            (66, 43, 399, 196),
-            (67, 274, 399, 208),
-            (68, 522, 399, 198),
-            (69, 754, 399, 191),
-            (70, 522, 471, 198),
-            (71, 754, 471, 191),
-            (72, 43, 541, 196),
-            (73, 274, 541, 208),
-            (74, 522, 541, 198),
-            (77, 43, 163, 196),
-            (78, 274, 163, 208),
-            (79, 522, 163, 198),
-            (80, 43, 234, 196),
-            (81, 274, 234, 208),
-            (82, 522, 234, 198),
-            (83, 43, 333, 196),
-            (84, 274, 333, 208),
-            (85, 522, 333, 198),
-            (86, 754, 333, 191),
-            (87, 43, 401, 196),
-            (88, 274, 401, 208),
-            (91, 43, 551, 905),
-            (13, 347, 265, 58),
-            (16, 163, 327, 90),
-            (22, 263, 327, 78),
-            (23, 350, 327, 78),
-            (25, 437, 327, 84),
-            (19, 28, 388, 84),
-            (20, 121, 388, 75),
-            (21, 205, 388, 81),
-            (26, 295, 388, 70),
-            (27, 374, 388, 65),
-            (28, 448, 388, 73),
-            (18, 165, 531, 84),
-            (29, 261, 531, 86),
-        ] {
-            let c = control(id, "EDIT", "", x, y, w, 28, ES_AUTOHSCROLL as u32);
-            SendMessageW(c, windows_sys::Win32::UI::Controls::EM_SETLIMITTEXT, 48, 0);
-        }
-        control(
-            47,
-            "BUTTON",
-            "内层调参",
-            363,
-            587,
-            149,
-            28,
-            BS_AUTOCHECKBOX as u32,
-        );
-        control(
-            24,
-            "BUTTON",
-            "同像元去重",
-            363,
-            531,
-            148,
-            28,
-            BS_AUTOCHECKBOX as u32,
-        );
-        for (i, &algo) in MODELS.iter().enumerate() {
-            let x = [28, 95, 163, 224, 283, 342, 426][i % 7];
-            control(
-                30 + i,
-                "BUTTON",
-                algo,
-                x,
-                if i < 7 { 450 } else { 477 },
-                if i % 7 == 6 {
-                    96
-                } else if i % 7 == 5 {
-                    83
-                } else if i % 7 == 4 {
-                    57
-                } else {
-                    63
-                },
-                24,
-                BS_AUTOCHECKBOX as u32,
-            );
-        }
-        control(
-            75,
-            "BUTTON",
-            "训练折选择 TSS 阈值",
-            754,
-            539,
-            209,
-            30,
-            BS_AUTOCHECKBOX as u32,
-        );
-        control(
-            58,
-            "BUTTON",
-            "双变量响应",
-            754,
-            162,
-            192,
-            28,
-            BS_AUTOCHECKBOX as u32,
-        );
-        SendMessageW(
-            GetDlgItem(hwnd, 59),
-            windows_sys::Win32::UI::Controls::EM_SETLIMITTEXT,
-            1024,
-            0,
-        );
-        control(76, "BUTTON", "其他模型与调参", 748, 92, 195, 33, 0);
-        control(92, "BUTTON", "重置模型参数", 750, 466, 194, 34, 0);
-        SendMessageW(
-            GetDlgItem(hwnd, 91),
-            windows_sys::Win32::UI::Controls::EM_SETLIMITTEXT,
-            1024,
-            0,
-        );
-        control(94, "BUTTON", "集成成员与筛选", 548, 92, 186, 33, 0);
-        control(102, "BUTTON", "从已有结果重组并投影", 42, 518, 276, 40, 0);
-        control(103, "BUTTON", "清空筛选条件", 342, 518, 180, 40, 0);
-        for id in [100, 101] {
-            SendMessageW(
-                GetDlgItem(hwnd, id),
-                windows_sys::Win32::UI::Controls::EM_SETLIMITTEXT,
-                65534,
-                0,
-            );
-        }
-        control(
-            105,
-            "COMBOBOX",
-            "",
-            22,
-            85,
-            528,
-            435,
-            CBS_DROPDOWNLIST as u32 | WS_VSCROLL,
-        );
-        for id in [105, 106, 107, 108, 109, 111] {
-            ShowWindow(GetDlgItem(hwnd, id), SW_HIDE);
-        }
-        for id in 55..=103 {
-            ShowWindow(GetDlgItem(hwnd, id), SW_HIDE);
-        }
-        control(144, "BUTTON", "指标说明", 537, 518, 188, 40, 0);
-        control(116, "BUTTON", "ODMAP 研究信息", 747, 518, 189, 40, 0);
-        let selector = control(
-            117,
-            "COMBOBOX",
-            "",
-            42,
-            208,
-            585,
-            420,
-            CBS_DROPDOWNLIST as u32 | WS_VSCROLL,
-        );
-        for &(key, title) in protocol::FIELDS {
-            SendMessageW(
-                selector,
-                CB_ADDSTRING,
-                0,
-                wide(&format!("{key:02}   {title}")).as_ptr() as isize,
-            );
-        }
-        SendMessageW(selector, CB_SETCURSEL, 0, 0);
-        let edit = control(
-            118,
-            "EDIT",
-            "",
-            42,
-            301,
-            886,
-            194,
-            WS_VSCROLL | (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32,
-        );
-        SendMessageW(
-            edit,
-            windows_sys::Win32::UI::Controls::EM_SETLIMITTEXT,
-            8192,
-            0,
-        );
-        control(119, "BUTTON", "上一项", 657, 205, 129, 34, 0);
-        control(120, "BUTTON", "下一项", 798, 205, 129, 34, 0);
-        control(121, "BUTTON", "参数预设与校准", 351, 92, 184, 33, 0);
-        control(
-            122,
-            "BUTTON",
-            "按算法应用参考参数",
-            44,
-            154,
-            258,
-            35,
-            BS_AUTOCHECKBOX as u32,
-        );
-        control(
-            125,
-            "BUTTON",
-            "二元模型预测校准",
-            360,
-            300,
-            246,
-            35,
-            BS_AUTOCHECKBOX as u32,
-        );
-        control(
-            141,
-            "BUTTON",
-            "Bigboss（未设置）",
-            330,
-            154,
-            351,
-            35,
-            BS_AUTOCHECKBOX as u32,
-        );
-        control(126, "BUTTON", "恢复本页默认值", 44, 534, 220, 40, 0);
-        control(
-            128,
-            "BUTTON",
-            "使用参考抽样规则",
-            44,
-            155,
-            303,
-            33,
-            BS_AUTOCHECKBOX as u32,
-        );
-        for (id, x, y, w) in [
-            (129, 44, 264, 466),
-            (130, 550, 264, 162),
-            (132, 748, 264, 188),
-            (131, 44, 369, 695),
-            (135, 44, 462, 891),
-        ] {
-            let c = control(id, "EDIT", "", x, y, w, 29, ES_AUTOHSCROLL as u32);
-            SendMessageW(
-                c,
-                windows_sys::Win32::UI::Controls::EM_SETLIMITTEXT,
-                if id == 131 { 65534 } else { 2048 },
-                0,
-            );
-        }
-        control(139, "BUTTON", "追加优先掩膜", 750, 368, 185, 31, 0);
-        control(133, "BUTTON", "仅核查并导出分折", 44, 515, 247, 42, 0);
-        control(136, "BUTTON", "导出可迁移工程", 536, 515, 188, 42, 0);
-        control(140, "BUTTON", "重新定位原始文件", 739, 515, 195, 42, 0);
-        control(134, "BUTTON", "重置采样参数", 309, 515, 202, 42, 0);
-        control(137, "BUTTON", "选择输出网格模板", 44, 478, 179, 34, 0);
-        control(138, "BUTTON", "清除", 232, 478, 67, 34, 0);
-        for i in (112..=126).chain(128..=144) {
-            ShowWindow(GetDlgItem(hwnd, i), SW_HIDE);
-        }
-        set_form(hwnd, &Project::default());
-        update(hwnd)
-    }
     unsafe fn label(
         dc: HDC,
         x: i32,
@@ -1238,543 +906,13 @@ mod native {
         DeleteObject(brush);
     }
 
-    unsafe fn paint(hwnd: HWND, s: &Screen) {
-        let mut ps = PAINTSTRUCT::default();
-        let dc = BeginPaint(hwnd, &mut ps);
-        SetBkMode(dc, TRANSPARENT as i32);
-        let ink = 0x3a2c1b;
-        let teal = 0x6c5904;
-        let gray = 0x766d60;
-        panel(dc, 0, 0, 1100, 800, 0xf6f7f7);
-        panel(dc, 0, 0, 1100, 68, 0x40331a);
-        label(dc, 28, 15, 98, 46, 21, true, 0xffffff, "Sdmflow");
-        if let Some(browser) = &s.atlas {
-            browser.paint(dc);
-            EndPaint(hwnd, &ps);
-            return;
-        }
-        if s.sampling {
-            panel(dc, 16, 81, 956, 541, 0xffffff);
-            label(dc, 42, 95, 295, 30, 19, true, teal, "采样与数据核查");
-            label(dc,354,145,586,66,14,false,gray,"表格候选点按行抽取。经纬度栅格按纬度加权。先在主页选择背景方法、重复次数、距离和交叉验证方式。");
-            for (x, y, w, title) in [
-                (44, 233, 469, "各组背景数量，留空时沿用主页设置"),
-                (550, 233, 185, "聚合倍数"),
-                (748, 233, 197, "独立背景随机种子"),
-                (
-                    44,
-                    339,
-                    846,
-                    "分类水平采样优先顺序，输入逗号分隔的 CSV 列名，或逐张添加栅格掩膜",
-                ),
-            ] {
-                label(dc, x, y, w, 24, 14, true, ink, title);
-            }
-            label(dc,44,301,879,40,14,false,gray,"示例  120, 80, 120。重复次数需设为 3。聚合 1 表示保持原栅格，按块聚合只适用于参考随机与距离抽样。");
-            label(dc,44,400,886,24,14,false,gray,"从左到右优先覆盖稀有类别。栅格中 1 表示优先，0 或 NoData 留待后续抽样。清空上方输入框即可移除。");
-            label(
-                dc,
-                44,
-                430,
-                886,
-                26,
-                14,
-                false,
-                ink,
-                r#"指定算法使用的背景组，未列出的算法使用全部组。示例  {"GLM":[1,3],"SRE":[1,2]}"#,
-            );
-            label(
-                dc,
-                44,
-                578,
-                870,
-                30,
-                14,
-                false,
-                gray,
-                "选择结果目录中的 project.json。重新定位仅接受内容一致的备份，生成新副本。分享前请检查数据和历史路径。",
-            );
-            EndPaint(hwnd, &ps);
-            return;
-        }
-        if s.method {
-            panel(dc, 16, 81, 956, 541, 0xffffff);
-            label(dc, 42, 94, 290, 34, 20, true, teal, "参数预设与校准");
-            label(dc, 757, 129, 183, 23, 14, true, ink, "并行训练任务上限");
-            label(dc,44,200,888,66,15,false,gray,"默认使用手动参数。与 biomod2 对照时可勾选参考参数，结果仍可能有差异。Bigboss 仅供旧工程。固定 cito 方案跳过宽度搜索。并行数受可用处理器和预计内存限制，MAXENT 单独运行。");
-            label(
-                dc,
-                44,
-                269,
-                290,
-                25,
-                15,
-                true,
-                ink,
-                "平衡权重的目标出现比例",
-            );
-            label(
-                dc,
-                44,
-                341,
-                285,
-                53,
-                14,
-                false,
-                gray,
-                "留空保持原设置。参考预设默认为 0.5。仅适用于二元平衡权重。",
-            );
-            label(
-                dc,
-                610,
-                269,
-                323,
-                25,
-                15,
-                true,
-                ink,
-                "DNN 训练方式（优先于上方预设）",
-            );
-            label(dc,360,341,561,58,14,false,gray,"校准只用训练折，SRE 不校准。cito 使用两层各 50 个单元和 100 轮训练。若损失发散，可选择较低学习率。");
-            label(dc, 44, 400, 305, 24, 15, true, ink, "有序分类 GLM 与 GAM");
-            label(dc,360,421,554,82,14,false,gray,"累积概率模式拟合各等级分界。参考模式把最低等级与其他等级分开建模，再按链接值取整。开启参考预设会自动使用后者。");
-            let template = s
-                .form
-                .template
-                .as_deref()
-                .and_then(Path::file_name)
-                .map(|v| v.to_string_lossy().into_owned())
-                .unwrap_or_else(|| {
-                    "默认采用第一图层。可另选 WGS84 经纬度栅格，仅使用其网格。".into()
-                });
-            label(dc, 320, 483, 625, 42, 14, false, ink, &template);
-            label(dc,306,528,601,63,14,false,gray,"启用调参后，可在报告中查看各折和全数据拟合实际采用的参数。DNN 训练方式可单独指定。");
-            EndPaint(hwnd, &ps);
-            return;
-        }
-        if s.reporting {
-            protocol::paint_editor(dc, &s.form);
-            EndPaint(hwnd, &ps);
-            return;
-        }
-        if s.assembly {
-            panel(dc, 16, 81, 956, 562, 0xffffff);
-            label(dc, 42, 94, 498, 34, 20, true, teal, "按校准任务选择模型");
-            for (x, y, name) in [
-                (42, 136, "纳入哪些拟合"),
-                (273, 136, "选择指标"),
-                (505, 136, "评分来源"),
-                (742, 136, "筛选阈值，可留空"),
-                (42, 215, "权重倍数，空为按比例"),
-            ] {
-                label(dc, x, y, 210, 24, 14, false, gray, name);
-            }
-            label(dc,270,208,650,72,15,false,gray,"点击“指标说明”查看适用指标与目标值。误差类指标按最大值筛选，BIAS 填写允许偏离 1 的最大距离，其余分数按最低值筛选。");
-            label(
-                dc,
-                42,
-                295,
-                903,
-                28,
-                15,
-                false,
-                ink,
-                "成员编号，逗号分隔。留空选择全部。示例  PA1_RUN1_GLM, PA1_RUN3_SRE",
-            );
-            label(
-                dc,
-                42,
-                378,
-                903,
-                28,
-                15,
-                false,
-                ink,
-                r#"自定义分数表，仅在选择对应指标时使用。示例  {"PA1_RUN1_GLM":0.8,"PA1_RUN3_SRE":0.6}"#,
-            );
-            label(dc,42,452,890,56,14,false,gray,"优先验证集会对全数据拟合使用校准分数。按参考规则，SRE 不参与二元加权均值。筛选后没有可用模型时保留失败原因。");
-            label(dc,42,572,894,58,14,false,gray,"重组时先选择此前运行的 catalog.json 或 runs.json，再选择新的环境层或预测表。该操作只加载已有模型，不执行训练。");
-            EndPaint(hwnd, &ps);
-            return;
-        }
-        if s.learning {
-            panel(dc, 16, 81, 956, 541, 0xffffff);
-            label(dc, 42, 95, 665, 30, 19, true, teal, "平滑、样条和最大熵");
-            label(dc, 42, 271, 800, 30, 19, true, teal, "神经网络");
-            for (x, y, title) in [
-                (754, 138, "CTA 内折数，0 关闭"),
-                (754, 207, "单变量曲线点数"),
-                (522, 375, "数值 DNN 损失"),
-                (754, 375, "双变量每轴点数"),
-                (43, 138, "GAM 平滑惩罚"),
-                (274, 138, "MARS 剪枝惩罚"),
-                (522, 138, "FDA 剪枝惩罚"),
-                (43, 207, "MAXNET 正则乘数"),
-                (274, 207, "MAXENT 正则乘数"),
-                (522, 207, "MAXENT 最大迭代"),
-                (43, 307, "ANN 隐层单元"),
-                (274, 307, "DNN 隐层，以逗号分隔"),
-                (522, 307, "学习率"),
-                (754, 307, "权重衰减"),
-                (43, 375, "批大小"),
-                (274, 375, "轮数，留空自动"),
-                (522, 448, "与第一图层对齐"),
-                (43, 448, "分层依据"),
-                (274, 448, "内层调参指标"),
-            ] {
-                label(dc, x, y, 213, 22, 14, false, gray, title)
-            }
-            label(
-                dc,
-                43,
-                522,
-                910,
-                24,
-                14,
-                false,
-                gray,
-                r#"候选网格 JSON，留空使用默认值。示例  {"GLM":[0.1,1,10],"SRE":[0.01,0.025]}"#,
-            );
-            label(
-                dc,
-                43,
-                590,
-                885,
-                23,
-                14,
-                false,
-                ink,
-                "投影输入请选最邻近或双线性。输出采用 WGS84 经纬度网格，分类变量和掩膜始终取最邻近。",
-            );
-            EndPaint(hwnd, &ps);
-            return;
-        }
-        if s.advanced {
-            panel(dc, 16, 81, 956, 541, 0xffffff);
-            label(dc, 42, 95, 860, 30, 19, true, teal, "模型公式和响应曲线");
-            label(
-                dc,
-                42,
-                266,
-                880,
-                32,
-                19,
-                true,
-                teal,
-                "分类树、随机森林与提升树",
-            );
-            for (x, y, title) in [
-                (43, 135, "GLM 公式"),
-                (274, 135, "交互深度  0 至 2"),
-                (522, 135, "曲线固定值"),
-                (43, 203, "分类环境变量名，以逗号分隔。类别需编码为整数。"),
-                (43, 300, "CTA 复杂度代价"),
-                (274, 300, "CTA 最大深度"),
-                (522, 300, "CTA 最小分裂数"),
-                (754, 300, "CTA 叶节点下限"),
-                (43, 373, "GBM 树深"),
-                (274, 373, "GBM 叶节点下限"),
-                (522, 373, "GBM 行抽样比例"),
-                (754, 373, "GBM 学习率"),
-                (43, 445, "候选变量数，空为自动"),
-                (274, 445, "森林与二阶树叶节点下限"),
-                (522, 445, "二阶树行抽样比例"),
-                (754, 445, "二阶树学习率"),
-                (43, 516, "二阶树分裂惩罚"),
-                (274, 516, "二阶树正则惩罚"),
-                (522, 516, "区间显著性水平"),
-            ] {
-                label(
-                    dc,
-                    x,
-                    y,
-                    if y == 203 { 875 } else { 213 },
-                    24,
-                    14,
-                    false,
-                    gray,
-                    title,
-                );
-            }
-            label(dc,42,584,888,24,14,false,ink,"点击顶部的“返回”继续，当前设置会随工程保存。内层调参启用时，候选项会覆盖相应参数。");
-            EndPaint(hwnd, &ps);
-            return;
-        }
-        panel(dc, 16, 81, 520, 544, 0xffffff);
-        let eval = s
-            .form
-            .evaluation
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|| "未选择独立验证集".into());
-        label(dc, 238, 90, 277, 24, 14, false, gray, &eval);
-        panel(dc, 548, 81, 424, 490, 0xffffff);
-        label(dc, 28, 89, 493, 26, 17, true, teal, "01    观测与环境");
-        label(
-            dc,
-            304,
-            174,
-            218,
-            26,
-            14,
-            false,
-            ink,
-            &format!(
-                "{} 个变量   {} 个情景   掩膜{}",
-                s.form.layers.len() + s.form.table_columns.len(),
-                s.form.scenarios.len(),
-                if s.form.mask.is_some() {
-                    "已选"
-                } else {
-                    "未选"
-                }
-            ),
-        );
-        label(dc, 28, 211, 495, 25, 17, true, teal, "02    采样与交叉验证");
-        for (x, y, w, name) in [
-            (28, 564, 104, "背景重复"),
-            (141, 564, 105, "验证重复"),
-            (254, 564, 104, "留出训练比"),
-            (28, 242, 130, "响应类型"),
-            (184, 242, 135, "验证方案"),
-            (347, 242, 60, "折数"),
-            (414, 242, 105, "权重"),
-            (28, 304, 120, "背景策略"),
-            (163, 304, 93, "背景上限"),
-            (263, 304, 84, "最小 km"),
-            (350, 304, 84, "最大 km"),
-            (437, 304, 83, "稀疏 km"),
-            (28, 365, 90, "随机种子"),
-            (121, 365, 80, "岭系数"),
-            (205, 365, 83, "SRE 分位"),
-            (295, 365, 70, "树数量"),
-            (374, 365, 65, "树深"),
-            (448, 365, 72, "置换次数"),
-            (28, 510, 126, "集成方法"),
-            (165, 510, 90, "二值阈值"),
-            (261, 510, 90, "最低 AUC"),
-        ] {
-            label(dc, x, y, w, 22, 14, false, gray, name)
-        }
-        label(dc, 28, 426, 161, 26, 17, true, teal, "03    模型与集成");
-        let source = if SendMessageW(GetDlgItem(hwnd, 141), BM_GETCHECK, 0, 0) == 1 {
-            "Bigboss（旧工程）"
-        } else if SendMessageW(GetDlgItem(hwnd, 122), BM_GETCHECK, 0, 0) == 1 {
-            "参考参数"
-        } else {
-            "手动参数"
-        };
-        let choice = SendMessageW(GetDlgItem(hwnd, 142), CB_GETCURSEL, 0, 0);
-        let extra = match choice {
-            1 => " · DNN cito 0.01",
-            2 => " · DNN cito 0.001",
-            3..=5 => " · DNN 单独设置",
-            _ => "",
-        };
-        label(
-            dc,
-            196,
-            426,
-            327,
-            25,
-            14,
-            false,
-            gray,
-            &format!("参数来源  {source}{extra}"),
-        );
-        label(
-            dc,
-            564,
-            90,
-            390,
-            29,
-            17,
-            true,
-            teal,
-            "当前环境    /    预测结果",
-        );
-        if let Some(r) = &s.result {
-            let prepared = s
-                .output
-                .as_ref()
-                .is_some_and(|path| path.join("preparation.json").is_file());
-            if r.width == 0 || r.height == 0 {
-                label(
-                    dc,
-                    579,
-                    175,
-                    355,
-                    132,
-                    18,
-                    true,
-                    teal,
-                    if prepared {
-                        "数据核查已完成。打开报告查看分折状态和样本明细。"
-                    } else {
-                        "结果已生成。请打开结果目录查看逐行预测或各组投影。"
-                    },
-                );
-            } else {
-                let mut bmp = BITMAPINFO::default();
-                bmp.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-                bmp.bmiHeader.biWidth = r.width as i32;
-                bmp.bmiHeader.biHeight = -(r.height as i32);
-                bmp.bmiHeader.biPlanes = 1;
-                bmp.bmiHeader.biBitCount = 32;
-                let scale = f64::min(386. / r.width as f64, 240. / r.height as f64);
-                let w = ((r.width as f64 * scale) as i32).max(1);
-                let h = ((r.height as f64 * scale) as i32).max(1);
-                StretchDIBits(
-                    dc,
-                    760 - w / 2,
-                    250 - h / 2,
-                    w,
-                    h,
-                    0,
-                    0,
-                    r.width as i32,
-                    r.height as i32,
-                    r.preview.as_ptr().cast(),
-                    &bmp,
-                    DIB_RGB_COLORS,
-                    SRCCOPY,
-                );
-                for i in 0..160 {
-                    let tone = |a: f64, b: f64| (a + (b - a) * i as f64 / 159.) as u32;
-                    panel(
-                        dc,
-                        577 + i,
-                        392,
-                        1,
-                        11,
-                        tone(247., 6.) | tone(239., 102.) << 8 | tone(197., 94.) << 16,
-                    );
-                }
-                label(
-                    dc,
-                    576,
-                    408,
-                    267,
-                    26,
-                    13,
-                    false,
-                    gray,
-                    "低                                高       灰色为无数据",
-                );
-            }
-            label(
-                dc,
-                575,
-                446,
-                376,
-                39,
-                20,
-                true,
-                ink,
-                &["AUCroc", "TSS", "RMSE", "MAE", "Accuracy", "F1"]
-                    .iter()
-                    .filter_map(|&k| {
-                        r.metrics.get(k).map(|v| {
-                            format!(
-                                "{}  {}",
-                                k,
-                                v.map(|x| format!("{x:.3}")).unwrap_or("NA".into())
-                            )
-                        })
-                    })
-                    .collect::<Vec<_>>()
-                    .join("    "),
-            );
-            label(
-                dc,
-                575,
-                488,
-                380,
-                66,
-                15,
-                false,
-                gray,
-                &if prepared {
-                    "已导出训练与验证掩码。未训练模型。".into()
-                } else if r.metrics.is_empty() {
-                    "由已保存模型投影".to_string()
-                } else if r.metrics.contains_key("AUCroc") {
-                    format!(
-                        "出现点 {}    负样本 {}\n折外汇总，完整输出见结果目录。",
-                        r.presences, r.background
-                    )
-                } else {
-                    format!("样本数 {}    折外汇总", r.presences + r.background)
-                },
-            );
-        } else {
-            panel(dc, 564, 132, 393, 164, 0xf3f7f3);
-            let fname = |p: &Path| {
-                p.file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_string()
-            };
-            let csv = if s.form.observations.as_os_str().is_empty() {
-                "请选择单物种记录表".to_string()
-            } else {
-                fname(&s.form.observations)
-            };
-            label(dc, 579, 148, 365, 30, 16, true, ink, &csv);
-            let layers = s
-                .form
-                .layers
-                .iter()
-                .map(|p| fname(p))
-                .chain(s.form.table_columns.iter().cloned())
-                .collect::<Vec<_>>()
-                .join("   ");
-            label(
-                dc,
-                579,
-                185,
-                357,
-                94,
-                14,
-                false,
-                teal,
-                if layers.is_empty() {
-                    "按 Ctrl 多选单波段 GeoTIFF。\n支持 WGS84 经纬度、Web Mercator 和 WGS84 UTM。投影栅格请启用重采样。"
-                } else {
-                    &layers
-                },
-            );
-            label(dc, 570, 318, 378, 29, 18, true, ink, "数据准备");
-            label(dc,570,354,377,181,15,false,gray,"记录表包含 species、longitude 和 latitude。有无数据增加 presence 列。自定义分折时，fold 从 1 开始。\n\n当前和未来环境变量使用相同文件名。掩膜内有效像元需大于 0。\n\n输出写入记录表旁的新目录。重新运行时，只有输入、代码和参数都一致才复用检查点。");
-        }
-        label(
-            dc,
-            24,
-            631,
-            570,
-            36,
-            13,
-            false,
-            ink,
-            if s.status.is_empty() {
-                if SendMessageW(GetDlgItem(hwnd, 141), BM_GETCHECK, 0, 0) == 1 {
-                    "旧工程沿用历史 Bigboss 参数。关闭后恢复手动模式。"
-                } else if SendMessageW(GetDlgItem(hwnd, 122), BM_GETCHECK, 0, 0) == 1 {
-                    "已启用参考参数，适合与 biomod2 进行配对核查。"
-                } else {
-                    "默认手动参数。对照 biomod2 可在“高级 → 参数预设与校准”中选择参考参数。"
-                }
-            } else {
-                &s.status
-            },
-        );
-        EndPaint(hwnd, &ps);
-    }
     fn info(text: impl Into<String>) {
         APP.with(|a| a.borrow_mut().status = text.into());
     }
     unsafe fn command(hwnd: HWND, id: usize) -> Result<(), String> {
+        if id == 157 {
+            return desk::action(hwnd, id);
+        }
         if id == 10 {
             APP.with(|a| a.borrow().progress.cancel());
             info("正在取消，已完成的折将保留。");
@@ -1782,6 +920,9 @@ mod native {
         }
         if APP.with(|a| a.borrow().task.is_some()) {
             return Ok(());
+        }
+        if matches!(id, 54 | 76 | 94 | 116 | 121 | 127 | 150..=162 | 165..=169) {
+            return desk::action(hwnd, id);
         }
         if (104..=111).contains(&id) {
             return maps::action(hwnd, id);
@@ -1910,32 +1051,6 @@ mod native {
             SendMessageW(GetDlgItem(hwnd, 142), CB_SETCURSEL, 0, 0);
             SendMessageW(GetDlgItem(hwnd, 143), CB_SETCURSEL, 0, 0);
             SetWindowTextW(GetDlgItem(hwnd, 124), wide("").as_ptr());
-            return Ok(());
-        }
-        if id == 116 {
-            let show = APP.with(|a| {
-                let mut s = a.borrow_mut();
-                s.reporting = !s.reporting;
-                s.reporting
-            });
-            for i in (95..=103).chain([76, 94, 121, 144]) {
-                ShowWindow(GetDlgItem(hwnd, i), if show { SW_HIDE } else { SW_SHOW });
-            }
-            for i in 117..=120 {
-                ShowWindow(GetDlgItem(hwnd, i), if show { SW_SHOW } else { SW_HIDE });
-            }
-            SetWindowTextW(
-                GetDlgItem(hwnd, 116),
-                wide(if show {
-                    "返回集成设置"
-                } else {
-                    "ODMAP 研究信息"
-                })
-                .as_ptr(),
-            );
-            if show {
-                protocol::select(hwnd, 117);
-            }
             return Ok(());
         }
         if id == 139 {
@@ -2070,81 +1185,13 @@ mod native {
             }
             return Ok(());
         }
-        if matches!(id, 54 | 76 | 94 | 121 | 127) {
-            if APP.with(|a| a.borrow().reporting) {
-                command(hwnd, 116)?;
-            }
-            let (advanced, learning, assembly, method, sampling) = APP.with(|a| {
-                let mut s = a.borrow_mut();
-                if id == 54 {
-                    s.advanced = !s.advanced
-                }
-                if id == 127 {
-                    s.advanced = true;
-                }
-                s.sampling = id == 127;
-                s.method = s.advanced && id == 121 && !s.method;
-                s.learning = s.advanced && id == 76 && !s.learning;
-                s.assembly = s.advanced && id == 94 && !s.assembly;
-                (s.advanced, s.learning, s.assembly, s.method, s.sampling)
-            });
-            for i in (1..=103).chain(112..=116).chain(121..=144) {
-                if i == 54 {
-                    continue;
-                }
-                let show = match i {
-                    1..=53 => !advanced,
-                    76 | 94 | 121 => advanced,
-                    122..=126 | 137 | 138 | 141 | 142 | 143 => method,
-                    127 => !advanced,
-                    128..=136 | 139 | 140 => sampling,
-                    55..=75 => advanced && !learning && !assembly && !method && !sampling,
-                    77..=93 | 112..=115 => learning,
-                    _ => assembly,
-                };
-                ShowWindow(GetDlgItem(hwnd, i), if show { SW_SHOW } else { SW_HIDE });
-            }
-            for id in [104, 110] {
-                ShowWindow(
-                    GetDlgItem(hwnd, id),
-                    if advanced { SW_HIDE } else { SW_SHOW },
-                );
-            }
-            for (ctrl, name) in [
-                (
-                    121,
-                    if method {
-                        "公式与树参数"
-                    } else {
-                        "参数预设与校准"
-                    },
-                ),
-                (54, if advanced { "返回" } else { "高级" }),
-                (
-                    76,
-                    if learning {
-                        "公式与树参数"
-                    } else {
-                        "其他模型与调参"
-                    },
-                ),
-                (
-                    94,
-                    if assembly {
-                        "公式与树参数"
-                    } else {
-                        "集成成员与筛选"
-                    },
-                ),
-            ] {
-                SetWindowTextW(GetDlgItem(hwnd, ctrl), wide(name).as_ptr());
-            }
-            return Ok(());
-        }
-        if matches!(id, 49 | 50) {
+        if matches!(id, 49 | 50 | 164) {
             let Some(mut path) = APP.with(|a| a.borrow().output.clone()) else {
                 return Err("尚无结果".into());
             };
+            if id == 164 {
+                path.push("statistics.html");
+            }
             if id == 50 {
                 if !path.join("report.html").is_file() && path.join("runs.json").is_file() {
                     path.push("PA1_RUN1");
@@ -2198,122 +1245,8 @@ mod native {
             return Ok(());
         }
         if matches!(id, 1 | 2 | 4 | 5 | 6 | 8 | 51) {
-            let mut files = choose(hwnd, id);
-            if files.is_empty() {
-                return Ok(());
-            }
-            let fields = if id == 1 {
-                let mut input = csv::ReaderBuilder::new()
-                    .trim(csv::Trim::All)
-                    .from_path(&files[0])
-                    .map_err(|e| e.to_string())?;
-                input
-                    .headers()
-                    .map_err(|e| e.to_string())?
-                    .iter()
-                    .filter(|s| s.starts_with("var_"))
-                    .map(str::to_string)
-                    .collect::<Vec<_>>()
-            } else {
-                vec![]
-            };
-            if id == 2
-                && files
-                    .iter()
-                    .any(|p| p.extension().is_some_and(|v| v.eq_ignore_ascii_case("csv")))
-            {
-                return Err("请在记录 CSV 使用 var_ 前缀列；当前环境层选择 GeoTIFF。".into());
-            }
-            if id == 4 {
-                let dir = files[0].parent().ok_or("无效工程位置")?.to_owned();
-                let p = if dir.join("preparation.json").is_file() {
-                    Project::load_for_preparation(&files[0])
-                } else {
-                    Project::load(&files[0])
-                }
-                .map_err(|e| e.to_string())?;
-                let saved = if files[0]
-                    .file_name()
-                    .is_some_and(|n| n.eq_ignore_ascii_case("project.json"))
-                {
-                    sdmflow_desktop::project::restore(&dir).map_err(|e| e.to_string())?
-                } else {
-                    None
-                };
-                let ready = saved.is_some();
-                set_form(hwnd, &p);
-                APP.with(|a| {
-                    let mut s = a.borrow_mut();
-                    s.form = p;
-                    s.result = saved;
-                    s.output = ready.then_some(dir);
-                });
-                info(if ready {
-                    "已恢复上次完成的结果。更改设置后需要重新建模。"
-                } else {
-                    "工程已载入，运行前请核对输入和设置。"
-                });
-            } else if id == 5 {
-                let p = read_form(hwnd)?;
-                if p.observations.as_os_str().is_empty()
-                    || (p.layers.is_empty() && p.table_columns.is_empty())
-                {
-                    return Err("请选择记录和环境层。".into());
-                }
-                let file = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&files[0])
-                    .map_err(|e| e.to_string())?;
-                serde_json::to_writer_pretty(file, &p).map_err(|e| e.to_string())?;
-                info(format!("工程已保存至 {}", files[0].display()));
-            } else {
-                APP.with(|a| {
-                    let mut s = a.borrow_mut();
-                    s.result = None;
-                    s.status.clear();
-                    match id {
-                        51 => s.form.evaluation = files.pop(),
-                        1 => {
-                            s.form.observations = files.remove(0);
-                            if !fields.is_empty() {
-                                s.form.layers.clear();
-                                s.form.mask = None;
-                                s.form.template = None;
-                                s.form.scenarios.clear();
-                            }
-                            s.form.table_columns = fields;
-                        }
-                        2 => {
-                            s.form.layers = files;
-                            s.form.table_columns.clear();
-                            s.form.scenarios.clear()
-                        }
-                        6 => s.form.mask = files.pop(),
-                        8 => {
-                            let prefix = files[0]
-                                .parent()
-                                .and_then(|d| d.file_name())
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .to_string();
-                            let key = if !prefix.is_empty()
-                                && prefix
-                                    .chars()
-                                    .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
-                                && prefix.to_lowercase() != "current"
-                            {
-                                prefix
-                            } else {
-                                format!("scenario_{}", s.form.scenarios.len() + 1)
-                            };
-                            s.status = format!("情景  {key}");
-                            s.form.scenarios.insert(key, files);
-                        }
-                        _ => {}
-                    }
-                })
-            }
+            let files = choose(hwnd, id);
+            load_files(hwnd, id, files)?;
         } else if matches!(id, 7 | 9 | 52) {
             APP.with(|a| {
                 let mut s = a.borrow_mut();
@@ -2372,9 +1305,163 @@ mod native {
         }
         Ok(())
     }
+    unsafe fn load_files(hwnd: HWND, id: usize, mut files: Vec<PathBuf>) -> Result<(), String> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        let fields = if id == 1 {
+            let mut input = csv::ReaderBuilder::new()
+                .trim(csv::Trim::All)
+                .from_path(&files[0])
+                .map_err(|e| e.to_string())?;
+            input
+                .headers()
+                .map_err(|e| e.to_string())?
+                .iter()
+                .filter(|s| s.starts_with("var_"))
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        } else {
+            vec![]
+        };
+        if id == 2
+            && files
+                .iter()
+                .any(|p| p.extension().is_some_and(|v| v.eq_ignore_ascii_case("csv")))
+        {
+            return Err("请在记录 CSV 使用 var_ 前缀列；当前环境层选择 GeoTIFF。".into());
+        }
+        if id == 4 {
+            let dir = files[0].parent().ok_or("无效工程位置")?.to_owned();
+            let p = if dir.join("preparation.json").is_file() {
+                Project::load_for_preparation(&files[0])
+            } else {
+                Project::load(&files[0])
+            }
+            .map_err(|e| e.to_string())?;
+            let saved = if files[0]
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("project.json"))
+            {
+                sdmflow_desktop::project::restore(&dir).map_err(|e| e.to_string())?
+            } else {
+                None
+            };
+            let ready = saved.is_some();
+            let file_name = files[0]
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            desk::navigate(layout::Page::Data);
+            set_form(hwnd, &p);
+            APP.with(|a| {
+                let mut s = a.borrow_mut();
+                s.ui.project = file_name;
+                s.form = p;
+                s.result = saved;
+                s.output = ready.then_some(dir);
+            });
+            if ready {
+                desk::navigate(layout::Page::Results);
+            }
+            info(if ready {
+                "已恢复上次完成的结果。更改设置后需要重新建模。"
+            } else {
+                "工程已载入，运行前请核对输入和设置。"
+            });
+        } else if id == 5 {
+            let p = read_form(hwnd)?;
+            if p.observations.as_os_str().is_empty()
+                || (p.layers.is_empty() && p.table_columns.is_empty())
+            {
+                return Err("请选择记录和环境层。".into());
+            }
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&files[0])
+                .map_err(|e| e.to_string())?;
+            serde_json::to_writer_pretty(file, &p).map_err(|e| e.to_string())?;
+            APP.with(|a| {
+                a.borrow_mut().ui.project = files[0]
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string()
+            });
+            info(format!("工程已保存至 {}", files[0].display()));
+        } else {
+            APP.with(|a| {
+                let mut s = a.borrow_mut();
+                s.result = None;
+                s.output = None;
+                s.status.clear();
+                match id {
+                    51 => s.form.evaluation = files.pop(),
+                    1 => {
+                        s.form.observations = files.remove(0);
+                        if !fields.is_empty() {
+                            s.form.layers.clear();
+                            s.form.mask = None;
+                            s.form.template = None;
+                            s.form.scenarios.clear();
+                        }
+                        s.form.table_columns = fields;
+                    }
+                    2 => {
+                        s.form.layers = files;
+                        s.form.table_columns.clear();
+                        s.form.scenarios.clear()
+                    }
+                    6 => s.form.mask = files.pop(),
+                    8 => {
+                        let prefix = files[0]
+                            .parent()
+                            .and_then(|d| d.file_name())
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .to_string();
+                        let key = if !prefix.is_empty()
+                            && prefix
+                                .chars()
+                                .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+                            && prefix.to_lowercase() != "current"
+                        {
+                            prefix
+                        } else {
+                            format!("scenario_{}", s.form.scenarios.len() + 1)
+                        };
+                        s.status = format!("情景  {key}");
+                        s.form.scenarios.insert(key, files);
+                    }
+                    _ => {}
+                }
+            })
+        }
+
+        if id == 1 {
+            SetWindowTextW(GetDlgItem(hwnd, 163), wide("").as_ptr());
+            desk::navigate(layout::Page::Data);
+        }
+        desk::scan(matches!(id, 1 | 4));
+        Ok(())
+    }
     unsafe fn apply(hwnd: HWND, id: usize) {
+        let was_busy = APP.with(|a| a.borrow().task.is_some());
         if let Err(e) = command(hwnd, id) {
-            info(e)
+            desk::failure(e);
+        } else if !was_busy && APP.with(|a| a.borrow().task.is_some()) {
+            desk::navigate(layout::Page::Results);
+            APP.with(|a| {
+                let mut s = a.borrow_mut();
+                s.ui.error = false;
+                if matches!(id, 48 | 102) {
+                    s.status = "正在准备投影…".into();
+                }
+            });
+        } else if matches!(id, 1 | 2 | 4 | 5 | 6 | 7 | 8 | 9 | 51 | 52) {
+            APP.with(|a| a.borrow_mut().ui.error = false);
         }
         update(hwnd)
     }
@@ -2401,12 +1488,13 @@ mod native {
             let s = app.borrow();
             s.result.is_some() && s.output.is_some()
         });
-        for id in 1..=144 {
+        let idx = SendMessageW(GetDlgItem(hwnd, 11), CB_GETCURSEL, 0, 0) as usize;
+        for id in 1..=169 {
             let c = GetDlgItem(hwnd, id);
             if !c.is_null() {
                 EnableWindow(
                     c,
-                    if matches!(id, 49 | 50 | 104) {
+                    if matches!(id, 49 | 50 | 104 | 164) {
                         (ready
                             && !busy
                             && APP.with(|a| {
@@ -2419,6 +1507,7 @@ mod native {
                                         path.join("report.html").is_file()
                                             || path.join("runs.json").is_file()
                                     }
+                                    164 => path.join("statistics.html").is_file(),
                                     104 => {
                                         s.result.as_ref().is_some_and(|r| r.width != 0)
                                             || path.join("ensembles").is_dir()
@@ -2438,20 +1527,67 @@ mod native {
                             .as_ptr(),
                         );
                         (!busy && legacy) as i32
+                    } else if id == 157 {
+                        1
+                    } else if (30..=43).contains(&id) {
+                        (!busy
+                            && desk::valid(idx, MODELS[id as usize - 30])
+                            && (id != 43 || sdmflow_desktop::maxent_runner::installed()))
+                            as i32
                     } else if id == 10 {
                         busy as i32
                     } else {
-                        (!busy && (id != 43 || sdmflow_desktop::maxent_runner::installed())) as i32
+                        (!busy) as i32
                     },
                 );
             }
         }
-        InvalidateRect(hwnd, null(), 0);
+        desk::reflow(hwnd);
     }
 
     unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         match msg {
-            WM_PAINT => APP.with(|a| paint(hwnd, &a.borrow())),
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let dc = BeginPaint(hwnd, &mut ps);
+                render::paint(hwnd, dc);
+                EndPaint(hwnd, &ps);
+            }
+            WM_PRINTCLIENT if w != 0 => render::paint(hwnd, w as HDC),
+            WM_ERASEBKGND => return 1,
+            WM_DRAWITEM if l != 0 => return render::button(hwnd, l),
+            WM_CTLCOLORBTN | WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
+                return render::field_colors(w as HDC)
+            }
+            WM_SIZE => desk::reflow(hwnd),
+            WM_GETMINMAXINFO if l != 0 => {
+                let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd).max(96) as i32;
+                let m = &mut *(l as *mut MINMAXINFO);
+                m.ptMinTrackSize = POINT {
+                    x: desk::px(500, dpi),
+                    y: desk::px(390, dpi),
+                };
+            }
+            WM_DPICHANGED if l != 0 => {
+                let r = &*(l as *const RECT);
+                SetWindowPos(
+                    hwnd,
+                    null_mut(),
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOACTIVATE | SWP_NOZORDER,
+                );
+                desk::reflow(hwnd);
+            }
+            WM_DROPFILES => desk::drop_csv(hwnd, w as _),
+            WM_VSCROLL if l as HWND == GetDlgItem(hwnd, 170) => {
+                desk::scroll(hwnd, (w & 65535) as i32, 0)
+            }
+            WM_MOUSEWHEEL if APP.with(|a| a.borrow().atlas.is_none()) => {
+                desk::scroll(hwnd, -1, (w >> 16) as i16 as i32)
+            }
             WM_MOUSEWHEEL | WM_LBUTTONUP | WM_LBUTTONDOWN | WM_MOUSEMOVE
                 if APP.with(|a| a.borrow().atlas.is_some()) =>
             {
@@ -2470,6 +1606,8 @@ mod native {
                 invalidate_results(hwnd);
                 if w >> 16 == 0 {
                     apply(hwnd, w & 65535)
+                } else if w >> 16 == CBN_SELCHANGE as usize {
+                    update(hwnd);
                 }
             }
             WM_COMMAND if w >> 16 == CBN_SELCHANGE as usize && w & 65535 == 11 => {
@@ -2509,16 +1647,7 @@ mod native {
                 SendMessageW(GetDlgItem(hwnd, 15), CB_SETCURSEL, 0, 0);
                 SetWindowTextW(GetDlgItem(hwnd, 29), wide("").as_ptr());
                 for (i, &name) in MODELS.iter().enumerate() {
-                    let valid = binary
-                        || if factor {
-                            matches!(name, "CTA" | "DNN" | "FDA" | "MARS" | "RF" | "XGBOOST")
-                                || idx == 6 && matches!(name, "GAM" | "GLM")
-                        } else {
-                            matches!(
-                                name,
-                                "CTA" | "DNN" | "GAM" | "GBM" | "GLM" | "MARS" | "RF" | "XGBOOST"
-                            )
-                        };
+                    let valid = desk::valid(idx, name);
                     let h = GetDlgItem(hwnd, 30 + i as i32);
                     SendMessageW(
                         h,
@@ -2553,6 +1682,9 @@ mod native {
             }
             WM_COMMAND if w >> 16 == 0 => apply(hwnd, w & 65535),
             WM_TIMER => {
+                if desk::poll() {
+                    desk::reflow(hwnd);
+                }
                 let pending = APP.with(|app| {
                     app.borrow()
                         .locate
@@ -2581,8 +1713,10 @@ mod native {
                     }
                     if let Some(job) = s.task.take() {
                         s.locate = None;
+                        s.ui.error = true;
                         match job.join() {
                             Ok(Ok(r)) => {
+                                s.ui.error = false;
                                 s.result = Some(r);
                                 s.status = format!(
                                     "结果已保存至  {}",
@@ -2614,7 +1748,9 @@ mod native {
                             s.form = project;
                             s.result = result;
                         });
+                        desk::navigate(layout::Page::Results);
                     }
+                    desk::scan(false);
                     update(hwnd)
                 }
             }
@@ -2626,7 +1762,17 @@ mod native {
                     MB_OK,
                 );
             }
-            WM_DESTROY => PostQuitMessage(0),
+            WM_DESTROY => {
+                let f = APP.with(|a| {
+                    let mut s = a.borrow_mut();
+                    s.ui.active = false;
+                    std::mem::take(&mut s.ui.font)
+                });
+                if !f.is_null() {
+                    DeleteObject(f);
+                }
+                PostQuitMessage(0)
+            }
             _ => return DefWindowProcW(hwnd, msg, w, l),
         }
         0
@@ -2643,6 +1789,13 @@ mod native {
     }
 
     unsafe fn window(test: bool) {
+        use windows_sys::Win32::UI::HiDpi::*;
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let dpi = GetDpiForSystem().max(96) as i32;
+        let mut area = RECT::default();
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut area as *mut RECT).cast(), 0);
+        let width = desk::px(1440, dpi).min((area.right - area.left - 36).max(desk::px(500, dpi)));
+        let height = desk::px(908, dpi).min((area.bottom - area.top - 40).max(desk::px(390, dpi)));
         let module = GetModuleHandleW(null());
         let class = wide("SdmflowDesktop");
         let wc = WNDCLASSW {
@@ -2659,11 +1812,11 @@ mod native {
             0,
             class.as_ptr(),
             wide("Sdmflow   |   物种分布建模").as_ptr(),
-            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            1008,
-            719,
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            area.left + (area.right - area.left - width) / 2,
+            area.top + (area.bottom - area.top - height) / 2,
+            width,
+            height,
             null_mut(),
             null_mut(),
             module,
@@ -2672,23 +1825,7 @@ mod native {
         if hwnd.is_null() {
             std::process::exit(1)
         }
-        let font = CreateFontW(
-            -16,
-            0,
-            0,
-            0,
-            500,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            5,
-            0,
-            wide("Microsoft YaHei UI").as_ptr(),
-        );
-        controls(hwnd, font, module);
+        controls::create(hwnd, module);
         if SetTimer(hwnd, 1, 250, None) == 0 {
             std::process::exit(1)
         }
@@ -2701,6 +1838,31 @@ mod native {
             for id in 30..44 {
                 assert!(!GetDlgItem(hwnd, id).is_null())
             }
+            for id in [150, 151, 152, 153, 154, 155, 156, 157, 158, 161, 162, 164] {
+                assert!(
+                    !GetDlgItem(hwnd, id).is_null(),
+                    "Missing workstation action {id}"
+                );
+            }
+            for (nav, expected) in [
+                (150, 1),
+                (151, 12),
+                (152, 30),
+                (153, 8),
+                (154, 110),
+                (150, 11),
+            ] {
+                SendMessageW(hwnd, WM_COMMAND, nav, 0);
+                assert_ne!(
+                    GetWindowLongW(GetDlgItem(hwnd, expected), GWL_STYLE) as u32 & WS_VISIBLE,
+                    0,
+                    "{nav} must show {expected}"
+                );
+            }
+            SendMessageW(hwnd, WM_COMMAND, 169, 0);
+            assert_eq!(desk::text(hwnd, 169), "浅色外观");
+            SendMessageW(hwnd, WM_COMMAND, 169, 0);
+            assert_eq!(desk::text(hwnd, 169), "深色外观");
             let original = read_form(hwnd).unwrap();
             assert_eq!(original.alignment, "strict");
             assert_eq!(original.member_source, "full");
@@ -2857,6 +2019,37 @@ mod native {
                 weights: "uniform".into(),
                 ..Project::default()
             };
+            let next = temp.path().join("next.json");
+            let mut other = prepared.clone();
+            other.seed = 1447;
+            other.odmap.insert(1, "Next sample".into());
+            std::fs::write(&next, serde_json::to_vec_pretty(&other).unwrap()).unwrap();
+            for stale in [
+                layout::Page::Config,
+                layout::Page::Preview,
+                layout::Page::Report,
+            ] {
+                desk::navigate(stale);
+                SetWindowTextW(
+                    GetDlgItem(hwnd, 163),
+                    wide("sensitive first sample").as_ptr(),
+                );
+                load_files(hwnd, 4, vec![next.clone()]).unwrap();
+                assert_eq!(APP.with(|a| a.borrow().ui.page), layout::Page::Data);
+                assert_eq!(desk::text(hwnd, 163), "");
+                assert_eq!(desk::text(hwnd, 118), "Next sample");
+                SendMessageW(hwnd, WM_COMMAND, 116, 0);
+                let edit = GetDlgItem(hwnd, 118);
+                SendMessageW(edit, windows_sys::Win32::UI::Controls::EM_SETSEL, 0, -1);
+                SendMessageW(
+                    edit,
+                    windows_sys::Win32::UI::Controls::EM_REPLACESEL,
+                    1,
+                    wide("Next sample (edited)").as_ptr() as isize,
+                );
+                assert_eq!(read_form(hwnd).unwrap().odmap[&1], "Next sample (edited)");
+                desk::navigate(layout::Page::Data);
+            }
             APP.with(|s| s.borrow_mut().form = prepared.clone());
             set_form(hwnd, &prepared);
             SendMessageW(hwnd, WM_COMMAND, 127, 0);
@@ -2955,17 +2148,16 @@ mod native {
             SendMessageW(hwnd, WM_COMMAND, 109, 0);
             assert!(APP.with(|a| a.borrow().atlas.is_none()));
             DestroyWindow(hwnd);
-            DeleteObject(font);
+
             return;
         }
         ShowWindow(hwnd, SW_SHOW);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            if IsDialogMessageW(hwnd, &msg) == 0 {
+            if !desk::key(hwnd, &msg) && IsDialogMessageW(hwnd, &msg) == 0 {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
         }
-        DeleteObject(font);
     }
 }

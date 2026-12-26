@@ -88,20 +88,3 @@ pub(super) unsafe fn edit(hwnd: HWND) {
     invalidate_results(hwnd);
     InvalidateRect(hwnd, null(), 0);
 }
-pub(super) unsafe fn paint_editor(dc: HDC, p: &Project) {
-    panel(dc, 16, 81, 956, 562, 0xffffff);
-    label(dc, 42, 97, 680, 33, 20, true, 0x625408, "ODMAP 研究信息");
-    label(dc,42,152,876,42,15,false,0x595047,"选择一个字段并填写。切换字段时保留内容，随工程保存。软件会在建模时补充可从输入与结果确定的字段。");
-    label(
-        dc,
-        42,
-        267,
-        860,
-        27,
-        15,
-        true,
-        0x40331a,
-        &format!("已填写 {} / {} 个手动字段", p.odmap.len(), FIELDS.len()),
-    );
-    label(dc,42,536,880,64,15,false,0x595047,"未填写的字段在报告中标为待补充。内容会写入工程文件和导出报告，向他人分享前请核对作者、联系方式与数据权限。");
-}

@@ -168,3 +168,9 @@ check_portable.py 接收主程序路径、real_data.R 输出目录和可写工�
 2. 对 GuloGulo、PantheraOnca 分别运行 binary_cito.R，依次传入带 observations.csv 和 current 子目录的物种目录、空白参考输出目录。默认使用 42、314、2718 三个种子。需要 biomod2 4.3-4-9、cito 1.2.1 和可工作的 CPU 版 torch 0.17.0。运行 check_binary_cito.py 时依次给出程序、物种目录、相应参考输出目录、可写验证目录。按种子及折号核对样本、参数、预测和 AUC。五种非二元响应沿用 0.18.0 的 check_stoc.py --cito。
 3. 在 Windows 上运行 benchmark_fits.py，依次给出程序、GuloGulo 数据目录、可写验证目录，并指定 `--workers 1 2 4 8 --repeats 3`。timings.csv 记录新拟合和缓存续跑的进程耗时、峰值工作集、读写量和校验文件数。对旧版程序可单独传入 --legacy。
 4. 安装后执行 windows_gui.ps1 核对控件，windows_offline.ps1 增加 `-Workers 4` 检查并行拟合、独立运行时路径、评分与重载。check_legacy_forecast.py 和 check_portable.py 分别验证历史模型和迁移后的工程。单机环境变量隔离不能证明全新断网系统也通过。
+
+## 0.20.0 原生窗口复核
+
+运行 windows_gui.ps1，指定 -Application 指向待测程序，-ExpectedHash 使用构建后记录的 SHA-256，-Output 指向新的可写目录。脚本只操作自行启动进程的 SdmflowDesktop 主窗口。验证五个主页面、144 个原控件、滚动、参数来源、评分选项、重置、并行设置与 41 项 ODMAP 字段。Rust 桌面测试另外核对多尺寸布局、跨工程内容切换、CSV 预览与只读评分。
+
+窗口控件测试和实际模型运行分别记录。用 windows_offline.ps1 -Workers 4 验证含 MAXENT 的安装版。比较旧版本输出时单独核对 ODMAP 的软件版本行。版本元数据的预期变化不能用来忽略样本、参数和预测文件的差异。

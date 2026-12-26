@@ -226,24 +226,10 @@ pub(super) unsafe fn action(hwnd: HWND, id: usize) -> Result<(), String> {
         };
         b.load();
         APP.with(|a| a.borrow_mut().atlas = Some(b));
-        for n in 1..=138 {
-            let show = (105..=109).contains(&n) || n == 111;
-            ShowWindow(GetDlgItem(hwnd, n), if show { SW_SHOW } else { SW_HIDE });
-        }
         return Ok(());
     }
     if id == 109 {
         APP.with(|a| a.borrow_mut().atlas = None);
-        for n in 1..=138 {
-            ShowWindow(
-                GetDlgItem(hwnd, n),
-                if n <= 54 || n == 104 || n == 110 || n == 127 {
-                    SW_SHOW
-                } else {
-                    SW_HIDE
-                },
-            );
-        }
         return Ok(());
     }
     let pos = SendMessageW(GetDlgItem(hwnd, 105), CB_GETCURSEL, 0, 0) as usize;
@@ -283,6 +269,9 @@ pub(super) unsafe fn on_mouse(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) {
     }
     let capture = APP.with(|a| {
         let mut s = a.borrow_mut();
+        let scale = s.ui.map_scale.max(0.01);
+        pt.x = ((pt.x - s.ui.map_x) as f64 / scale).round() as i32;
+        pt.y = ((pt.y - s.ui.map_y) as f64 / scale).round() as i32;
         let Some(b) = s.atlas.as_mut() else {
             return false;
         };
