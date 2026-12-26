@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Sdmflow · 本地工作台设计预览</title>
+<link rel="stylesheet" href="desktop.css">
+<script defer src="desktop.js"></script>
+</head>
+<body>
+<a class="skip" href="#content">跳至当前任务</a>
+<svg class="icons" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<symbol id="mark" viewBox="0 0 40 40"><rect width="40" height="40" rx="12" fill="#11796b"/><path d="M6 24Q11 12 20 9T34 12M6 29Q12 17 21 14T34 17M10 32Q15 23 23 20T34 22M18 32Q23 25 33 27" stroke="#e2fff0" stroke-width="1.8" stroke-linecap="round" fill="none"/><circle cx="24" cy="20" r="3.8" fill="#ffda9a" stroke="#11796b" stroke-width="1.8"/></symbol>
+<symbol id="file" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Zm0 0v6h6M8 13h8M8 17h5"/></symbol>
+<symbol id="check" viewBox="0 0 24 24"><path d="M9 5H5v16h14V5h-4M9 3h6v4H9zM8.5 14l2.5 2.5 5-6"/></symbol>
+<symbol id="model" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="7" r="3"/><circle cx="12" cy="18" r="3"/><path d="M9 6l6 1M7 9l4 6m6-5-4 5"/></symbol>
+<symbol id="map" viewBox="0 0 24 24"><path d="M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15"/></symbol>
+<symbol id="report" viewBox="0 0 24 24"><path d="M4 4v16h17M8 15v-4m5 4V5m5 10V8"/></symbol>
+<symbol id="folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18"/></symbol>
+<symbol id="layer" viewBox="0 0 24 24"><path d="m2 8 10-5 10 5-10 5zM3 12l9 5 9-5M3 16l9 5 9-5"/></symbol>
+<symbol id="upload" viewBox="0 0 24 24"><path d="M12 16V4m-5 5 5-5 5 5M3 15v4h18v-4"/></symbol>
+<symbol id="panel" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M15.5 4v16"/></symbol>
+<symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
+<symbol id="help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.6 9a2.5 2.5 0 1 1 3.4 2.3q-1 .5-1 2M12 17v-.2"/></symbol>
+<symbol id="pin" viewBox="0 0 24 24"><path d="M19 10q0 4-7 11-7-7-7-11a7 7 0 1 1 14 0Z"/><circle cx="12" cy="10" r="2.5"/></symbol>
+</svg>
+<div id="desk">
+<aside class="rail">
+<div class="identity"><svg aria-hidden="true"><use href="#mark"/></svg><strong>Sdmflow</strong></div>
+<div class="rail-label">当前工程</div>
+<nav aria-label="工作流程">
+<button data-go="data" aria-current="page"><svg><use href="#folder"/></svg>工程数据</button>
+<button data-go="sample"><svg><use href="#check"/></svg>采样核查</button>
+<button data-go="model"><svg><use href="#model"/></svg>模型设置</button>
+<button data-go="scenario"><svg><use href="#map"/></svg>情景投影</button>
+<button data-go="result"><svg><use href="#report"/></svg>结果与报告</button>
+</nav>
+<div class="rail-bottom"><button id="guide"><svg><use href="#help"/></svg>操作说明</button><span>离线交互原型</span></div>
+</aside>
+<header>
+<div class="project"><strong id="projectTitle">未命名工程</strong><small id="projectStatus">尚未载入数据</small></div>
+<button data-pick="project"><svg><use href="#folder"/></svg>打开工程</button>
+<button id="save">查看配置</button>
+<button id="toggle" class="square" aria-label="显示或隐藏检查器" aria-controls="inspector" aria-expanded="true" title="工程检查器"><svg><use href="#panel"/></svg></button>
+<button id="next" class="primary"><span>采样核查</span><svg><use href="#arrow"/></svg></button>
+</header>
+<main id="content" tabindex="-1">
+<section id="data">
+<h1>工程数据</h1><p class="intro">导入一个物种的观测记录，选择环境变量来源。</p>
+<div class="hero" id="drop">
+<svg class="contours" viewBox="0 0 360 220" aria-hidden="true" preserveAspectRatio="xMidYMid slice">
+<defs><path id="ring" d="M-91 -9C-90 -54 -57 -55 -30 -65S15 -116 59 -87 108 -32 89 7 49 82 7 73 -11 46 -42 40 -92 24 -91 -9Z"/></defs>
+<g transform="translate(221 116) rotate(-14)"><use href="#ring" transform="scale(2)"/><use href="#ring" transform="scale(1.82)"/><use href="#ring" transform="scale(1.66)"/><use href="#ring" transform="scale(1.51)"/><use href="#ring" transform="scale(1.37)"/><use href="#ring" transform="scale(1.24)"/><use href="#ring" transform="scale(1.11)"/><use href="#ring" transform="scale(.98)"/><use href="#ring" transform="scale(.86)"/><use href="#ring" transform="scale(.74)"/><use href="#ring" transform="scale(.62)"/><use href="#ring" transform="scale(.50)"/><use href="#ring" transform="scale(.38)"/><use href="#ring" transform="scale(.26)"/><use href="#ring" transform="scale(.14)"/></g>
+</svg>
+<div class="seal"><svg><use href="#pin"/></svg></div>
+<div class="hero-body"><div class="eyebrow">观测记录</div><h2 id="obsName">添加物种记录</h2><p id="obsHint">拖入 UTF-8 编码的 CSV 文件</p>
+<button class="raised" data-pick="obs"><svg><use href="#upload"/></svg><span id="chooseLabel">选择记录表</span></button></div>
+</div>
+<div id="csvPreview" hidden></div>
+<h2>数据类型</h2>
+<div class="group">
+<label class="row"><span><b>响应类型</b><small>根据调查记录选择</small></span><select id="response"></select></label>
+<div class="row"><b>环境变量来源</b><fieldset class="segment"><legend class="sr">环境变量来源</legend><label><input type="radio" name="mode" value="raster" checked>栅格图层</label><label><input type="radio" name="mode" value="table">表格列</label></fieldset></div>
+</div>
+<h2 id="layersTitle">环境图层</h2>
+<div class="group">
+<div id="rasterBlock"><div class="row"><span><b>当前环境</b><small id="layersHint">选择 1 至 24 张单波段 GeoTIFF</small></span><button data-pick="layers"><svg><use href="#layer"/></svg>选择图层</button></div><div id="layerList"></div></div>
+<div class="row" id="tableBlock" hidden><span><b>环境列</b><small id="columnHint">读取列名以 var_ 开头的环境变量</small></span></div>
+<div class="row"><span><b>独立评估集</b><small id="evalHint">可选 · 与训练数据分开</small></span><button data-pick="evaluation">选择 CSV</button></div>
+</div>
+<details><summary>输入格式与范围</summary><p>出现点表使用 species、longitude、latitude。实测有无需增加 presence 列，1 为出现，0 为调查确认缺失。其他类型使用 response 列。表格建模可使用 var_ 开头的数值列。</p><p>原型只在内存读取文本。栅格预览只显示文件名，坐标系、像元、掩膜和分折需在桌面应用中核查。</p></details>
+</section>
+<section id="sample" hidden>
+<h1>采样核查</h1><p class="intro">先核查记录表，再确定抽样和验证策略。</p>
+<h2>文件与字段</h2><div id="issues" class="group"></div>
+<h2 id="paTitle">背景点</h2><div class="group" id="paBlock">
+<label class="row"><b>伪缺失采样</b><select id="pa"><option value="random">随机抽样</option><option value="disk">距离范围</option><option value="sre">包络之外</option><option value="user">CSV 掩码</option></select></label>
+<label class="row"><b>每组背景点数</b><input id="background" type="number" min="1" max="100000" value="10000"></label>
+<label class="row"><b>背景组数</b><input id="paCount" type="number" min="1" max="50" value="1"></label>
+</div>
+<h2>交叉验证</h2>
+<div class="group">
+<label class="row"><b>划分方法</b><select id="cv"></select></label>
+<label class="row" id="foldRow"><b>折数</b><input type="number" value="5" min="2" max="30" id="folds"></label>
+<label class="row" id="fractionRow" hidden><b>训练比例</b><input id="fraction" type="number" min=".01" max=".99" step=".01" value=".8"></label>
+<label class="row"><b>随机种子</b><input id="seed" type="number" min="1" max="2147483647" value="42"></label>
+</div>
+<p class="footnote">同一地点有重复观测时，建议按地点指定折表。实际的训练与留出状态以桌面程序的 calibration.csv 为准。</p>
+</section>
+<section id="model" hidden>
+<h1>模型设置</h1><p class="intro">按响应类型选择算法，分别控制参数和计算资源。</p>
+<h2>基础模型 <span id="count" class="badge"></span></h2><div id="algorithms"></div>
+<h2>训练参数</h2>
+<div class="group">
+<div class="row"><span><b>参数来源</b><small>新建工程默认使用手动值</small></span>
+<fieldset class="segment"><legend class="sr">模型参数来源</legend><label><input type="radio" name="preset" value="manual" checked>手动</label><label><input type="radio" name="preset" value="reference">参考</label><label title="预留位置"><input type="radio" name="preset" value="bigboss" disabled>Bigboss</label></fieldset></div>
+<label class="row"><span><b>内层调参</b><small>在每个外层训练集中单独搜索</small></span><input class="switch" id="tune" type="checkbox"></label>
+<label id="dnnRow" class="row"><span><b>DNN 训练方式</b><small id="dnnHint"></small></span><select id="dnn"></select></label>
+<label class="row"><b>集成方式</b><select id="ensemble"></select></label>
+</div>
+<h2>计算资源</h2><div class="group">
+<label class="row"><span><b>并行训练任务上限</b><small>默认串行，实际数量受可用内存和处理器限制</small></span><select id="workers"></select></label>
+<div class="row muted"><small>MAXENT 单独调用随安装包提供的运行时。并行设置只影响原生拟合调度。</small></div>
+</div>
+</section>
+<section id="scenario" hidden>
+<h1>情景投影</h1><p class="intro">将已训练的模型应用到同名环境变量上。</p>
+<div class="group">
+<label class="row"><b>网格对齐策略</b><select id="alignment"><option value="strict">严格对齐</option><option value="nearest">最近邻</option><option value="bilinear">双线性</option></select></label>
+<div class="row"><span><b>输出网格模板</b><small id="templateHint">可选 · EPSG:4326</small></span><button data-pick="template">选择模板</button></div>
+<div class="row"><span><b>研究区掩膜</b><small id="maskHint">可选 · 正值区域参与分析</small></span><button data-pick="mask">选择掩膜</button></div>
+</div>
+<h2>比较情景</h2><div class="group"><label class="row"><b>情景名</b><input id="scenarioName" type="text" value="future" maxlength="64"></label>
+<div class="row"><span><b>情景图层</b><small>文件名与当前环境逐一对应</small></span><button data-pick="future">添加情景</button></div><div id="scenarioList"></div></div>
+<p class="footnote">不同情景采用同一目标网格后，才可以比较共同有效范围内的变化。分类变量和掩膜固定使用最近邻。原型不会打开或处理栅格内容。</p>
+</section>
+<section id="result" hidden>
+<h1>结果与报告</h1><p class="intro">读取桌面应用已生成的结果，查看每个算法的折外评分。</p>
+<div id="resultEmpty" class="empty"><svg><use href="#report"/></svg><h2>尚未载入结果</h2><p>从结果目录中选择 metrics.json</p><button data-pick="metrics">载入评分表</button></div>
+<div id="metricsView" hidden></div>
+<h2>结果目录指南</h2><div class="group"><div class="row"><span><b>图表与诊断</b><small>report.html · statistics.html</small></span><svg><use href="#report"/></svg></div><div class="row"><span><b>空间结果</b><small>current 与各情景目录中的 GeoTIFF</small></span><svg><use href="#map"/></svg></div>
+<div class="row"><span><b>原始记录与分折</b><small>samples.csv · calibration.csv</small></span><svg><use href="#file"/></svg></div></div>
+</section>
+</main>
+<aside id="inspector" aria-label="工程检查器">
+<div class="cap"><h2>工程检查器</h2><button class="square" id="closeInspector" aria-label="收起检查器">×</button></div>
+<div class="summary" id="summary"></div>
+<h3>准备进度</h3><div id="readiness"></div>
+<div class="advice"><svg><use href="#help"/></svg><div><b>关于此预览</b><p>文件仅在本机读取。原型可检查字段和查看已有评分，不会训练模型或生成地图。</p></div></div>
+</aside>
+<footer><span id="status" role="status" aria-live="polite">等待导入记录表</span><span class="fill"></span><button id="task">任务状态演示</button><button id="reset">新建工程</button></footer>
+</div>
+<input type="file" hidden id="picker">
+<dialog id="sheet" aria-labelledby="sheetTitle"><div class="cap"><h2 id="sheetTitle"></h2><button id="close" class="square" aria-label="关闭">×</button></div><div id="body"></div><div id="actions"></div></dialog>
+<noscript>本地交互需要启用 JavaScript。</noscript>
+</body>
+</html>
