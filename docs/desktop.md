@@ -1,4 +1,4 @@
-# Sdmflow 0.20.0 本地候选版
+# Sdmflow 0.20.0 使用说明
 
 面向 Windows x64。运行离线安装器，选空目录，完成后启动 Sdmflow.exe。也可以解压便携包直接运行。核心计算无需联网或另装 R、Python、Java、QGIS。使用安装目录内的 Uninstall.exe 卸载。用户项目和数据不随程序删除。
 

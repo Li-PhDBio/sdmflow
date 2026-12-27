@@ -1,38 +1,44 @@
 # Sdmflow
 
-**Windows x64 · 中文桌面工作台 · 0.20.0 本地候选版**
+**Windows x64 · 中文桌面软件 · 0.20.0**
 
-Sdmflow 用于物种分布建模（Species Distribution Modelling，SDM）。从单物种观测表出发，可以先检查采样与交叉验证分组，再训练和比较模型，最后把同一组模型投影到不同环境情景，查看适生区的新增、丧失与稳定区域。
+Sdmflow 用于物种分布建模（Species Distribution Modelling，SDM）。导入单物种观测表和环境变量，检查采样与交叉验证分组，再训练、比较模型。把同一组模型投影到不同环境情景后，可以在地图上查看适生区的新增、丧失和稳定区域。
 
-[使用说明](docs/desktop.md) · [逐版更新记录](CHANGELOG.md) · [验证结果与已知差异](docs/compatibility.md) · [biomod2 接口清单](docs/biomod2-interfaces.md)
+**[下载 0.20.0 Windows x64 安装包](https://github.com/Li-PhDBio/sdmflow/releases/download/v0.20.0/Sdmflow-0.20.0-Windows-x64-Setup.exe)** · [发布说明](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.20.0) · [使用说明](docs/desktop.md) · [验证结果与已知差异](docs/compatibility.md)
 
-## 0.20.0 本地候选版
+![Sdmflow 0.20.0 的 Windows 原生工作台，左侧为五步导航，中央导入观测表和环境图层，右侧核对工程设置](docs/screenshots/v0.20.0/workspace-light.png)
 
-桌面程序已接入新版五页工作台。用原生 Windows 窗口导入 CSV、检查采样、设置模型、投影情景和查看真实计算结果。可检查当前配置、切换深浅外观，或仅查看已有 metrics.json 的折外评分。支持缩放、滚动和键盘导航。运行时不需要浏览器或本地网络服务。
+上图是 0.20.0 新建工程时的实际窗口。左侧依次进入工程数据、采样核查、模型设置、情景投影和结果与报告。按 Alt + 1 至 5 也可切换页面。
 
-可从[使用说明](docs/desktop.md)定位高级功能。独立测试和界面验收范围见[验证记录](docs/compatibility.md)。[离线设计原型](design/desktop/README.md)保留用于对照设计。
+<details>
+<summary>查看同一工作台的深色外观</summary>
 
-## 0.19.0 本地候选版
+![Sdmflow 0.20.0 深色外观，工程数据页面与工程检查器](docs/screenshots/v0.20.0/workspace-dark.png)
 
-可设置 1 至 8 个并行拟合任务，默认 1。新增指标说明、各折变量置换明细和分组统计报告。独立评估时统一检查样本重叠，重载比较前校验基准图与投影模板，调参跳过评分无定义的候选。详见[逐版更新记录](CHANGELOG.md)和[核验范围](docs/compatibility.md)。
+</details>
 
-仓库的[协作说明](AGENTS.md)列出独立测试和界面设计的分工。
+## 安装与升级
 
-## 0.18.0 更新
+完整安装包支持离线运行。模型计算使用 Rust，MAXENT 使用随包提供的专用 Java 运行时。无需另外安装 R、Python、QGIS 或 Java。
 
-DNN 支持 Rust 原生 SELU、SGD 与 Adam。选择固定 cito 方案时使用两层各 50 个单元，跳过 DNN 宽度搜索。其他模型可以独立调参。新建工程默认手动设置，Bigboss 暂未设置。各折与全数据结果分别展示实际采用的参数。
+1. 下载上方的 `.exe`。本版未签名，安装前可在 PowerShell 中运行 `Get-FileHash -Algorithm SHA256 .\Sdmflow-0.20.0-Windows-x64-Setup.exe`，与下方校验值核对。
+2. 在空目录中安装，完成后启动 `Sdmflow.exe`。升级时请使用新目录并保留旧工程副本。
+3. 需要自行编译时，请看[源码构建](#源码构建)。GitHub 的 Source code 压缩包仅含源码。`install.bat` 只会启动本地已有的 `artifacts\Sdmflow-Setup.exe`。
 
-0.18.0 只对照五种非二元响应。0.19.0 已补充两个物种的二元 cito 对照。0.17.0 打不开 0.18.0 保存的工程，请保留旧工程。见[验证记录](docs/compatibility.md)。
+**0.20.0 安装包 SHA-256**
 
-## 已发布版本
+```text
+65F6014428070524D2303664E827D5575A07BC9AE5A6591F2B2C0158A25EEF51
+```
 
-[下载 0.18.0 Windows x64 安装包](https://github.com/Li-PhDBio/sdmflow/releases/download/v0.18.0/Sdmflow-0.18.0-Windows-x64-Setup.exe) · [查看 0.18.0 发布说明与校验值](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.18.0) · [所有版本](https://github.com/Li-PhDBio/sdmflow/releases)
+## 最近两个版本
 
-**已有安装包**　核对[安装器 SHA-256](docs/compatibility.md)，运行 `Sdmflow-0.18.0-Windows-x64-Setup.exe`，选择一个空目录。安装完成后启动 `Sdmflow.exe`。这个开发版尚未签名。
+| 版本 | 主要变化 | Windows x64 |
+|---|---|---|
+| [0.20.0](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.20.0) | 五页原生工作台、工程检查器、深浅外观、CSV 预览和独立评分查看。修复跨工程切换时的旧内容残留 | [下载安装包](https://github.com/Li-PhDBio/sdmflow/releases/download/v0.20.0/Sdmflow-0.20.0-Windows-x64-Setup.exe) |
+| [0.19.0](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.19.0) | 并行拟合、逐折变量重要性和 7 种分组统计。修复独立评估判重、基准图核验、重组摘要和调参评分缺失问题 | [下载安装包](https://github.com/Li-PhDBio/sdmflow/releases/download/v0.19.0/Sdmflow-0.19.0-Windows-x64-Setup.exe) |
 
-**从 GitHub 获取源码**　[版本标签](https://github.com/Li-PhDBio/sdmflow/tags)提供各版源码。GitHub 的 Source code 压缩包不含 Windows 安装器。`install.bat` 只会启动本地已有的 `artifacts\Sdmflow-Setup.exe`。自行编译请看下方的[源码构建](#源码构建)。
-
-完整安装包可离线运行，无需另装 R、Python、QGIS 或 Java。核心计算用 Rust 实现。MAXENT 使用随完整安装包提供的专用 Java 运行时，MAXNET 可直接使用原生引擎。
+[逐版更新记录](CHANGELOG.md) · [所有 GitHub Releases](https://github.com/Li-PhDBio/sdmflow/releases) · [biomod2 接口清单](docs/biomod2-interfaces.md)
 
 ## 第一次建模
 
@@ -70,7 +76,13 @@ Example_species,102.78,24.53,1
 
 ### 参数选择与复现
 
-默认手动设置。固定 cito 方案只跳过 DNN 的宽度搜索，其他模型仍可调参。查看 `metrics.json` 的 `base_settings` 与 `effective_settings` 可以区分搜索前和实际采用的参数。旧版 0.17.0 的实际选中值请查看 `tuning` 中的 `chosen`。
+新工程默认手动设置，并行训练上限为 1。需要与 biomod2 配对比较时，可选择“按算法应用参考参数”。固定 cito 方案使用两层各 50 个单元，跳过 DNN 的宽度搜索。其他模型仍可调参。
+
+![Sdmflow 0.20.0 原生模型设置页，选择 GLM、SRE 和 DNN 后的训练与集成选项](docs/screenshots/v0.20.0/model-settings.png)
+
+上图展示一组参考参数示例。DNN 选用 cito 低学习率方案（SGD 0.001），并行上限为 8。实际并发数由处理器和内存估算决定，MAXENT 单独运行。
+
+查看 `metrics.json` 的 `base_settings` 与 `effective_settings` 可以区分搜索前和实际采用的参数。旧版 0.17.0 的实际选中值请查看 `tuning` 中的 `chosen`。
 
 ## 模型与结果
 
@@ -83,15 +95,20 @@ Example_species,102.78,24.53,1
 | 随机森林的原始票数是多少？ | 使用参考分类森林时查看 `RF_votes.csv` 和 `RFd_votes.csv` |
 | 不同环境情景下的预测有何变化？ | `current/` 和各情景目录中的 GeoTIFF、`range.json` |
 | 如何复核数据来源、重载和复现结果？ | `project.json`、`models.json`、`audit.json`、`reproduce.md` |
+| 如何比较分组评分和逐折变量重要性？ | `statistics.html`、`evaluation_summary.csv`、`permutation.csv`、`importance_summary.csv` |
 | 如何离线查看图表或整理方法记录？ | `report.html`、`report.md`、`ODMAP.csv` |
 
-## 0.18.0 的验证范围
+## 验证范围
 
-在 DataSTOC 上，低学习率 cito 方案的 14 项非二元对照均达到原验收门槛。分类预测逐行一致，数值预测仍存在差异。各项结果及学习率敏感性试验见[兼容性文档](docs/compatibility.md)。
+- **0.20.0 的功能回归**　独立测试覆盖 24 组窗口操作，包括 14 个二元模型的 84 次拟合、取消续跑、模型重载和工程迁移。与 0.19.0 比较的 1,371 个抽查文件中，1,357 个逐字节相同，另外 14 个只改变了 ODMAP 中的软件版本号。
+- **0.19.0 的数值对照**　在 GuloGulo 和 PantheraOnca 上完成 24 项二元 cito 对照，在 DataSTOC 上复核 14 项非二元对照，均达到原有门槛。另核对 112 个分组统计量与 300 项置换评分。新物种仍需单独验证。
 
-### 0.17.0 的随机森林对照
+Sdmflow 以 [biomod2 4.3-4-9](https://github.com/biomodhub/biomod2/tree/47ce9f2d88b6c392a34381ed2dbed3cec79f86a6) 为对照。达到验收门槛不代表逐点预测完全一致。目前尚未验证全部参数和接口。软件使用自己的工程与模型格式，不直接导入 RData、S4 对象或自定义 R 函数。已在隔离进程环境中测试安装版，全新断网 Windows 的验收仍待完成。研究使用前请核对[数据、门槛及已知差异](docs/compatibility.md)。
 
-本项目以 [biomod2 4.3-4-9](https://github.com/biomodhub/biomod2/tree/47ce9f2d88b6c392a34381ed2dbed3cec79f86a6) 为对照。0.17.0 重点修正了参考随机森林的抽样、分裂和投票。在输入值、顺序、权重和分折相同的条件下，安装版得到以下结果。
+<details>
+<summary>查看 0.17.0 随机森林的历史对照</summary>
+
+在输入值、顺序、权重和分折相同的条件下，0.17.0 安装版得到以下结果。
 
 | 对照数据 | 本轮结果 |
 |---|---|
@@ -101,17 +118,19 @@ Example_species,102.78,24.53,1
 
 以上数量按拟合、记录和种子累计。并列时 Sdmflow 固定选取编码最小的最高票类别。参考程序可能选择另一个并列类别。使用回归森林时，还应检查 `metrics.json` 中的 `forest.boundary_repairs`。
 
-**适用边界**　当前版本尚未完成 biomod2 全部参数和接口的等价验证。不能直接导入任意 RData、S4 对象或自定义 R 函数。已在隔离进程环境中测试安装版，全新断网 Windows 的验收仍待完成。研究使用前请核对[对照条件和失败记录](docs/compatibility.md)。
+</details>
 
 ## 版本历史
 
 [逐版更新记录](CHANGELOG.md)列出每个版本的功能变化、复现注意事项、原始提交和代码差异。旧原型的模拟输出不得用于研究分析。
 
 <details>
-<summary>展开查看 0.2.0 至 0.18.0 的全部 20 个版本</summary>
+<summary>展开查看 0.2.0 至 0.20.0 的全部 22 个版本</summary>
 
 | 源码 | 主要变化 | 代码对比 | 发布说明与安装包 |
 |---|---|---|---|
+| [v0.20.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.20.0) | 原生五页桌面工作台 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/v0.19.0...v0.20.0) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.20.0) |
+| [v0.19.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.19.0) | 并行拟合、分组统计与结果校验 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/v0.18.0...v0.19.0) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.19.0) |
 | [v0.18.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.18.0) | DNN 训练、实际参数报告与缓存校验 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/v0.17.0...v0.18.0) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.18.0) |
 | [v0.17.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.17.0) | 参考随机森林与逐样本投票表 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/513aca63cf26c3fbab7d0a769dd30bc1a02457fb...5d91e4a85f5b87267966b9c26e25a245ba251725) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.17.0) |
 | [v0.16.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.16.0) | Bigboss 预设与 GBM 内部选树 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/75c0f2f34a89ee501e4d305d583984015ce2d9b6...513aca63cf26c3fbab7d0a769dd30bc1a02457fb) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.16.0) |

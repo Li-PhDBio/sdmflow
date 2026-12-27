@@ -2,9 +2,9 @@
 
 对照版本为 [biomod2 4.3-4-9](https://github.com/biomodhub/biomod2/tree/47ce9f2d88b6c392a34381ed2dbed3cec79f86a6)。以[公开工作流和方法说明](https://biomodhub.github.io/biomod2/reference/index.html)为参照。Sdmflow 提供本地桌面工作流、可保存的 JSON 工程以及 Rust 模型格式。R 的 S4 对象、RData 工程或任意 R 函数不能直接导入。
 
-## 0.20.0 本地候选版 · 原生桌面工作台
+## 0.20.0 · 原生桌面工作台
 
-本机 Windows x64 版，未签名。此次改动集中在桌面交互。测试使用同一份候选程序，独立测试员和设计师分别核对了程序 SHA-256。
+[Windows x64 安装包与发布说明](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.20.0)。本版未签名。此次改动集中在桌面交互。测试使用同一份候选程序，独立测试员和设计师分别核对了程序 SHA-256。
 
 | 文件 | SHA-256 |
 |---|---|
@@ -39,9 +39,9 @@
 
 本轮在同一台机器、125% 系统缩放下完成。不同窗口大小与系统缩放是两类检查。尚未验证其他系统缩放、跨显示器切换、屏幕阅读器、全新断网 Windows、实际鼠标拖入文件或由外部应用打开目录和报告。对照结果只说明已测工作流的版本回归情况。早期 biomod2 数值对照与已知差异仍按版本保留。
 
-## 0.19.0 本地候选版 · 分组统计、并行拟合和独立复测
+## 0.19.0 · 分组统计、并行拟合和独立复测
 
-Windows x64，未签名。以下 SHA-256 对应本次本地构建。GitHub 上的 0.18.0 安装包校验值见下一节。
+[Windows x64 安装包与发布说明](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.19.0)。本版未签名。以下 SHA-256 对应发布时沿用的已验收构建。
 
 | 文件 | SHA-256 |
 |---|---|

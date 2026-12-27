@@ -1,10 +1,10 @@
 # Sdmflow 版本记录
 
-本页按从新到旧的顺序记录 Windows 桌面重写分支的本地候选版和已发布的 20 个版本。版本号来自各次提交的 `crates/sdmflow-desktop/Cargo.toml`。点击版本号查看当时的源码，点击版本下方的对比链接检查文件变化。
+本页按从新到旧的顺序记录 Windows 桌面重写分支的22 个已发布版本。版本号来自各次提交的 `crates/sdmflow-desktop/Cargo.toml`。点击版本号查看当时的源码，点击版本下方的对比链接检查文件变化。
 
 [使用说明](docs/desktop.md) · [数值验证与已知差异](docs/compatibility.md) · [所有标签](https://github.com/Li-PhDBio/sdmflow/tags)
 
-## 0.20.0 本地候选版 · 原生五页桌面工作台
+## [v0.20.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.20.0) · 原生五页桌面工作台
 
 - 将设计原型接入 Rust 桌面程序，使用 Windows 原生窗口和控件。保留 144 个已有控件的编号、命令行入口和后台建模流程。支持窗口缩放、动态布局、键盘导航、深浅外观、滚动和工程检查器。
 - 增加 CSV 拖放与预览、当前配置只读查看、新建工程确认、单次折外评分独立查看、分组统计快捷入口。按响应更新模型可用状态，在固定 cito 模式下标明实际层宽与学习率。
@@ -12,13 +12,17 @@
 - 修复高 DPI 下等高线背景裁剪、窄窗学习率省略、矮窗编辑框遮挡和键盘导航顺序。地图按窗口尺寸换算绘制与鼠标坐标。
 - 补充窗口布局、折外评分、真实 CSV 预览、跨工程文字和基础交互回归用例。完整核验口径见[验证记录](docs/compatibility.md)。
 
-## 0.19.0 本地候选版 · 并行拟合、分组统计与结果校验
+[发布说明与安装包](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.20.0) · [与上一版本比较](https://github.com/Li-PhDBio/sdmflow/compare/v0.19.0...v0.20.0)
+
+## [v0.19.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.19.0) · 并行拟合、分组统计与结果校验
 
 - 增加并行训练设置，默认 1，上限 8。逐个背景组和验证重复运行，同一任务内的原生拟合可并行。MAXENT 单独运行。保留各任务独立种子和固定归档顺序，修正 Windows GNU 线程浮点精度差异。
 - 增加指标说明、逐折评分与置换明细、7 种分组的汇总表和离线图表。在调参中记录指标缺失的候选，保留可用候选。BIAS 按偏离 1 的程度筛选。
 - 修复训练表与独立评估表坐标字段不同时漏检重叠样本的问题，统一处理正负零和日界线。重载时核验原始基准图和模板，缺失或损坏时不给出范围变化结论。重组投影时按实际变量顺序记录摘要。
 - 补齐两个物种的二元 cito 对照，24 项通过。重跑五类非二元响应的 14 项检查，全部通过。数值误差和可复现范围见[验证记录](docs/compatibility.md)。
 - 增加独立测试与界面设计两个项目角色。附带可单独打开的[界面原型](design/desktop/README.md)，当前安装器仍使用 Win32 界面。
+
+[发布说明与安装包](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.19.0) · [与上一版本比较](https://github.com/Li-PhDBio/sdmflow/compare/v0.18.0...v0.19.0)
 
 ## [v0.18.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.18.0) · DNN 训练、逐折参数与缓存校验
 
