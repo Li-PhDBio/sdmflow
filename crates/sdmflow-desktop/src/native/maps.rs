@@ -2,11 +2,84 @@ use super::*;
 use sdmflow_desktop::atlas::{Atlas, Frame, Kind, Viewport};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 
-const WIDTH: usize = 920;
-const HEIGHT: usize = 410;
-const CENTER: (i32, i32) = (493, 352);
+use super::layout::{rect, Rect};
+
+/// 工具栏按逻辑像素排列，只有地图本身随可用区域等比缩放。
+#[derive(Clone, Copy)]
+pub(super) struct Geometry {
+    tools: [(i32, Rect); 6],
+    canvas: Rect,
+    width: i32,
+    height: i32,
+}
+impl Geometry {
+    pub(super) fn new(width: i32, height: i32) -> Self {
+        let slim = width < 884;
+        let y = if slim { 55 } else { 14 };
+        let left = if slim { 16 } else { 148 };
+        let controls = if slim { width - 322 } else { width - 435 };
+        let layer_end = if slim { width - 123 } else { controls - 8 };
+        let top = y + 45;
+        let footer = if slim { 103 } else { 80 };
+        Self {
+            width,
+            height,
+            canvas: rect(14, top, width - 28, height - top - footer),
+            tools: [
+                (105, rect(left, y, layer_end - left, 34)),
+                (106, rect(controls, 12, 60, 34)),
+                (107, rect(controls + 67, 12, 60, 34)),
+                (108, rect(controls + 134, 12, 62, 34)),
+                (
+                    111,
+                    rect(
+                        if slim { width - 115 } else { controls + 204 },
+                        if slim { 53 } else { 12 },
+                        99,
+                        34,
+                    ),
+                ),
+                (109, rect(width - 115, 12, 99, 34)),
+            ],
+        }
+    }
+    pub(super) fn apply(&self, plan: &mut layout::Plan) {
+        plan.controls = self
+            .tools
+            .iter()
+            .map(|&(id, r)| layout::Control { id, r, fixed: true })
+            .collect();
+        plan.total = 0;
+    }
+    fn resolution(&self) -> (usize, usize) {
+        let (w, h) = (self.canvas.w - 14, self.canvas.h - 14);
+        let k = (2_000_000. / (w as f64 * h as f64)).sqrt().min(1.);
+        (
+            (w as f64 * k).floor().max(1.) as usize,
+            (h as f64 * k).floor().max(1.) as usize,
+        )
+    }
+    fn image(&self, w: usize, h: usize) -> Rect {
+        let c = self.canvas;
+        let scale = ((c.w - 14) as f64 / w as f64).min((c.h - 14) as f64 / h as f64);
+        let w = (w as f64 * scale).round().max(1.) as i32;
+        let h = (h as f64 * scale).round().max(1.) as i32;
+        rect(c.x + (c.w - w) / 2, c.y + (c.h - h) / 2, w, h)
+    }
+    fn probe(&self, x: i32, y: i32, w: usize, h: usize) -> Option<(usize, usize)> {
+        let r = self.image(w, h);
+        if x < r.x || x >= r.right() || y < r.y || y >= r.bottom() {
+            return None;
+        }
+        let at = |i: i32, n: i32, count: usize| {
+            ((2 * i + 1) as usize * count / (2 * n) as usize).min(count - 1)
+        };
+        Some((at(x - r.x, r.w, w), at(y - r.y, r.h, h)))
+    }
+}
 
 pub(super) struct Browser {
+    geometry: Geometry,
     index: Atlas,
     selected: usize,
     view: Viewport,
@@ -21,6 +94,14 @@ impl Browser {
     pub(super) fn is_ready(&self) -> bool {
         self.frame.is_some() && self.worker.is_none() && !self.queued
     }
+    pub(super) fn resize(&mut self, g: Geometry) {
+        if (self.geometry.width, self.geometry.height) != (g.width, g.height) {
+            self.geometry = g;
+            self.cursor = None;
+            self.drag = None;
+            self.load();
+        }
+    }
     fn load(&mut self) {
         if self.worker.is_some() {
             self.queued = true;
@@ -28,10 +109,11 @@ impl Browser {
         }
         let path = self.index.entries[self.selected].path.clone();
         let view = self.view;
+        let (width, height) = self.geometry.resolution();
         self.error = None;
         self.queued = false;
         self.worker = Some(std::thread::spawn(move || {
-            view.read(&path, WIDTH, HEIGHT).map_err(|e| e.to_string())
+            view.read(&path, width, height).map_err(|e| e.to_string())
         }));
     }
     pub(super) fn poll(&mut self) -> bool {
@@ -60,58 +142,37 @@ impl Browser {
     }
     fn local(&self, x: i32, y: i32) -> Option<(usize, usize)> {
         let frame = self.frame.as_ref()?;
-        let x = x - CENTER.0 + frame.width as i32 / 2;
-        let y = y - CENTER.1 + frame.height as i32 / 2;
-        if x < 0 || y < 0 || x >= frame.width as i32 || y >= frame.height as i32 {
-            return None;
-        }
-        Some((x as usize, y as usize))
+        self.geometry.probe(x, y, frame.width, frame.height)
     }
     pub(super) unsafe fn paint(&self, dc: HDC) {
-        let ink = 0x3a2c1b;
-        let gray = 0x70665b;
-        label(
-            dc,
-            152,
-            19,
-            732,
-            34,
-            19,
-            true,
-            0xc9ede7,
-            "地图查看器     /     滚轮缩放，拖动平移，悬停读取像元",
-        );
-        panel(dc, 20, 132, 946, 443, 0xffffff);
+        let (ink, gray, _) = render::map_colors();
+        let g = self.geometry;
+        let c = g.canvas;
+        render::tx(dc, rect(17, 12, 116, 34), "地图查看器", 18, true, ink, 0);
+        render::card(dc, c);
         let name = &self.index.entries[self.selected].name;
-        if self.worker.is_some() {
-            label(
+        if self.worker.is_some() || self.frame.is_none() {
+            let message = if self.worker.is_some() {
+                format!("正在读取  {name}")
+            } else {
+                self.error.clone().unwrap_or_else(|| "未选择图层".into())
+            };
+            render::tx(
                 dc,
-                65,
-                256,
-                864,
-                56,
-                17,
+                rect(c.x + 14, c.y + c.h / 2 - 20, c.w - 28, 50),
+                &message,
+                15,
                 true,
                 ink,
-                &format!("正在读取  {name}"),
+                DT_CENTER | DT_WORDBREAK,
             );
             return;
         }
         let Some(view) = &self.frame else {
-            label(
-                dc,
-                46,
-                235,
-                884,
-                159,
-                16,
-                true,
-                0x3244ac,
-                self.error.as_deref().unwrap_or("未选择图层"),
-            );
             return;
         };
         let (w, h) = (view.width as i32, view.height as i32);
+        let dest = g.image(view.width, view.height);
         let mut bmp = BITMAPINFO::default();
         bmp.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
         bmp.bmiHeader.biWidth = w;
@@ -120,10 +181,10 @@ impl Browser {
         bmp.bmiHeader.biBitCount = 32;
         StretchDIBits(
             dc,
-            CENTER.0 - w / 2,
-            CENTER.1 - h / 2,
-            w,
-            h,
+            dest.x,
+            dest.y,
+            dest.w,
+            dest.h,
             0,
             0,
             w,
@@ -134,19 +195,20 @@ impl Browser {
             SRCCOPY,
         );
         let shape = view.shape();
-        label(
+        let y = c.bottom() + 5;
+        let narrow = g.width < 884;
+        let shape_text = format!(
+            "{} × {}  像元    EPSG:4326    {:.1}×",
+            shape.0, shape.1, self.view.zoom
+        );
+        render::tx(
             dc,
-            28,
-            587,
-            385,
-            25,
-            15,
+            rect(18, y, if narrow { g.width - 36 } else { 345 }, 24),
+            &shape_text,
+            14,
             true,
             ink,
-            &format!(
-                "{} × {}  像元     EPSG:4326     {:.1}×",
-                shape.0, shape.1, self.view.zoom
-            ),
+            0,
         );
         let legend = match view.kind {
             Kind::Change => {
@@ -160,7 +222,20 @@ impl Browser {
                 _ => "窗口中没有有效像元".to_string(),
             },
         };
-        label(dc, 426, 586, 538, 27, 14, false, gray, &legend);
+        let line = if narrow {
+            rect(18, y + 24, g.width - 36, 22)
+        } else {
+            rect(369, y, g.width - 389, 24)
+        };
+        render::tx(
+            dc,
+            line,
+            &legend,
+            13,
+            false,
+            gray,
+            if narrow { 0 } else { DT_RIGHT },
+        );
         let probe = self
             .cursor
             .and_then(|(x, y)| self.local(x, y))
@@ -179,13 +254,25 @@ impl Browser {
             )
         } else {
             format!(
-                "{}   ·   {} / {}     切换图层可对照不同算法和时期。",
-                name,
+                "滚轮缩放，拖动平移，悬停读取像元   ·   {} / {}",
                 self.selected + 1,
                 self.index.entries.len()
             )
         };
-        label(dc, 28, 622, 929, 42, 16, false, ink, &hint);
+        let mut footer = rect(14, g.height - 49, g.width - 28, 42);
+        if narrow {
+            footer.y += 2;
+        }
+        render::card(dc, footer);
+        render::tx(
+            dc,
+            rect(footer.x + 10, footer.y + 3, footer.w - 20, 37),
+            &hint,
+            if narrow { 13 } else { 14 },
+            false,
+            ink,
+            if narrow { DT_WORDBREAK } else { 0 },
+        );
     }
 }
 
@@ -213,7 +300,13 @@ pub(super) unsafe fn action(hwnd: HWND, id: usize) -> Result<(), String> {
             }
         }
         SendMessageW(combo, CB_SETCURSEL, 0, 0);
+        let geometry = APP.with(|a| {
+            let s = a.borrow();
+            Geometry::new(s.ui.plan.width, s.ui.plan.height)
+        });
+        overlay::reset(hwnd);
         let mut b = Browser {
+            geometry,
             index,
             selected: 0,
             view: Viewport::default(),
@@ -229,6 +322,9 @@ pub(super) unsafe fn action(hwnd: HWND, id: usize) -> Result<(), String> {
         return Ok(());
     }
     if id == 109 {
+        if windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture() == hwnd {
+            ReleaseCapture();
+        }
         APP.with(|a| a.borrow_mut().atlas = None);
         return Ok(());
     }
@@ -269,18 +365,19 @@ pub(super) unsafe fn on_mouse(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) {
     }
     let capture = APP.with(|a| {
         let mut s = a.borrow_mut();
-        let scale = s.ui.map_scale.max(0.01);
-        pt.x = ((pt.x - s.ui.map_x) as f64 / scale).round() as i32;
-        pt.y = ((pt.y - s.ui.map_y) as f64 / scale).round() as i32;
+        let dpi = s.ui.dpi.max(96);
+        pt.x = ((pt.x as f64 * 96.) / dpi as f64).floor() as i32;
+        pt.y = ((pt.y as f64 * 96.) / dpi as f64).floor() as i32;
         let Some(b) = s.atlas.as_mut() else {
             return false;
         };
         b.cursor = Some((pt.x, pt.y));
         if msg == WM_LBUTTONUP {
             if let (Some((x, y)), Some(f)) = (b.drag.take(), b.frame.as_ref()) {
+                let dest = b.geometry.image(f.width, f.height);
                 b.view.pan(
-                    (x - pt.x) as f64 / f.width as f64,
-                    (y - pt.y) as f64 / f.height as f64,
+                    (x - pt.x) as f64 / dest.w as f64,
+                    (y - pt.y) as f64 / dest.h as f64,
                 );
                 if x != pt.x || y != pt.y {
                     b.load()
@@ -314,11 +411,64 @@ pub(super) unsafe fn on_mouse(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) {
     if msg == WM_LBUTTONUP {
         ReleaseCapture();
     }
-    let info = RECT {
-        left: 24,
-        top: 618,
-        right: 960,
-        bottom: 670,
-    };
+    let mut info = RECT::default();
+    GetClientRect(hwnd, &mut info);
+    info.top = info.bottom
+        - desk::px(
+            56,
+            windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd).max(96) as i32,
+        );
     InvalidateRect(hwnd, if msg == WM_MOUSEMOVE { &info } else { null() }, 0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn toolbar_and_map_fit_even_short_windows() {
+        for (width, height) in [
+            (456, 320),
+            (485, 352),
+            (768, 520),
+            (990, 642),
+            (1440, 350),
+            (1440, 820),
+            (3840, 2100),
+        ] {
+            let g = Geometry::new(width, height);
+            let area = g.canvas;
+            assert!(area.w >= 410 && area.h >= 100);
+            assert!(area.bottom() <= height - 60);
+            for (i, (id, r)) in g.tools.iter().enumerate() {
+                assert!(
+                    r.h >= 32 && r.x >= 0 && r.right() <= width && r.y >= 0 && r.bottom() < area.y,
+                    "{id} @ {width}"
+                );
+                for (_, q) in &g.tools[..i] {
+                    assert!(
+                        r.right() <= q.x
+                            || q.right() <= r.x
+                            || r.bottom() <= q.y
+                            || q.bottom() <= r.y
+                    );
+                }
+            }
+            let (w, h) = g.resolution();
+            assert!(w * h <= 2_000_000);
+            for (x, y) in [(120, 47), (260, 430), (450, 450)] {
+                let r = g.image(x, y);
+                assert!(
+                    r.x >= area.x
+                        && r.right() <= area.right()
+                        && r.y >= area.y
+                        && r.bottom() <= area.bottom()
+                );
+                assert_eq!(g.probe(r.x - 1, r.y, x, y), None);
+                assert_eq!(g.probe(r.right(), r.bottom() - 1, x, y), None);
+                assert!(g
+                    .probe(r.x + r.w / 2, r.y + r.h / 2, x, y)
+                    .is_some_and(|(a, b)| a.abs_diff(x / 2) <= 3 && b.abs_diff(y / 2) <= 3));
+            }
+        }
+    }
 }

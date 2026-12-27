@@ -122,7 +122,7 @@ pub(super) unsafe fn create(hwnd: HWND, module: HINSTANCE) {
             continue;
         }
         let style = if id == 118 {
-            WS_VSCROLL | (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32
+            (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32
         } else {
             ES_AUTOHSCROLL as u32
         };
@@ -138,6 +138,7 @@ pub(super) unsafe fn create(hwnd: HWND, module: HINSTANCE) {
     }
     render::skin(hwnd);
     desk::extra(hwnd, module);
+    overlay::install(hwnd);
     set_form(hwnd, &Project::default());
     update(hwnd)
 }

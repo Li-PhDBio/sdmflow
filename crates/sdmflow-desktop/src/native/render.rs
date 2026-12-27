@@ -19,6 +19,12 @@ pub(super) fn toggle() -> bool {
         v.get()
     })
 }
+pub(super) fn scroll_colors(outer: bool) -> (u32, u32) {
+    (color_for(if outer { BG } else { PAPER }), color_for(INK))
+}
+pub(super) fn map_colors() -> (u32, u32, u32) {
+    (color_for(INK), color_for(MUTED), color_for(PAPER))
+}
 fn color_for(c: u32) -> u32 {
     if !DARK.with(|v| v.get()) {
         return c;
@@ -77,6 +83,9 @@ fn bounds(r: Rect) -> RECT {
 unsafe fn fill(dc: HDC, r: Rect, color: u32) {
     panel(dc, r.x, r.y, r.w, r.h, color_for(color));
 }
+pub(super) unsafe fn card(dc: HDC, r: Rect) {
+    round(dc, r, 11, PAPER, STROKE)
+}
 unsafe fn round(dc: HDC, r: Rect, radius: i32, color: u32, border: u32) {
     let pen = CreatePen(PS_SOLID, 1, color_for(border));
     let brush = CreateSolidBrush(color_for(color));
@@ -96,7 +105,7 @@ unsafe fn lines(dc: HDC, pts: &[(i32, i32)], color: u32, weight: i32) {
     SelectObject(dc, old);
     DeleteObject(pen);
 }
-unsafe fn tx(dc: HDC, r: Rect, t: &str, size: i32, bold: bool, color: u32, align: u32) {
+pub(super) unsafe fn tx(dc: HDC, r: Rect, t: &str, size: i32, bold: bool, color: u32, align: u32) {
     if r.w < 3 || t.is_empty() {
         return;
     }
@@ -573,16 +582,14 @@ pub(super) unsafe fn paint(hwnd: HWND, target: HDC) {
             return;
         };
         if let Some(browser) = &s.atlas {
-            panel(dc, 0, 0, r.right, r.bottom, BG);
-            SetViewportOrgEx(dc, s.ui.map_x, s.ui.map_y, null_mut());
-            mapmode(dc, s.ui.dpi.max(1));
-            panel(dc, 0, 0, 988, 68, STRONG);
+            fill(dc, rect(0, 0, r.right, r.bottom), BG);
+            mapmode(dc, s.ui.dpi.max(96));
             browser.paint(dc);
         } else if s.ui.active {
             mapmode(dc, s.ui.dpi.max(96));
             scene(dc, &s);
         } else {
-            panel(dc, 0, 0, r.right, r.bottom, BG);
+            fill(dc, rect(0, 0, r.right, r.bottom), BG);
         }
     });
     RestoreDC(dc, saved);
@@ -625,7 +632,9 @@ pub(super) unsafe fn button(hwnd: HWND, param: LPARAM) -> LRESULT {
         let accent = matches!(id, 1 | 2 | 8 | 51 | 162 | 164 | 157);
         let bg = if rail {
             RAIL
-        } else if fixed || matches!(id, 2 | 6 | 7 | 8 | 9 | 51 | 52 | 137 | 138 | 159 | 160) {
+        } else if (fixed && s.atlas.is_none())
+            || matches!(id, 2 | 6 | 7 | 8 | 9 | 51 | 52 | 137 | 138 | 159 | 160)
+        {
             PAPER
         } else if matches!(id, 1 | 162) {
             0xeef8ec
@@ -738,9 +747,7 @@ pub(super) unsafe fn button(hwnd: HWND, param: LPARAM) -> LRESULT {
 // 保留系统的选择、键盘和辅助技术接口，只接管折叠状态和复选框外观。
 pub(super) unsafe fn skin(hwnd: HWND) {
     for id in 1..=144 {
-        if (desk::combo(id) && id != 105)
-            || matches!(id, 24 | 30..=43 | 47 | 58 | 75 | 122 | 125 | 128 | 141)
-        {
+        if desk::combo(id) || matches!(id, 24 | 30..=43 | 47 | 58 | 75 | 122 | 125 | 128 | 141) {
             windows_sys::Win32::UI::Shell::SetWindowSubclass(
                 GetDlgItem(hwnd, id),
                 Some(field_proc),

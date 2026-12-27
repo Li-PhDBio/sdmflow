@@ -1,3 +1,4 @@
+use super::figures::CSS;
 use super::*;
 use std::fmt::Write as _;
 
@@ -102,7 +103,7 @@ pub fn prepare(p: &Project, out: &Path, progress: &Progress) -> Result<Preparati
         presences: 0,
     };
     let mut doc = format!(
-        r#"<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>Sdmflow 数据核查</title><style>body{{max-width:1120px;margin:auto;background:#f7f7f3;color:#203941;padding:38px;font:16px/1.65 "Microsoft YaHei UI",sans-serif}}header{{background:#17343d;color:#fff;padding:18px 30px;border-top:5px solid #ddb165}}table{{width:100%;border-collapse:collapse;background:white}}td,th{{text-align:left;border-bottom:1px solid #dae1df;padding:12px}}a{{color:#105d57}}.bad{{color:#a83919}}</style><header><h1>数据与分折核查</h1><p>{}　·　{} 组任务　·　未训练模型</p></header><p>TRUE 表示训练，FALSE 表示留出。折号 0 对应仅参与训练的记录。各组样本可能重叠，请勿把行数相加作为独立样本数。</p><table><tr><th>任务</th><th>记录数</th><th>留出数</th><th>独立评估</th><th>分折状态</th><th>核查文件</th></tr>"#,
+        r#"<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>Sdmflow 数据核查</title><style>{CSS}</style><header><h1>数据与分折核查</h1><p>{}　·　{} 组任务　·　未训练模型</p></header><p>TRUE 表示训练，FALSE 表示留出。折号 0 对应仅参与训练的记录。各组样本可能重叠，请勿把行数相加作为独立样本数。</p><table><tr><th>任务</th><th>记录数</th><th>留出数</th><th>独立评估</th><th>分折状态</th><th>核查文件</th></tr>"#,
         figures::esc(&species),
         count
     );
@@ -302,8 +303,8 @@ pub(super) fn joined_masks(root: &Path, p: &Project, progress: &Progress) -> Res
 }
 
 pub(super) fn batch_report(root: &Path, p: &Project, index: &[serde_json::Value]) -> Result<()> {
-    let mut doc = String::from(
-        r#"<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>Sdmflow 重复任务</title><style>body{max-width:1120px;margin:auto;padding:38px;font:16px/1.65 "Microsoft YaHei UI",sans-serif;color:#203941;background:#f7f7f3}header{background:#17343d;padding:20px 30px;color:white;border-top:5px solid #ddb165}table{background:white;border-collapse:collapse;width:100%}td,th{padding:10px 14px;border-bottom:1px solid #dae1df;text-align:left}a{color:#105d57}td{font-variant-numeric:tabular-nums}</style><header><h1>重复建模与验证</h1>"#,
+    let mut doc = format!(
+        r#"<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>Sdmflow 重复任务</title><style>{CSS}</style><header><h1>重复建模与验证</h1>"#,
     );
     let _ = write!(
         doc,

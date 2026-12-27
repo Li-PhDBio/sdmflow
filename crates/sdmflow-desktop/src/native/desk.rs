@@ -47,9 +47,6 @@ pub(super) struct Ui {
     pub error: bool,
     pub project: String,
     pub font: HFONT,
-    pub map_scale: f64,
-    pub map_x: i32,
-    pub map_y: i32,
     preview: Option<Preview>,
     pending: Option<std::sync::mpsc::Receiver<Preview>>,
     scanned: PathBuf,
@@ -87,7 +84,7 @@ fn inspect(path: &Path) -> Result<Preview, String> {
             .take(36)
             .map(|s| s.chars().take(100).collect::<String>())
             .collect::<Vec<_>>()
-            .join("    |    ")
+            .join("  |  ")
     };
     v.text = show(h) + "\r\n\r\n";
     for row in data.records() {
@@ -337,11 +334,7 @@ pub(super) unsafe fn extra(hwnd: HWND, module: HINSTANCE) {
         0,
         wide("EDIT").as_ptr(),
         null(),
-        WS_CHILD
-            | WS_TABSTOP
-            | WS_VSCROLL
-            | WS_HSCROLL
-            | (ES_READONLY | ES_MULTILINE | ES_AUTOHSCROLL | ES_AUTOVSCROLL) as u32,
+        WS_CHILD | WS_TABSTOP | (ES_READONLY | ES_MULTILINE | ES_AUTOVSCROLL) as u32,
         0,
         0,
         1,
@@ -352,6 +345,13 @@ pub(super) unsafe fn extra(hwnd: HWND, module: HINSTANCE) {
         null(),
     );
     SendMessageW(display, EM_SETLIMITTEXT, 4 * 1024 * 1024, 0);
+    let tab: i32 = 78;
+    SendMessageW(
+        display,
+        windows_sys::Win32::UI::Controls::EM_SETTABSTOPS,
+        1,
+        (&tab as *const i32) as isize,
+    );
     CreateWindowExW(
         0,
         wide("SCROLLBAR").as_ptr(),
@@ -549,6 +549,7 @@ pub(super) unsafe fn action(hwnd: HWND, id: usize) -> Result<(), String> {
         }
         _ => return Ok(()),
     };
+    overlay::reset(hwnd);
     navigate(page);
     if page == Report {
         protocol::select(hwnd, 117);
@@ -641,31 +642,14 @@ pub(super) unsafe fn reflow(hwnd: HWND) {
         opt,
         &d,
     );
-    let k = (bounds.right as f64 / 988.).min(bounds.bottom as f64 / 670.);
-    let mx = (bounds.right - (988. * k) as i32) / 2;
-    let my = (bounds.bottom - (670. * k) as i32) / 2;
     if map {
-        plan.controls.clear();
-        for (id, x, y, w) in [
-            (105, 22, 85, 528),
-            (106, 567, 82, 64),
-            (107, 638, 82, 64),
-            (108, 711, 82, 75),
-            (109, 856, 17, 104),
-            (111, 796, 82, 162),
-        ] {
-            plan.controls.push(Control {
-                id,
-                r: rect(
-                    mx + (x as f64 * k) as i32,
-                    my + (y as f64 * k) as i32,
-                    (w as f64 * k) as i32,
-                    (35. * k) as i32,
-                ),
-                fixed: true,
-            });
-        }
-        plan.total = 0;
+        let geo = maps::Geometry::new(plan.width, plan.height);
+        geo.apply(&mut plan);
+        APP.with(|a| {
+            if let Some(browser) = a.borrow_mut().atlas.as_mut() {
+                browser.resize(geo)
+            }
+        });
     }
     let scroll = APP.with(|a| a.borrow().ui.scroll.clamp(0, plan.limit()));
     let top = px(plan.top, dpi);
@@ -681,7 +665,7 @@ pub(super) unsafe fn reflow(hwnd: HWND) {
         nPos: scroll,
         nTrackPos: 0,
     };
-    let font_dpi = if map { (k * 96.) as i32 } else { dpi };
+    let font_dpi = dpi;
     let old_font = APP.with(|a| a.borrow().ui.font);
     let font = if old_dpi != font_dpi || old_font.is_null() {
         super::render::font(px(15, font_dpi), false)
@@ -696,9 +680,6 @@ pub(super) unsafe fn reflow(hwnd: HWND) {
         u.dpi = font_dpi;
         u.scroll = scroll;
         u.font = font;
-        u.map_scale = k;
-        u.map_x = mx;
-        u.map_y = my;
     });
     let next = if page == Page::Data {
         "采样核查  →"
@@ -715,7 +696,7 @@ pub(super) unsafe fn reflow(hwnd: HWND) {
         }
         if font != old_font && id != 170 {
             SendMessageW(c, WM_SETFONT, font as usize, 0);
-            if controls::is_edit(id) {
+            if controls::is_edit(id) && !matches!(id, 118 | 163) {
                 let m = px(8, font_dpi) as isize;
                 SendMessageW(
                     c,
@@ -730,13 +711,7 @@ pub(super) unsafe fn reflow(hwnd: HWND) {
             }
         }
         let slot = controls.iter().find(|t| t.id == id);
-        let r = slot.map(|t| {
-            if map {
-                t.r
-            } else {
-                scaled(if t.fixed { t.r } else { t.r.moved(-scroll) }, dpi)
-            }
-        });
+        let r = slot.map(|t| scaled(if t.fixed { t.r } else { t.r.moved(-scroll) }, dpi));
         let visible = match (r, slot) {
             (Some(r), Some(t)) => t.fixed || r.bottom() > top && r.y < bottom,
             _ => false,
@@ -779,7 +754,18 @@ pub(super) unsafe fn reflow(hwnd: HWND) {
         InvalidateRect(c, null(), 1);
     }
     if !map && limit > 0 {
-        SetScrollInfo(GetDlgItem(hwnd, 170), SB_CTL, &bar, 1);
+        SetScrollInfo(GetDlgItem(hwnd, 170), SB_CTL, &bar, 0);
+    } else {
+        SetScrollInfo(
+            GetDlgItem(hwnd, 170),
+            SB_CTL,
+            &SCROLLINFO {
+                cbSize: size_of::<SCROLLINFO>() as u32,
+                fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
+                ..Default::default()
+            },
+            0,
+        );
     }
     if old_font != font && !old_font.is_null() {
         DeleteObject(old_font);
@@ -790,14 +776,6 @@ pub(super) unsafe fn scroll(hwnd: HWND, command: i32, wheel: i32) {
     if !active() {
         return;
     }
-    let mut si = SCROLLINFO {
-        cbSize: size_of::<SCROLLINFO>() as u32,
-        fMask: SIF_TRACKPOS,
-        ..Default::default()
-    };
-    if matches!(command, SB_THUMBTRACK | SB_THUMBPOSITION) {
-        GetScrollInfo(GetDlgItem(hwnd, 170), SB_CTL, &mut si);
-    }
     let changed = APP.with(|a| {
         let mut s = a.borrow_mut();
         if s.atlas.is_some() {
@@ -807,7 +785,8 @@ pub(super) unsafe fn scroll(hwnd: HWND, command: i32, wheel: i32) {
         let page = (u.plan.bottom - u.plan.top - 35).max(65);
         let old = u.scroll;
         u.scroll = match command {
-            SB_THUMBTRACK | SB_THUMBPOSITION => si.nTrackPos,
+            SB_THUMBTRACK | SB_THUMBPOSITION => wheel,
+            SB_ENDSCROLL => old,
             SB_TOP => 0,
             SB_BOTTOM => u.plan.limit(),
             SB_PAGEUP => old - page,
@@ -827,11 +806,15 @@ pub(super) unsafe fn scroll(hwnd: HWND, command: i32, wheel: i32) {
     if changed {
         reflow(hwnd);
     }
+    if command != SB_ENDSCROLL {
+        overlay::pulse(hwnd);
+    }
 }
 pub(super) unsafe fn key(hwnd: HWND, msg: &MSG) -> bool {
     if msg.message == WM_MOUSEWHEEL && APP.with(|a| a.borrow().atlas.is_none()) {
         let id = GetDlgCtrlID(msg.hwnd);
-        if matches!(id, 118 | 163)
+        if matches!(id, 118 | 163 | 170)
+            || GetParent(msg.hwnd) != hwnd && msg.hwnd != hwnd
             || combo(id) && SendMessageW(msg.hwnd, CB_GETDROPPEDSTATE, 0, 0) != 0
         {
             return false;
@@ -873,6 +856,10 @@ pub(super) unsafe fn key(hwnd: HWND, msg: &MSG) -> bool {
         if id > 0 && GetWindowLongW(f, GWL_STYLE) as u32 & 15 == BS_OWNERDRAW as u32 && !combo(id) {
             SendMessageW(f, BM_CLICK, 0, 0);
         }
+        return true;
+    }
+    if !map && matches!(key, 35 | 36) && !controls::is_edit(id) && !combo(id) {
+        scroll(hwnd, if key == 36 { SB_TOP } else { SB_BOTTOM }, 0);
         return true;
     }
     if !map && matches!(key, 33 | 34) && !matches!(id, 118 | 163) {
@@ -924,6 +911,7 @@ pub(super) unsafe fn key(hwnd: HWND, msg: &MSG) -> bool {
         });
         if changed {
             reflow(hwnd);
+            overlay::pulse(hwnd);
         }
     }
     SetFocus(GetDlgItem(hwnd, t.id));
@@ -965,7 +953,7 @@ fn score_text(file: &Path) -> Result<String, String> {
                     serde_json::Value::Number(n) => n.to_string(),
                     _ => return None,
                 };
-                Some(format!("    {metric}    {value}"))
+                Some(format!("    {metric}\t{value}"))
             })
             .take(80)
             .collect::<Vec<_>>();

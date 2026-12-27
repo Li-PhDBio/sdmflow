@@ -2,13 +2,13 @@ use super::{fs, Path, Project, Record, Result, Trained};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-pub(super) const CSS: &str = r#"
+pub(super) const CSS: &str = r##"
 body{font:16px/1.6 "Microsoft YaHei UI","Segoe UI",sans-serif;color:#182e35;margin:0 auto;max-width:1160px;background:#f6f6f0;padding:34px}
 header{background:#17343d;color:#f5f4eb;padding:26px 32px;border-top:6px solid #ddb165}
 header b{color:#afdfcd;letter-spacing:.12em}
 h1{font-size:29px;margin:.35em 0}h2{font-size:21px}p{max-width:78ch}
 section,details{background:white;padding:18px 24px;margin:18px 0;break-inside:avoid}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px 25px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:16px 25px}
 summary{cursor:pointer;font-size:18px;font-weight:bold;color:#146258}
 table{border-collapse:collapse;font-variant-numeric:tabular-nums;width:100%}
 th,td{text-align:right;border-bottom:1px solid #dae2df;padding:.45em}
@@ -16,8 +16,31 @@ td:first-child,th:first-child{text-align:left}
 svg{width:100%;height:auto;display:block;font:12px "Segoe UI",sans-serif;fill:#445861}
 a{color:#105d57}.scroll{overflow:auto}a:focus-visible{outline:2px solid #146258;outline-offset:3px}
 small{color:#52686b}figure{margin:0}figcaption{color:#135d5a;font-weight:600}
-@media print{body{background:white;padding:0}details>summary{list-style:none}details:not([open])>*{display:block}}
-"#;
+html{color-scheme:light dark;scrollbar-width:thin;scrollbar-color:#879a99 transparent}
+body{background:#f7f8fa;color:#18242d;overflow-wrap:anywhere}
+header{background:#143c3c;border-top:none;border-radius:18px}
+section,details{border-radius:14px;min-width:0}
+.bad{color:#aa3d25}
+table{background:inherit}
+.grid>*{min-width:0}
+.scroll,section,details,body>table{overflow:auto;max-width:100%;scrollbar-width:thin;scrollbar-color:#94a5a5 transparent}
+body>table{display:block;margin:16px 0;background:white;border-radius:12px}
+body>table>tbody{display:table;width:100%}
+td,th{word-break:normal;overflow-wrap:normal}
+a:focus-visible,summary:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+@media(max-width:640px){body{padding:12px}section,details,header{padding:14px}h1{font-size:23px}h2{font-size:19px}td,th{padding:.4em}}
+@media screen and (prefers-color-scheme: dark){
+html,.scroll,section,details,body>table{scrollbar-color:#869594 transparent}
+body{background:#191e22;color:#f0f3f4}
+section,details,body>table{background:#22282d}
+a,summary,figcaption{color:#83d9c6}small{color:#b7c5ce}
+.bad{color:#ffafa1}th,td{border-color:#414d54}
+svg{fill:#e0ebed}svg text{fill:#e0ebed}
+svg path[stroke="#15685f"],svg polyline[stroke="#14796f"]{stroke:#58b8a0}
+svg circle[fill="#197669"]{fill:#73dbc1}
+}
+@media print{html{color-scheme:light}body{background:white;padding:0}body>table{display:table}body>table>tbody{display:table-row-group}.scroll,section,details,body>table{overflow:visible}details>summary{list-style:none}details:not([open])>*{display:block}}
+"##;
 pub(super) fn esc(v: &str) -> String {
     v.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -398,7 +421,7 @@ pub(super) fn surfaces(
     let mut csv = csv::Writer::from_path(stage.join("bivariate.csv"))?;
     csv.write_record(["model", "x_variable", "y_variable", "x", "y", "prediction"])?;
     let mut doc = format!(
-        r#"<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline'"><title>双变量响应</title><style>{CSS}</style><h1>双变量响应</h1><p>横轴和纵轴分别从左到右、从下到上递增。每幅图独立缩放，浅黄色表示较小值，深绿色表示较大值。</p>"#
+        r#"<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline'"><title>双变量响应</title><style>{CSS}</style><h1>双变量响应</h1><p>横轴和纵轴分别从左到右、从下到上递增。每幅图独立缩放，浅黄色表示较小值，深绿色表示较大值。</p>"#
     );
     let values = |i: usize| {
         factors.get(&i).cloned().unwrap_or_else(|| {
@@ -483,4 +506,20 @@ pub(super) fn surfaces(
     doc.push_str("</html>");
     fs::write(stage.join("bivariate.html"), doc)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod report_theme_tests {
+    #[test]
+    fn reports_support_narrow_windows_dark_systems_and_print() {
+        let css = super::CSS;
+        for rule in [
+            "prefers-color-scheme: dark",
+            "scrollbar-width:thin",
+            "@media print",
+            "min(100%,",
+        ] {
+            assert!(css.contains(rule), "missing {rule}");
+        }
+    }
 }

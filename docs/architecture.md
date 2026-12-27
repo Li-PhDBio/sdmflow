@@ -1,6 +1,6 @@
 # Sdmflow 桌面架构
 
-本文描述 Sdmflow 0.20.0 的 Rust 桌面应用。历史命令行原型单独保留在文末。
+本文描述 Sdmflow 0.21.0 的 Rust 桌面应用。历史命令行原型单独保留在文末。
 
 ## 应用边界
 
@@ -16,6 +16,14 @@
 - [render.rs](../crates/sdmflow-desktop/src/native/render.rs) 使用 Win32 GDI 绘制窗口、图标、等高线和按钮。原生复选框与下拉列表保留系统输入行为。预览图取自本次运行的 Summary，深浅外观不会改写输出图层或系统设置。
 - [主窗口](../crates/sdmflow-desktop/src/main.rs) 继续使用原来的 Project、Progress 和后台任务。UI 和命令行共享数据核查、拟合、重组和投影入口。单独读取指标只显示选定文件的折外评分，不挂载结果目录，不改当前模型。
 - [设计原型](../design/desktop/README.md) 用于对照交互与布局。安装器不包含网页运行时，界面不需要本地服务或浏览器。离线 HTML 报告仍可通过系统浏览器查看。
+
+### 滚动与视图
+
+[overlay.rs](../crates/sdmflow-desktop/src/native/overlay.rs) 管理主表单、两类多行编辑框和下拉列表的滚动提示。主表单保留 Win32 的控件编号 170 和滚动范围接口。滑块按控件可见高度、总内容长度和当前偏移绘制。拖动区域宽 14 个逻辑像素，滑块常规宽 5，悬停或拖动宽 8。停止操作后只刷新窄条区域，淡出完毕即停止定时器。弹出列表可能已持有鼠标捕获，滑块只释放自己取得的捕获。
+
+[maps.rs](../crates/sdmflow-desktop/src/native/maps.rs) 分开计算工具栏、图例和地图可用面积。地图按比例取样，单帧不超过 200 万个显示像素。平移、缩放及像元查询使用同一显示矩形。深浅主题只改变界面配色。
+
+[figures.rs](../crates/sdmflow-desktop/src/project/figures.rs) 为新生成的本地报告提供共享 CSS。数据核查、批量、统计和双变量报告共用窄屏样式和浏览器深色偏好。原生窗口的外观切换不改浏览器设置。
 
 ## 拟合与统计
 

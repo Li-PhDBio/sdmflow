@@ -143,6 +143,7 @@ mod native {
     mod desk;
     mod layout;
     mod maps;
+    mod overlay;
     mod protocol;
     mod render;
     use sdmflow_desktop::Summary;
@@ -846,51 +847,6 @@ mod native {
             .collect();
         Ok(p)
     }
-    unsafe fn label(
-        dc: HDC,
-        x: i32,
-        y: i32,
-        w: i32,
-        h: i32,
-        size: i32,
-        bold: bool,
-        color: u32,
-        text: &str,
-    ) {
-        let font = CreateFontW(
-            -size,
-            0,
-            0,
-            0,
-            if bold { 650 } else { 400 },
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            5,
-            0,
-            wide("Microsoft YaHei UI").as_ptr(),
-        );
-        let old = SelectObject(dc, font);
-        SetTextColor(dc, color);
-        let mut r = RECT {
-            left: x,
-            top: y,
-            right: x + w,
-            bottom: y + h,
-        };
-        DrawTextW(
-            dc,
-            wide(text).as_ptr(),
-            -1,
-            &mut r,
-            DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX,
-        );
-        SelectObject(dc, old);
-        DeleteObject(font);
-    }
     unsafe fn panel(dc: HDC, x: i32, y: i32, w: i32, h: i32, color: u32) {
         let brush = CreateSolidBrush(color);
         FillRect(
@@ -1559,7 +1515,10 @@ mod native {
             WM_CTLCOLORBTN | WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
                 return render::field_colors(w as HDC)
             }
-            WM_SIZE => desk::reflow(hwnd),
+            WM_SIZE => {
+                overlay::reset(hwnd);
+                desk::reflow(hwnd)
+            }
             WM_GETMINMAXINFO if l != 0 => {
                 let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd).max(96) as i32;
                 let m = &mut *(l as *mut MINMAXINFO);
@@ -1582,8 +1541,8 @@ mod native {
                 desk::reflow(hwnd);
             }
             WM_DROPFILES => desk::drop_csv(hwnd, w as _),
-            WM_VSCROLL if l as HWND == GetDlgItem(hwnd, 170) => {
-                desk::scroll(hwnd, (w & 65535) as i32, 0)
+            WM_VSCROLL if l == 0 || l as HWND == GetDlgItem(hwnd, 170) => {
+                desk::scroll(hwnd, (w & 65535) as i32, (w >> 16) as i32)
             }
             WM_MOUSEWHEEL if APP.with(|a| a.borrow().atlas.is_none()) => {
                 desk::scroll(hwnd, -1, (w >> 16) as i16 as i32)
@@ -1863,6 +1822,39 @@ mod native {
             assert_eq!(desk::text(hwnd, 169), "浅色外观");
             SendMessageW(hwnd, WM_COMMAND, 169, 0);
             assert_eq!(desk::text(hwnd, 169), "深色外观");
+            for id in [118, 163] {
+                assert_eq!(
+                    GetWindowLongW(GetDlgItem(hwnd, id), GWL_STYLE) as u32
+                        & (WS_VSCROLL | WS_HSCROLL),
+                    0,
+                    "multiline editor {id} must have no permanent system bars"
+                );
+            }
+            SendMessageW(hwnd, WM_COMMAND, 54, 0);
+            let bar = GetDlgItem(hwnd, 170);
+            assert!(!bar.is_null());
+            let dc = GetDC(hwnd);
+            let mem = CreateCompatibleDC(dc);
+            let bitmap = CreateCompatibleBitmap(dc, 128, 2500);
+            let prev = SelectObject(mem, bitmap);
+            let sample = || {
+                let mut area = RECT::default();
+                GetClientRect(bar, &mut area);
+                SendMessageW(bar, WM_PRINTCLIENT, mem as usize, PRF_CLIENT as isize);
+                let mut colors = std::collections::HashSet::new();
+                for y in (0..area.bottom.min(2500)).step_by(7) {
+                    colors.insert(GetPixel(mem, area.right / 2, y));
+                }
+                colors.len()
+            };
+            assert_eq!(sample(), 1, "idle scrollbar must disappear");
+            SendMessageW(hwnd, WM_VSCROLL, SB_LINEDOWN as usize, bar as isize);
+            assert!(sample() > 1, "scroll must reveal thumb");
+            SendMessageW(hwnd, WM_COMMAND, 150, 0);
+            SelectObject(mem, prev);
+            DeleteObject(bitmap);
+            DeleteDC(mem);
+            ReleaseDC(hwnd, dc);
             let original = read_form(hwnd).unwrap();
             assert_eq!(original.alignment, "strict");
             assert_eq!(original.member_source, "full");
