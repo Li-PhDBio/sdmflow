@@ -1,0 +1,41 @@
+{
+  "observations": "observations.csv",
+  "layers": [
+    "climate/bio01.tif",
+    "climate/bio07.tif",
+    "climate/bio12.tif"
+  ],
+  "models": [
+    "GLM",
+    "SRE"
+  ],
+  "response": "presence",
+  "weights": "balanced",
+  "pseudo_absence": "random",
+  "background": 1000,
+  "cv": "kfold",
+  "folds": 5,
+  "seed": 42,
+  "workers": 1,
+  "importance_reps": 3,
+  "ensemble": "EMmean",
+  "odmap": {
+    "1": "欧洲冷杉 Abies alba · 上奥地利州 · CHELSA 2.1 教学示例",
+    "5": "学习出现点与背景建模、交叉验证和当前环境投影。仅供演示，不用于生态决策。",
+    "8": "奥地利，上奥地利州",
+    "9": "12.5–15°E，47–49°N，按州界像元中心裁剪",
+    "10": "1 角分",
+    "11": "1998–2000",
+    "13": "Natural Earth v5.1.1 · Admin 1, 1:10m · Oberösterreich (AT-4)",
+    "25": "GBIF 数据集 DOI 10.15468/ynjblx，原始记录号见 observations.csv 中的 gbifID",
+    "27": "GBIF speciesKey 2685484",
+    "29": "Biologiezentrum Linz Oberoesterreich, ZOBODAT (2024), GBIF, CC0 1.0, https://doi.org/10.15468/ynjblx",
+    "30": "排除定位不确定性大于 1000 m 的记录，州内每格保留不确定性最小的一条，同值取最小 gbifID。",
+    "37": "观测区域集中，背景点不表示调查确认的缺失。",
+    "42": "CHELSA 2.1 · Brun et al. (2022), https://doi.org/10.16904/envidat.332",
+    "46": "1981–2010",
+    "47": "多年气候平均",
+    "59": "BIO1 年平均气温、BIO7 气温年较差、BIO12 年降水量。",
+    "69": "随机分折用于演示，空间自相关可能使折外表现偏高。"
+  }
+}

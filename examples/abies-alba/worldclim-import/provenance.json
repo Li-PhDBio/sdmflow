@@ -1,0 +1,91 @@
+{
+  "retrieved": "2026-12-28",
+  "species": "Abies alba Mill.",
+  "speciesKey": 2685484,
+  "dataset": "ZOBODAT",
+  "dataset_doi": "10.15468/ynjblx",
+  "occurrence_query": "https://api.gbif.org/v1/occurrence/search?datasetKey=857bce66-f762-11e1-a439-00145eb45e9a&taxonKey=2685484&country=AT&hasCoordinate=true&hasGeospatialIssue=false&occurrenceStatus=PRESENT&license=CC0_1_0&basisOfRecord=HUMAN_OBSERVATION&year=1998,2000&limit=300",
+  "offsets": [
+    0,
+    300,
+    600,
+    900,
+    1200
+  ],
+  "occurrence_license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "counts": {
+    "total": 1466,
+    "excluded_precision": 32,
+    "excluded_extent": 6,
+    "duplicate_cells": 1352,
+    "retained": 76,
+    "available_cells": 821
+  },
+  "region": "Natural Earth v5.1.1 · Admin 1, 1:10m · Oberösterreich (AT-4)",
+  "boundary_url": "https://naturalearth.s3.amazonaws.com/10m_cultural/ne_10m_admin_1_states_provinces.zip",
+  "boundary_sha256": "efc59726337323058f9446210adc96673179cd344e053666ee3d28cb58ba2b05",
+  "climate": "WorldClim 2.1",
+  "period": "1970–2000",
+  "climate_citation": "Fick & Hijmans (2017), https://doi.org/10.1002/joc.5086",
+  "climate_license": "https://worldclim.org/about.html",
+  "layers": {
+    "bio01.tif": {
+      "variable": "年平均气温",
+      "unit": "°C",
+      "url": "https://geodata.ucdavis.edu/climate/worldclim/2_1/base/wc2.1_2.5m_bio.zip",
+      "sha256": "acdc818765cb362d61c1bd88ee3ae7312e81da54ae2a8d87188bdcbe9b828ace",
+      "scale": 1.0,
+      "offset": 0.0,
+      "source_window": [
+        4620,
+        984,
+        60,
+        48
+      ],
+      "file_sha256": "e776e42c80de9c2c739aaccf8995c87956ae5e7b38bb104cb050e3109b677daa"
+    },
+    "bio07.tif": {
+      "variable": "气温年较差",
+      "unit": "°C",
+      "url": "https://geodata.ucdavis.edu/climate/worldclim/2_1/base/wc2.1_2.5m_bio.zip",
+      "sha256": "acdc818765cb362d61c1bd88ee3ae7312e81da54ae2a8d87188bdcbe9b828ace",
+      "scale": 1.0,
+      "offset": 0.0,
+      "source_window": [
+        4620,
+        984,
+        60,
+        48
+      ],
+      "file_sha256": "bdd59a7749b6d8f1d53713acc44daace558e02c04066e3fa647feaa107d42597"
+    },
+    "bio12.tif": {
+      "variable": "年降水量",
+      "unit": "mm",
+      "url": "https://geodata.ucdavis.edu/climate/worldclim/2_1/base/wc2.1_2.5m_bio.zip",
+      "sha256": "acdc818765cb362d61c1bd88ee3ae7312e81da54ae2a8d87188bdcbe9b828ace",
+      "scale": 1.0,
+      "offset": 0.0,
+      "source_window": [
+        4620,
+        984,
+        60,
+        48
+      ],
+      "file_sha256": "345831c721ead79efb2bdc4790b39cad942f466af84c63f21bcfc364dda433bc"
+    }
+  },
+  "width": 60,
+  "height": 48,
+  "epsg": 4326,
+  "resolution": "2.5 角分",
+  "transform": [
+    0.041666666666666664,
+    0.0,
+    12.5,
+    0.0,
+    -0.041666666666666664,
+    49.0
+  ],
+  "nodata": -9999
+}

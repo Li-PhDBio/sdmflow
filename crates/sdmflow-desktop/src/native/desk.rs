@@ -20,7 +20,8 @@ pub(super) struct Facts {
     pub has_map: bool,
     pub output: String,
     pub summary: String,
-    pub metrics: String,
+    pub metrics: Vec<String>,
+    pub batch: bool,
     pub filled: usize,
     pub table: bool,
     pub cito: bool,
@@ -253,7 +254,7 @@ unsafe fn collect(hwnd: HWND, s: &Screen) -> Facts {
         };
     }
     d.output = if d.ready {
-        s.output.as_ref().unwrap().display().to_string()
+        file(s.output.as_ref().unwrap())
     } else {
         "未生成结果".into()
     };
@@ -264,8 +265,13 @@ unsafe fn collect(hwnd: HWND, s: &Screen) -> Facts {
             "投影或重组已经完成。请在结果目录中查看输出。".into()
         } else if SendMessageW(GetDlgItem(hwnd, 11), CB_GETCURSEL, 0, 0) < 2 {
             format!(
-                "出现点 {}    负样本 {}    合计 {} 条",
+                "出现点 {}    {} {}    合计 {} 条",
                 r.presences,
+                if SendMessageW(GetDlgItem(hwnd, 11), CB_GETCURSEL, 0, 0) == 0 {
+                    "背景点"
+                } else {
+                    "缺失点"
+                },
                 r.background,
                 r.presences + r.background
             )
@@ -276,6 +282,7 @@ unsafe fn collect(hwnd: HWND, s: &Screen) -> Facts {
             .as_ref()
             .is_some_and(|p| p.join("runs.json").is_file())
         {
+            d.batch = true;
             d.summary += "。批量任务的样本数和预览取最后一次，汇总指标为各次有效值的均值。";
         }
         d.metrics = r
@@ -288,8 +295,7 @@ unsafe fn collect(hwnd: HWND, s: &Screen) -> Facts {
                         .unwrap_or_else(|| "缺失".into())
                 )
             })
-            .collect::<Vec<_>>()
-            .join("      ");
+            .collect();
     }
     d
 }
@@ -313,6 +319,9 @@ pub(super) unsafe fn extra(hwnd: HWND, module: HINSTANCE) {
             (167, "载入评分"),
             (168, "新建工程"),
             (169, "深色外观"),
+            (171, "打开示例"),
+            (172, "选择目录并打开"),
+            (173, "使用本地 WorldClim"),
         ])
     {
         CreateWindowExW(
@@ -404,6 +413,7 @@ pub(super) unsafe fn action(hwnd: HWND, id: usize) -> Result<(), String> {
         (s.ui.page, s.ui.back)
     });
     let page = match id {
+        171 => Example,
         150..=154 => Page::tab_page(id - 150),
         156 => Page::tab_page(p.tab() + 1),
         165 => back,
@@ -457,8 +467,13 @@ pub(super) unsafe fn action(hwnd: HWND, id: usize) -> Result<(), String> {
                 if status.is_empty() {
                     status = "尚未运行。请选择数据并核对建模设置。".into();
                 }
+                if s.ui.project.starts_with("欧洲冷杉 · ") {
+                    if let Some(dir) = s.form.observations.parent() {
+                        status += &format!("\n\n示例输入目录\n{}", dir.display());
+                    }
+                }
                 if let Some(out) = s.output.as_ref().filter(|_| s.result.is_some()) {
-                    status += &format!("\n\n{}", out.display());
+                    status += &format!("\n\n结果目录\n{}", out.display());
                 }
                 status
             });
@@ -689,7 +704,7 @@ pub(super) unsafe fn reflow(hwnd: HWND) {
     if text(hwnd, 156) != next {
         SetWindowTextW(GetDlgItem(hwnd, 156), wide(next).as_ptr());
     }
-    for id in 1..=170 {
+    for id in 1..=173 {
         let c = GetDlgItem(hwnd, id);
         if c.is_null() {
             continue;

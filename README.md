@@ -1,46 +1,85 @@
 # Sdmflow
 
-**Windows x64 · 中文桌面软件 · 0.20.0**
+**Windows x64 · 中文物种分布建模软件 · 0.22.0**
 
-Sdmflow 用于物种分布建模（Species Distribution Modelling，SDM）。导入单物种观测表和环境变量，检查采样与交叉验证分组，再训练、比较模型。把同一组模型投影到不同环境情景后，可以在地图上查看适生区的新增、丧失和稳定区域。
+导入观测表和环境图层，检查分折，训练并比较模型，再把模型投影到不同环境情景。首次使用可以直接打开内置的欧洲冷杉工程，离线完成一次建模。
 
-**[下载 0.20.0 Windows x64 安装包](https://github.com/Li-PhDBio/sdmflow/releases/download/v0.20.0/Sdmflow-0.20.0-Windows-x64-Setup.exe)** · [发布说明](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.20.0) · [使用说明](docs/desktop.md) · [验证结果与已知差异](docs/compatibility.md)
+**[下载 0.22.0 Windows x64 安装包](https://github.com/Li-PhDBio/sdmflow/releases/download/v0.22.0/Sdmflow-0.22.0-Windows-x64-Setup.exe)** · [发布说明](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.22.0) · [使用说明](docs/desktop.md) · [验证记录](docs/compatibility.md)
 
-![Sdmflow 0.20.0 的 Windows 原生工作台，左侧为五步导航，中央导入观测表和环境图层，右侧核对工程设置](docs/screenshots/v0.20.0/workspace-light.png)
-
-上图是 0.20.0 新建工程时的实际窗口。左侧依次进入工程数据、采样核查、模型设置、情景投影和结果与报告。按 Alt + 1 至 5 也可切换页面。
+![Sdmflow 0.22.0 实际工作台，在工程数据页选择记录表或打开示例](docs/screenshots/v0.22.0/workspace-light.png)
 
 <details>
-<summary>查看同一工作台的深色外观</summary>
+<summary>查看深色工作台和自动隐藏滚动条</summary>
 
-![Sdmflow 0.20.0 深色外观，工程数据页面与工程检查器](docs/screenshots/v0.20.0/workspace-dark.png)
+![Sdmflow 0.22.0 深色工作台，右侧为工程检查器](docs/screenshots/v0.22.0/workspace-dark.png)
+
+下方是 0.21.0 引入的滚动效果。两张图截取于模型设置页的同一位置。图中的 DNN 和并行上限 8 是操作演示设置，内置示例使用 GLM 与 SRE。
+
+| 滚动中 | 停止后 |
+|---|---|
+| ![滚动时右侧出现窄滑块](docs/screenshots/v0.21.0/scrolling.png) | ![滑块淡出后正文位置不变](docs/screenshots/v0.21.0/idle.png) |
 
 </details>
+
+## 跑通内置示例
+
+在 **工程数据 → 打开示例** 中点击 **选择目录并打开**。软件会在所选文件夹中新建一份独立副本，原有工程会保留。
+
+内置练习以奥地利上奥地利州的欧洲冷杉（*Abies alba*）为例。观测来自 GBIF 收录的 [ZOBODAT](https://doi.org/10.15468/ynjblx)，年平均气温、气温年较差和年降水量来自 [CHELSA 2.1](https://www.chelsa-climate.org/datasets/chelsa_bioclim)，州界来自 [Natural Earth](https://www.naturalearthdata.com/about/terms-of-use/)。[示例文件及数据出处](examples/abies-alba/README.md)随程序提供。
+
+<details>
+<summary>查看示例入口及分步说明</summary>
+
+![0.22.0 欧洲冷杉示例说明页，内置练习使用“选择目录并打开”](docs/screenshots/v0.22.0/example.png)
+
+</details>
+
+1. **采样核查**　点击“仅核查并导出分折”。本次练习保留 234 个出现点，抽取 1,000 个随机背景点。背景点不代表调查确认的缺失点。
+2. **模型设置**　保留广义线性模型（GLM）和表面范围包络模型（SRE），使用随机种子 42 和五折交叉验证，点击“开始建模 / 续跑”。
+3. **结果与报告**　打开“查看地图”，切换 `GLM`、`SRE` 和 `probability` 图层。返回报告可查看折外评分及变量重要性。
+
+### 实际运行结果
+
+以下截图来自 0.22.0 在 Windows 上重新训练内置 CHELSA 工程的同一次运行。点击图片可以查看原图。
+
+![Sdmflow 的结果与报告页，显示 1234 条样本、适生性预览和集成折外指标](docs/screenshots/v0.22.0/results.png)
+
+| 模型 | 折外 AUCroc | 折外 TSS |
+|---|---:|---:|
+| GLM | 0.7916 | 0.5491 |
+| SRE | 0.7189 | 0.4379 |
+| 算术平均集成 | 0.8294 | 0.4379 |
+
+![深色地图查看器中的欧洲冷杉相对适生性图，使用内置 CHELSA 三个气候变量](docs/screenshots/v0.22.0/map-dark.png)
+
+图中浅黄到深绿表示模型给出的相对适生性由低到高，灰色为无数据。观测地点分布不均，随机分折的成绩可能偏高。以上结果用于练习操作和核对流程。
+
+“使用本地 WorldClim”是另一个可选的本地导入入口。仓库和安装包均不提供 WorldClim 气候数据或该路径的运行结果。
 
 ## 安装与升级
 
 完整安装包支持离线运行。模型计算使用 Rust，MAXENT 使用随包提供的专用 Java 运行时。无需另外安装 R、Python、QGIS 或 Java。
 
-1. 下载上方的 `.exe`。本版未签名，安装前可在 PowerShell 中运行 `Get-FileHash -Algorithm SHA256 .\Sdmflow-0.20.0-Windows-x64-Setup.exe`，与下方校验值核对。
+1. 下载上方的 `.exe`。本版未签名，安装前可在 PowerShell 中运行 `Get-FileHash -Algorithm SHA256 .\Sdmflow-0.22.0-Windows-x64-Setup.exe`，与下方校验值核对。
 2. 在空目录中安装，完成后启动 `Sdmflow.exe`。升级时请使用新目录并保留旧工程副本。
 3. 需要自行编译时，请看[源码构建](#源码构建)。GitHub 的 Source code 压缩包仅含源码。`install.bat` 只会启动本地已有的 `artifacts\Sdmflow-Setup.exe`。
 
-**0.20.0 安装包 SHA-256**
+**0.22.0 安装包 SHA-256**
 
 ```text
-65F6014428070524D2303664E827D5575A07BC9AE5A6591F2B2C0158A25EEF51
+EE7D739FF947E695D07064CA64639732522E6E35A86317B51E8346A32B5341A3
 ```
 
 ## 最近两个版本
 
 | 版本 | 主要变化 | Windows x64 |
 |---|---|---|
-| [0.20.0](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.20.0) | 五页原生工作台、工程检查器、深浅外观、CSV 预览和独立评分查看。修复跨工程切换时的旧内容残留 | [下载安装包](https://github.com/Li-PhDBio/sdmflow/releases/download/v0.20.0/Sdmflow-0.20.0-Windows-x64-Setup.exe) |
-| [0.19.0](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.19.0) | 并行拟合、逐折变量重要性和 7 种分组统计。修复独立评估判重、基准图核验、重组摘要和调参评分缺失问题 | [下载安装包](https://github.com/Li-PhDBio/sdmflow/releases/download/v0.19.0/Sdmflow-0.19.0-Windows-x64-Setup.exe) |
+| [0.22.0](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.22.0) | 内置欧洲冷杉教学工程、离线数据副本、来源记录和本地图层导入 | [下载安装包](https://github.com/Li-PhDBio/sdmflow/releases/download/v0.22.0/Sdmflow-0.22.0-Windows-x64-Setup.exe) |
+| [0.21.0](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.21.0) | 自动隐藏滚动条、窄窗地图工具栏和深浅色离线报告 | [下载安装包](https://github.com/Li-PhDBio/sdmflow/releases/download/v0.21.0/Sdmflow-0.21.0-Windows-x64-Setup.exe) |
 
 [逐版更新记录](CHANGELOG.md) · [所有 GitHub Releases](https://github.com/Li-PhDBio/sdmflow/releases) · [biomod2 接口清单](docs/biomod2-interfaces.md)
 
-## 第一次建模
+## 使用自己的数据建模
 
 ### 1. 准备观测表
 
@@ -78,9 +117,7 @@ Example_species,102.78,24.53,1
 
 新工程默认手动设置，并行训练上限为 1。需要与 biomod2 配对比较时，可选择“按算法应用参考参数”。固定 cito 方案使用两层各 50 个单元，跳过 DNN 的宽度搜索。其他模型仍可调参。
 
-![Sdmflow 0.20.0 原生模型设置页，选择 GLM、SRE 和 DNN 后的训练与集成选项](docs/screenshots/v0.20.0/model-settings.png)
-
-上图展示一组参考参数示例。DNN 选用 cito 低学习率方案（SGD 0.001），并行上限为 8。实际并发数由处理器和内存估算决定，MAXENT 单独运行。
+并行上限可设为 1 至 8。实际并发数由处理器和内存估算决定，MAXENT 单独运行。
 
 查看 `metrics.json` 的 `base_settings` 与 `effective_settings` 可以区分搜索前和实际采用的参数。旧版 0.17.0 的实际选中值请查看 `tuning` 中的 `chosen`。
 
@@ -100,6 +137,8 @@ Example_species,102.78,24.53,1
 
 ## 验证范围
 
+- **0.22.0 的示例验收**　独立复算内置示例的 234 个出现点和三层共 15,528 个有效气候值。最终版本复测了 8 组核心操作和 24 组并发导出，确认副本独立、旧文件保留。
+- **0.21.0 的界面回归**　独立测试覆盖 38 组窗口场景。16 处地图读数均与源 GeoTIFF 一致，离线报告在 6 档宽度、两种外观下通过布局检查。
 - **0.20.0 的功能回归**　独立测试覆盖 24 组窗口操作，包括 14 个二元模型的 84 次拟合、取消续跑、模型重载和工程迁移。与 0.19.0 比较的 1,371 个抽查文件中，1,357 个逐字节相同，另外 14 个只改变了 ODMAP 中的软件版本号。
 - **0.19.0 的数值对照**　在 GuloGulo 和 PantheraOnca 上完成 24 项二元 cito 对照，在 DataSTOC 上复核 14 项非二元对照，均达到原有门槛。另核对 112 个分组统计量与 300 项置换评分。新物种仍需单独验证。
 
@@ -125,10 +164,12 @@ Sdmflow 以 [biomod2 4.3-4-9](https://github.com/biomodhub/biomod2/tree/47ce9f2d
 [逐版更新记录](CHANGELOG.md)列出每个版本的功能变化、复现注意事项、原始提交和代码差异。旧原型的模拟输出不得用于研究分析。
 
 <details>
-<summary>展开查看 0.2.0 至 0.20.0 的全部 22 个版本</summary>
+<summary>展开查看 0.2.0 至 0.22.0 的全部 24 个版本</summary>
 
 | 源码 | 主要变化 | 代码对比 | 发布说明与安装包 |
 |---|---|---|---|
+| [v0.22.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.22.0) | 欧洲冷杉教学工程与本地图层导入 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/v0.21.0...v0.22.0) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.22.0) |
+| [v0.21.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.21.0) | 滚动条、地图与离线报告适配 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/v0.20.0...v0.21.0) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.21.0) |
 | [v0.20.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.20.0) | 原生五页桌面工作台 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/v0.19.0...v0.20.0) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.20.0) |
 | [v0.19.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.19.0) | 并行拟合、分组统计与结果校验 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/v0.18.0...v0.19.0) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.19.0) |
 | [v0.18.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.18.0) | DNN 训练、实际参数报告与缓存校验 | [差异](https://github.com/Li-PhDBio/sdmflow/compare/v0.17.0...v0.18.0) | [Release](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.18.0) |

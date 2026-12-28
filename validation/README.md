@@ -182,3 +182,23 @@ check_portable.py 接收主程序路径、real_data.R 输出目录和可写工�
 交互检查使用独立桌面和本轮程序副本。对主页面、ODMAP、只读文本、集成指标、调参指标和 ODMAP 长列表分别记录起始位置、滚动后的位置、停止时的颜色及捕获归属。保持按下超过淡出时间，滑块应持续可见。松手后检查拖动结束和焦点切换。弹出列表松手后仍应保持展开，Esc 保留旧选择，正常点击可选中新的项目。
 
 使用已有结果图层分别在普通窗口、小窗和矮窗检查地图。对比原始 GeoTIFF 的仿射参数、行列号、经纬度、像元值与窗口读数。浏览器另按浅色及深色偏好检查新报告，验证正文无整页横向滚动，并保留宽表格本身的横向浏览能力。
+
+## 0.22.0 公开数据教学工程
+
+应用内的 CHELSA 工程由 Rust 编译进程序。创建副本、运行、查看地图和报告均不需要额外的工具。以下内容用于维护数据快照及复验。
+
+### 输入与引用
+
+- [GBIF 物种 2685484](https://www.gbif.org/species/2685484) 的 *Abies alba* Mill.。记录来自 Biologiezentrum Linz Oberoesterreich (2024)，[ZOBODAT](https://doi.org/10.15468/ynjblx)，CC0 1.0。2026-12-28 通过公开检索 API 获取 1998–2000 年奥地利人工观测。详见[请求、筛选统计及原文件摘要](../examples/abies-alba/sources/provenance.json)。使用的是原数据集 DOI，没有为分页结果申请独立下载 DOI。
+- [五列快照](../examples/abies-alba/sources/gbif.csv) 按 gbifID 整数排序。复验时可用保存的 occurrence_query 依次追加 offset 0、300、600、900、1200，核查 1,466 个不同记录号、物种、坐标、年份、不确定性及各条许可。上游会继续更新，重建本版以仓库快照为准。
+- [CHELSA 生物气候变量](https://www.chelsa-climate.org/datasets/chelsa_bioclim)，2.1 版，CC0 1.0。数据引用 [Brun 等，2022](https://doi.org/10.16904/envidat.332)，方法见 [Earth System Science Data](https://doi.org/10.5194/essd-14-5573-2022)。从来源清单所列的三个 URL 获取文件并在输入目录命名为 CHELSA_bio1.tif、CHELSA_bio7.tif 和 CHELSA_bio12.tif。按元数据乘比例加偏移后，对 2 × 2 个 30 角秒像元求平均值。取 150 × 120 的 1 角分网格。
+- 边界为 [Natural Earth 公共领域](https://www.naturalearthdata.com/about/terms-of-use/) 的 1:10m Admin 1，V5.1.1。使用 ne_10m_admin_1_states_provinces.zip 中 ISO 3166-2 代码 AT-4 的多边形，按像元中心判定。两套输入均按定位不确定性从低到高、再按 gbifID 从小到大做同格去重。像元按行列排序，保留原始观测坐标。
+- 可选 [WorldClim 2.1 BIO 2.5 角分](https://www.worldclim.org/data/worldclim21.html) 仅供用户本地按[条款](https://worldclim.org/about.html)使用。引用 [Fick & Hijmans，2017](https://doi.org/10.1002/joc.5086)。worldclim-import 目录仅收录基于 Natural Earth 的边界网格、相应的 GBIF 数据、工程配置、文件名及校验信息。禁止将本地生成的 WorldClim 栅格副本加入本仓库或安装包。
+
+### 重新生成和检查
+
+用隔离的 Python 3.14、numpy 2.5.5、rasterio 1.5.2 和 pyshp 3.2.0 运行 build_example.py，参数依次为上述原始输入目录和新的输出目录。添加 --worldclim 时另需本地保存的官方 wc2.1_2.5m_bio.zip，输出须留在仓库外。可用 --template 另指一个空缺路径来重建无气候栅格的导入模板。核对地理变换、有效值、无数据掩膜、观测行序和摘要，不能仅按文件大小判断。不同 GDAL 版本可能改变 TIFF 封装字节。
+
+- 运行 cargo test --locked -p sdmflow-desktop --test example，检查拒绝覆盖、移动复用、训练、重载与重投影。只对新的空缺路径使用 --example 输出目录。
+- 使用 --example-worldclim 原始图层目录 输出目录 时，原件限官方 2.1 版 2.5 角分 BIO1、BIO7 和 BIO12 三个解压后的 TIFF。输入文件 SHA-256 必须匹配模板。程序只读取原件，在新目录中生成小图层。不同来源的普通工程请使用“工程数据”页导入。
+- 核查和训练命令分别为 --prepare 工程文件 新核查目录、--project 工程文件 新结果目录。检查折外预测、随机背景点不与出现点重复、分折完整性及各样本的环境变量值，最后用 --forecast 重载比对投影。完整的[版本核验范围](../docs/compatibility.md)按构建记录。

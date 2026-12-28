@@ -1,0 +1,94 @@
+{
+  "retrieved": "2026-12-28",
+  "species": "Abies alba Mill.",
+  "speciesKey": 2685484,
+  "dataset": "ZOBODAT",
+  "dataset_doi": "10.15468/ynjblx",
+  "occurrence_query": "https://api.gbif.org/v1/occurrence/search?datasetKey=857bce66-f762-11e1-a439-00145eb45e9a&taxonKey=2685484&country=AT&hasCoordinate=true&hasGeospatialIssue=false&occurrenceStatus=PRESENT&license=CC0_1_0&basisOfRecord=HUMAN_OBSERVATION&year=1998,2000&limit=300",
+  "offsets": [
+    0,
+    300,
+    600,
+    900,
+    1200
+  ],
+  "occurrence_license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "counts": {
+    "total": 1466,
+    "excluded_precision": 32,
+    "excluded_extent": 5,
+    "duplicate_cells": 1195,
+    "retained": 234,
+    "available_cells": 5176
+  },
+  "region": "Natural Earth v5.1.1 · Admin 1, 1:10m · Oberösterreich (AT-4)",
+  "boundary_url": "https://naturalearth.s3.amazonaws.com/10m_cultural/ne_10m_admin_1_states_provinces.zip",
+  "boundary_sha256": "efc59726337323058f9446210adc96673179cd344e053666ee3d28cb58ba2b05",
+  "climate": "CHELSA 2.1",
+  "period": "1981–2010",
+  "climate_citation": "Brun et al. (2022), https://doi.org/10.16904/envidat.332",
+  "climate_license": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "layers": {
+    "bio01.tif": {
+      "variable": "年平均气温",
+      "unit": "°C",
+      "url": "https://os.zhdk.cloud.switch.ch/chelsav2/GLOBAL/climatologies/1981-2010/bio/CHELSA_bio1_1981-2010_V.2.1.tif",
+      "sha256": "f584314e12be7cd63d0e2292f4655173030e3e547ce36a2a97ecbdabc4f87a53",
+      "scale": 0.1,
+      "offset": -273.15,
+      "source_window": [
+        23100,
+        4200,
+        300,
+        240
+      ],
+      "min": -3.8249999999999744,
+      "max": 10.150000000000034
+    },
+    "bio07.tif": {
+      "variable": "气温年较差",
+      "unit": "°C",
+      "url": "https://os.zhdk.cloud.switch.ch/chelsav2/GLOBAL/climatologies/1981-2010/bio/CHELSA_bio7_1981-2010_V.2.1.tif",
+      "sha256": "eef7cc7c4d0afdc22d42e6540975f2a9b294f26fbb5cdd350286ed4d8dc33193",
+      "scale": 0.1,
+      "offset": 0.0,
+      "source_window": [
+        23100,
+        4200,
+        300,
+        240
+      ],
+      "min": 25.475,
+      "max": 29.300000000000004
+    },
+    "bio12.tif": {
+      "variable": "年降水量",
+      "unit": "mm",
+      "url": "https://os.zhdk.cloud.switch.ch/chelsav2/GLOBAL/climatologies/1981-2010/bio/CHELSA_bio12_1981-2010_V.2.1.tif",
+      "sha256": "070c2309ead1ae703652e87f1ca51ba390c9ddfd9a236944528ae8b1c53a4e9a",
+      "scale": 0.1,
+      "offset": 0.0,
+      "source_window": [
+        23100,
+        4200,
+        300,
+        240
+      ],
+      "min": 728.7,
+      "max": 3131.5750000000003
+    }
+  },
+  "width": 150,
+  "height": 120,
+  "epsg": 4326,
+  "resolution": "1 角分",
+  "transform": [
+    0.016666666666666666,
+    0.0,
+    12.5,
+    0.0,
+    -0.016666666666666666,
+    49.0
+  ],
+  "nodata": -9999
+}

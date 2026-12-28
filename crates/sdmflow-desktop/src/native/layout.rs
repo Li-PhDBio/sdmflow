@@ -18,6 +18,7 @@ pub(super) enum Page {
     Config,
     Preview,
     Scores,
+    Example,
     Help,
 }
 impl Page {
@@ -237,12 +238,22 @@ impl Plan {
         use Page::*;
         match p {
             Data => {
-                self.title("工程数据", "导入一个物种的观测记录，选择环境变量来源。");
+                let compact = self.bottom - self.top < 298;
+                if compact {
+                    self.y = self.top + 8;
+                    self.draw(rect(self.x, self.y, self.w, 34), Ink::Title, "工程数据");
+                    self.y += 40;
+                } else {
+                    self.title("工程数据", "导入一个物种的观测记录，选择环境变量来源。");
+                }
                 let (x, y, w) = (self.x, self.y, self.w);
-                self.draw(rect(x, y, w, 166), Ink::Hero, "");
-                self.draw(rect(x + 24, y + 22, w - 58, 21), Ink::Accent, "观测记录");
+                let card_h = if compact { 108 } else { 166 };
+                self.draw(rect(x, y, w, card_h), Ink::Hero, "");
+                if !compact {
+                    self.draw(rect(x + 24, y + 22, w - 58, 21), Ink::Accent, "观测记录");
+                }
                 self.draw(
-                    rect(x + 24, y + 46, w * 2 / 3, 29),
+                    rect(x + 24, y + if compact { 6 } else { 46 }, w * 2 / 3, 29),
                     Ink::Section,
                     if d.csv.is_empty() {
                         "添加物种记录"
@@ -251,7 +262,7 @@ impl Plan {
                     },
                 );
                 self.draw(
-                    rect(x + 24, y + 78, w * 2 / 3, 22),
+                    rect(x + 24, y + if compact { 36 } else { 78 }, w * 2 / 3, 22),
                     Ink::Path,
                     if d.csv.is_empty() {
                         "拖入 UTF-8 编码的 CSV 文件"
@@ -259,11 +270,13 @@ impl Plan {
                         &d.sample
                     },
                 );
-                self.item(1, rect(x + 24, y + 111, 128, 35));
-                if !d.csv.is_empty() {
-                    self.item(162, rect(x + 162, y + 111, 107, 35));
-                }
-                self.y += 183;
+                let by = y + if compact { 62 } else { 111 };
+                self.item(1, rect(x + 24, by, 128, 35));
+                self.item(
+                    if d.csv.is_empty() { 171 } else { 162 },
+                    rect(x + 162, by, 107, 35),
+                );
+                self.y += card_h + 17;
                 self.heading("数据类型");
                 self.rows(&[
                     ("响应类型", "根据调查记录选择", &[(11, 180)]),
@@ -311,6 +324,9 @@ impl Plan {
                         },
                     ),
                 ]);
+                if !d.csv.is_empty() {
+                    self.actions(&[(171, 135)]);
+                }
                 if self.slot(169).is_none() {
                     self.actions(&[(169, 142)]);
                 }
@@ -467,8 +483,29 @@ impl Plan {
                         self.note("适生性预览从浅色到深色表示由低到高，灰色为无数据。点击“查看地图”读取具体像元。");
                     }
                     if !d.metrics.is_empty() {
-                        self.heading("汇总指标");
-                        self.note(&d.metrics);
+                        self.heading(if d.batch {
+                            "集成模型 · 各次有效评分均值"
+                        } else {
+                            "集成模型 · 折外汇总（描述性）"
+                        });
+                        let cols = ((self.w - 24) / 184).clamp(2, 4);
+                        let cell = (self.w - 24) / cols;
+                        let height = 22 + 32 * (d.metrics.len() as i32 + cols - 1).div_euclid(cols);
+                        self.card(height);
+                        for (i, label) in d.metrics.iter().enumerate() {
+                            let i = i as i32;
+                            self.draw(
+                                rect(
+                                    self.x + 14 + i % cols * cell,
+                                    self.y + 11 + i / cols * 32,
+                                    cell - 6,
+                                    27,
+                                ),
+                                Ink::Label,
+                                label,
+                            );
+                        }
+                        self.y += height + 13;
                     }
                 }
                 self.heading("工程归档");
@@ -619,6 +656,52 @@ impl Plan {
                     "已填写 {} / 41 个手动字段。分享前请核对作者、联系方式与数据权限。",
                     d.filled
                 ));
+            }
+            Example => {
+                self.y = self.top + 16;
+                self.draw(
+                    rect(self.x, self.y, self.w, 36),
+                    Ink::Title,
+                    "欧洲冷杉 · Abies alba",
+                );
+                self.y += 42;
+                self.note("上奥地利州  ·  GBIF 观测数据  ·  3 个气候变量");
+                self.actions(&[(172, 186), (173, 188)]);
+                self.note(
+                    "第一次使用，点击“选择目录并打开”。软件会在所选文件夹新建副本，无需联网。",
+                );
+                self.heading("两种练习数据");
+                self.note("内置 CHELSA 2.1 · 234 个出现点、1,000 个背景点。气候期为 1981–2010 年，网格为 1 角分。");
+                self.note("本地 WorldClim 2.1 · 76 个出现点、400 个背景点。气候期为 1970–2000 年，网格为 2.5 角分。选择已解压的 wc2.1_2.5m_bio_1.tif，另需同目录的 bio_7 和 bio_12 原始文件。");
+                self.note("两种练习使用同一批原始记录，网格大小不同，按网格去重后的样本数也不同。");
+                self.heading("第一次建模");
+                self.rows(&[
+                    (
+                        "1    核对数据",
+                        "在“工程数据”预览物种、经纬度和 GBIF 编号。",
+                        &[],
+                    ),
+                    (
+                        "2    检查采样",
+                        "仅核查并导出分折，检查出现点与随机背景点。",
+                        &[],
+                    ),
+                    (
+                        "3    开始建模",
+                        "保留 GLM 和 SRE，点击“开始建模 / 续跑”。",
+                        &[],
+                    ),
+                    (
+                        "4    查看结果",
+                        "比较折外 AUCroc 和 TSS，查看适生性图和变量重要性。",
+                        &[],
+                    ),
+                ]);
+                self.heading("数据来源与限制");
+                self.note("GBIF · ZOBODAT，1998–2000 年人工观测，CC0 1.0。定位不确定性不超过 1,000 米，每个网格只保留一个点。");
+                self.note("变量为年平均气温、气温年较差和年降水量，州界来自 Natural Earth。CHELSA 使用 CC0 许可。WorldClim 需自备，未经许可不可再分发。");
+                self.note("背景点不代表实测缺失。记录分布不均，随机五折成绩可能偏高。仅供学习，不能据此判定物种的实际分布。");
+                self.note("副本里的 README.md 包含操作练习和引用。原始记录号、筛选统计及图层校验值见 sources 文件夹。");
             }
             Help | Preview | Config | Scores => {
                 let (name, hint) = match p {
@@ -777,6 +860,18 @@ impl Plan {
 mod tests {
     use super::*;
     #[test]
+    fn empty_workstation_shows_sample_entry_without_scrolling() {
+        for w in [456, 485, 798, 1000, 1180, 1440] {
+            for h in [320, 352, 401, 540, 710, 850] {
+                let p = Plan::make(w, h, Page::Data, None, &Facts::default());
+                for id in [1, 171] {
+                    let r = p.slot(id).expect("missing button on first use").r;
+                    assert!(r.y >= p.top && r.bottom() <= p.bottom, "{id} at {w}x{h}");
+                }
+            }
+        }
+    }
+    #[test]
     fn workspace_actions_are_reachable_at_all_breakpoints() {
         use Page::*;
         for width in [
@@ -798,6 +893,7 @@ mod tests {
                     AdvancedSampling,
                     Preview,
                     Scores,
+                    Example,
                     Help,
                     Config,
                 ] {
@@ -851,7 +947,7 @@ mod tests {
                     }
                 }
             }
-            for id in [167, 168, 169] {
+            for id in [167, 168, 169, 171, 172, 173] {
                 assert!(ids.contains(&id));
             }
             for id in (1..=144).filter(|i| !matches!(i, 105..=109 | 111)) {

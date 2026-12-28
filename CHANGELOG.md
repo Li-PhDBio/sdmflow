@@ -1,15 +1,26 @@
 # Sdmflow 版本记录
 
-本页按从新到旧的顺序记录 Windows 桌面重写分支的22 个已发布版本。版本号来自各次提交的 `crates/sdmflow-desktop/Cargo.toml`。点击版本号查看当时的源码，点击版本下方的对比链接检查文件变化。
+本页按从新到旧的顺序记录 Windows 桌面重写分支的 24 个已发布版本。版本号来自各次提交的 `crates/sdmflow-desktop/Cargo.toml`。点击版本号查看当时的源码，点击版本下方的对比链接检查文件变化。
 
 [使用说明](docs/desktop.md) · [数值验证与已知差异](docs/compatibility.md) · [所有标签](https://github.com/Li-PhDBio/sdmflow/tags)
 
-## 0.21.0 本地候选版 · 自动隐藏滚动条和窄窗适配
+## [v0.22.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.22.0) · 欧洲冷杉教学工程
+
+- “工程数据”页新增“打开示例”。内置 GBIF 的 CC0 记录、CHELSA 2.1 的三张气候图层和 Natural Earth 州界。按提示选择可写目录后即可离线核查、建模、查看地图和报告。
+- “使用本地 WorldClim”可从用户提供的三张官方 2.1 版、2.5 角分图层生成同一物种的第二套练习。此路径不在程序或安装器中附带 WorldClim 栅格。
+- 每次练习创建独立副本。工程保存相对路径，并附带记录号、筛选过程、数据引用、操作说明和 SHA-256 清单。命令行新增 `--example` 与 `--example-worldclim`。
+- 矮窗优先显示内置入口。结果页区分随机背景点和实测缺失点，标明集成折外汇总的含义，并将完整路径移至任务详情。
+
+[发布说明与安装包](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.22.0) · [与上一版本比较](https://github.com/Li-PhDBio/sdmflow/compare/v0.21.0...v0.22.0)
+
+## [v0.21.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.21.0) · 自动隐藏滚动条和窄窗适配
 
 - 工作台改用无箭头的圆角滑块，随深浅主题调整颜色。滚动或靠近边缘时出现，悬停和拖动时加宽，停止操作后自动淡出。保留键盘导航、滚轮和拖动定位。
 - 配置、帮助、记录预览和 ODMAP 编辑区自动折行。内层滚动到边界时转交外层页面。长下拉列表可拖动浏览，松手后继续选项操作。评分预览按列对齐。
 - 地图工具栏在窄窗分行布局，缩放时保持文字和按钮大小。地图图例及图层选择框跟随外观，图层数值和色标保留原样。
 - 新生成的离线报告支持浏览器深浅偏好和窄屏布局，宽表格可单独滚动。旧报告不受影响。
+
+[发布说明与安装包](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.21.0) · [与上一版本比较](https://github.com/Li-PhDBio/sdmflow/compare/v0.20.0...v0.21.0)
 
 ## [v0.20.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.20.0) · 原生五页桌面工作台
 

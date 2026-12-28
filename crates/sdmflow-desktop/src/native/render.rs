@@ -251,7 +251,7 @@ unsafe fn hero(dc: HDC, r: Rect) {
         }
     }
     let x = r.x + r.w * 84 / 100;
-    let y = r.y + 78;
+    let y = r.y + r.h / 2;
     round(dc, rect(x - 25, y - 25, 51, 51), 26, PAPER, 0xc4ded2);
     let mut pin = (0..=32)
         .map(|i| {
@@ -309,7 +309,11 @@ unsafe fn inspector(dc: HDC, s: &Screen) {
     tx(
         dc,
         rect(left, p.top + 17, w - 32, 24),
-        "工程检查器",
+        if u.page == Page::Example {
+            "当前工程 · 示例未载入"
+        } else {
+            "工程检查器"
+        },
         17,
         true,
         INK,
@@ -454,7 +458,15 @@ unsafe fn scene(dc: HDC, s: &Screen) {
     fill(dc, rect(l, p.top - 1, w - l + 1, 1), STROKE);
     let tw = p.slot(4).map_or(110, |c| c.r.x - l - 32);
     let d = &u.facts;
-    let title = if !u.project.is_empty() {
+    let compact_example = tw < 188 && u.project.starts_with("欧洲冷杉 · ");
+    let sample = if compact_example && d.rows.parse::<usize>().is_ok() {
+        format!("{} 条记录", d.rows)
+    } else {
+        d.sample.clone()
+    };
+    let title = if compact_example {
+        "欧洲冷杉"
+    } else if !u.project.is_empty() {
         &u.project
     } else if !d.species.is_empty() {
         &d.species
@@ -474,7 +486,7 @@ unsafe fn scene(dc: HDC, s: &Screen) {
         } else if d.csv.is_empty() {
             "尚未载入数据"
         } else {
-            &d.sample
+            &sample
         },
         13,
         false,
@@ -628,15 +640,15 @@ pub(super) unsafe fn button(hwnd: HWND, param: LPARAM) -> LRESULT {
         let selected = nav && u.page.tab() == (id - 150) as usize
             || id == 159 && !u.facts.table
             || id == 160 && u.facts.table;
-        let primary = matches!(id, 3 | 156 | 133 | 102);
-        let accent = matches!(id, 1 | 2 | 8 | 51 | 162 | 164 | 157);
+        let primary = matches!(id, 3 | 156 | 133 | 102 | 172);
+        let accent = matches!(id, 1 | 2 | 8 | 51 | 162 | 164 | 157 | 171);
         let bg = if rail {
             RAIL
         } else if (fixed && s.atlas.is_none())
             || matches!(id, 2 | 6 | 7 | 8 | 9 | 51 | 52 | 137 | 138 | 159 | 160)
         {
             PAPER
-        } else if matches!(id, 1 | 162) {
+        } else if matches!(id, 1 | 162 | 171) && (id != 171 || u.facts.csv.is_empty()) {
             0xeef8ec
         } else {
             BG

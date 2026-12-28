@@ -4,6 +4,34 @@ use std::path::PathBuf;
 fn main() {
     let mut args = std::env::args_os().skip(1);
     if let Some(flag) = args.next() {
+        if flag == "--example-worldclim" {
+            let (Some(input), Some(out)) = (args.next(), args.next()) else {
+                std::process::exit(2)
+            };
+            if args.next().is_some() {
+                std::process::exit(2);
+            }
+            if let Err(error) =
+                sdmflow_desktop::example::export_variant(out.as_ref(), Some(input.as_ref()))
+            {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        if flag == "--example" {
+            let Some(out) = args.next() else {
+                std::process::exit(2)
+            };
+            if args.next().is_some() {
+                std::process::exit(2);
+            }
+            if let Err(error) = sdmflow_desktop::example::export(out.as_ref()) {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         if flag == "--metrics" {
             let (Some(kind), Some(path)) = (args.next(), args.next()) else {
                 std::process::exit(2)
@@ -171,6 +199,7 @@ mod native {
     #[derive(Default)]
     struct Screen {
         ui: desk::Ui,
+        blank_form: Vec<u8>,
         locate: Option<std::sync::mpsc::Receiver<LocateRequest>>,
         form: Project,
         advanced: bool,
@@ -348,6 +377,10 @@ mod native {
             167 => (
                 "评分文件\0metrics.json\0JSON\0*.json\0",
                 "载入单次建模结果中的 metrics.json",
+            ),
+            173 => (
+                "WorldClim 2.1\0wc2.1_2.5m_bio_1.tif\0",
+                "选择已解压的 wc2.1_2.5m_bio_1.tif，BIO7 和 BIO12 应在同一目录",
             ),
             110 => (
                 "Sdmflow\0layers.json;project.json;runs.json;assembly.json\0",
@@ -877,7 +910,10 @@ mod native {
         if APP.with(|a| a.borrow().task.is_some()) {
             return Ok(());
         }
-        if matches!(id, 54 | 76 | 94 | 116 | 121 | 127 | 150..=162 | 165..=169) {
+        if id == 172 || id == 173 {
+            return open_example(hwnd, id == 173);
+        }
+        if matches!(id, 54 | 76 | 94 | 116 | 121 | 127 | 150..=162 | 165..=169 | 171) {
             return desk::action(hwnd, id);
         }
         if (104..=111).contains(&id) {
@@ -1261,6 +1297,91 @@ mod native {
         }
         Ok(())
     }
+    unsafe fn choose_example_parent(hwnd: HWND) -> Result<Option<PathBuf>, String> {
+        use windows_sys::Win32::{
+            System::Com::{
+                CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
+            },
+            UI::Shell::{
+                SHBrowseForFolderW, SHGetPathFromIDListEx, BIF_EDITBOX, BIF_NEWDIALOGSTYLE,
+                BIF_RETURNONLYFSDIRS, BROWSEINFOW, GPFIDL_DEFAULT,
+            },
+        };
+        let title = wide("选择保存示例的文件夹，程序会在里面另建一个独立目录。");
+        let mut name = [0u16; 260];
+        let browse = BROWSEINFOW {
+            hwndOwner: hwnd,
+            pszDisplayName: name.as_mut_ptr(),
+            lpszTitle: title.as_ptr(),
+            ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX,
+            ..Default::default()
+        };
+        if CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) < 0 {
+            return Err("无法打开目录选择器。可在命令行使用 --example 新目录。".into());
+        }
+        let pid = SHBrowseForFolderW(&browse);
+        let selection = if pid.is_null() {
+            Ok(None)
+        } else {
+            let mut path = vec![0u16; 32768];
+            let valid =
+                SHGetPathFromIDListEx(pid, path.as_mut_ptr(), path.len() as u32, GPFIDL_DEFAULT);
+            CoTaskMemFree(pid.cast());
+            if valid == 0 || path[0] == 0 {
+                Err("请选择可写入的本地文件夹。".to_owned())
+            } else {
+                let len = path.iter().position(|c| *c == 0).unwrap_or(path.len());
+                Ok(Some(PathBuf::from(OsString::from_wide(&path[..len]))))
+            }
+        };
+        CoUninitialize();
+        selection
+    }
+    unsafe fn open_example(hwnd: HWND, worldclim: bool) -> Result<(), String> {
+        // 先完成选择和副本校验，再替换窗口中的工程。
+        let clean = read_form(hwnd)
+            .ok()
+            .and_then(|p| serde_json::to_vec(&p).ok())
+            .is_some_and(|bytes| {
+                APP.with(|a| {
+                    let s = a.borrow();
+                    s.blank_form == bytes && s.output.is_none() && s.ui.project.is_empty()
+                })
+            });
+        if !clean
+            && MessageBoxW(
+                hwnd,
+                wide("打开示例会替换窗口中尚未保存的设置。已有文件会保留。继续打开示例吗？")
+                    .as_ptr(),
+                wide("打开欧洲冷杉示例").as_ptr(),
+                MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2,
+            ) != IDOK
+        {
+            return Ok(());
+        }
+        let local = if worldclim {
+            let Some(path) = choose(hwnd, 173).pop() else {
+                return Ok(());
+            };
+            if !path
+                .file_name()
+                .is_some_and(|s| s.eq_ignore_ascii_case("wc2.1_2.5m_bio_1.tif"))
+            {
+                return Err("请选择官方原始文件 wc2.1_2.5m_bio_1.tif。".into());
+            }
+            Some(path.parent().ok_or("无法定位气候图层目录")?.to_path_buf())
+        } else {
+            None
+        };
+        let Some(parent) = choose_example_parent(hwnd)? else {
+            return Ok(());
+        };
+        let file = sdmflow_desktop::example::open_copy(&parent, local.as_deref())
+            .map_err(|e| format!("无法创建示例副本。{e}"))?;
+        load_files(hwnd, 4, vec![file])?;
+        info("示例已就绪，可开始建模");
+        Ok(())
+    }
     unsafe fn load_files(hwnd: HWND, id: usize, mut files: Vec<PathBuf>) -> Result<(), String> {
         if files.is_empty() {
             return Ok(());
@@ -1313,7 +1434,20 @@ mod native {
             set_form(hwnd, &p);
             APP.with(|a| {
                 let mut s = a.borrow_mut();
-                s.ui.project = file_name;
+                s.ui.project = if file_name == "project"
+                    && p.odmap
+                        .get(&1)
+                        .is_some_and(|t| t.starts_with("欧洲冷杉 Abies alba · 上奥地利州 · "))
+                {
+                    if p.odmap[&1].contains("WorldClim") {
+                        "欧洲冷杉 · WorldClim"
+                    } else {
+                        "欧洲冷杉 · CHELSA"
+                    }
+                    .into()
+                } else {
+                    file_name
+                };
                 s.form = p;
                 s.result = saved;
                 s.output = ready.then_some(dir);
@@ -1416,7 +1550,7 @@ mod native {
                     s.status = "正在准备投影…".into();
                 }
             });
-        } else if matches!(id, 1 | 2 | 4 | 5 | 6 | 7 | 8 | 9 | 51 | 52) {
+        } else if matches!(id, 1 | 2 | 4 | 5 | 6 | 7 | 8 | 9 | 51 | 52 | 172 | 173) {
             APP.with(|a| a.borrow_mut().ui.error = false);
         }
         update(hwnd)
@@ -1445,7 +1579,7 @@ mod native {
             s.result.is_some() && s.output.is_some()
         });
         let idx = SendMessageW(GetDlgItem(hwnd, 11), CB_GETCURSEL, 0, 0) as usize;
-        for id in 1..=169 {
+        for id in (1..=169).chain([171, 172, 173]) {
             let c = GetDlgItem(hwnd, id);
             if !c.is_null() {
                 EnableWindow(
@@ -1677,13 +1811,7 @@ mod native {
                             Ok(Ok(r)) => {
                                 s.ui.error = false;
                                 s.result = Some(r);
-                                s.status = format!(
-                                    "结果已保存至  {}",
-                                    s.output
-                                        .as_deref()
-                                        .unwrap_or(std::path::Path::new(""))
-                                        .display()
-                                );
+                                s.status = "已完成，点击任务详情查看保存位置".into();
                             }
                             Ok(Err(e)) => s.status = format!("未完成   /   {e}"),
                             Err(_) => s.status = "计算异常中止，未发布结果。".into(),
@@ -1818,6 +1946,18 @@ mod native {
                     "{nav} must show {expected}"
                 );
             }
+            assert!(!GetDlgItem(hwnd, 171).is_null());
+            SendMessageW(hwnd, WM_COMMAND, 171, 0);
+            assert_ne!(
+                GetWindowLongW(GetDlgItem(hwnd, 172), GWL_STYLE) as u32 & WS_VISIBLE,
+                0
+            );
+            assert_ne!(
+                GetWindowLongW(GetDlgItem(hwnd, 173), GWL_STYLE) as u32 & WS_VISIBLE,
+                0
+            );
+            SendMessageW(hwnd, WM_COMMAND, 165, 0);
+            assert_eq!(APP.with(|a| a.borrow().ui.page), layout::Page::Data);
             SendMessageW(hwnd, WM_COMMAND, 169, 0);
             assert_eq!(desk::text(hwnd, 169), "浅色外观");
             SendMessageW(hwnd, WM_COMMAND, 169, 0);

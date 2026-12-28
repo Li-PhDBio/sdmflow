@@ -140,6 +140,11 @@ pub(super) unsafe fn create(hwnd: HWND, module: HINSTANCE) {
     desk::extra(hwnd, module);
     overlay::install(hwnd);
     set_form(hwnd, &Project::default());
+    let blank = read_form(hwnd)
+        .ok()
+        .and_then(|p| serde_json::to_vec(&p).ok())
+        .unwrap_or_default();
+    APP.with(|a| a.borrow_mut().blank_form = blank);
     update(hwnd)
 }
 pub(super) fn is_edit(id: i32) -> bool {

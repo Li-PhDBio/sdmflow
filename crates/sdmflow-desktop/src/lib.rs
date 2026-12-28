@@ -1,5 +1,6 @@
 pub mod atlas;
 mod crs;
+pub mod example;
 pub mod maxent_runner;
 pub mod project;
 use sdmflow_engine::{

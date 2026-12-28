@@ -1,6 +1,6 @@
 # Sdmflow 桌面架构
 
-本文描述 Sdmflow 0.21.0 的 Rust 桌面应用。历史命令行原型单独保留在文末。
+本文描述 Sdmflow 0.22.0 的 Rust 桌面应用。历史命令行原型单独保留在文末。
 
 ## 应用边界
 
@@ -24,6 +24,12 @@
 [maps.rs](../crates/sdmflow-desktop/src/native/maps.rs) 分开计算工具栏、图例和地图可用面积。地图按比例取样，单帧不超过 200 万个显示像素。平移、缩放及像元查询使用同一显示矩形。深浅主题只改变界面配色。
 
 [figures.rs](../crates/sdmflow-desktop/src/project/figures.rs) 为新生成的本地报告提供共享 CSS。数据核查、批量、统计和双变量报告共用窄屏样式和浏览器深色偏好。原生窗口的外观切换不改浏览器设置。
+
+### 教学工程与数据边界
+
+[example.rs](../crates/sdmflow-desktop/src/example.rs) 在编译期嵌入固定文件清单。用户选择可写父目录后，程序新建独立目录，验证各文件 SHA-256 和工程配置，再切换窗口。命令行导出拒绝已存在的目标。所有工程使用相对输入路径，整目录移动后仍可打开。
+
+[worldclim.rs](../crates/sdmflow-desktop/src/example/worldclim.rs) 只从用户本地指定的源目录读取标准版本的三张原始图层。导入模板保存州界和点位，不含 WorldClim 气候值。程序核对输入版本，逐行读取窗口，应用州界掩膜，再写出单波段 GeoTIFF。两种练习共用普通工程的核查、训练、报告、地图和结果恢复逻辑。
 
 ## 拟合与统计
 
