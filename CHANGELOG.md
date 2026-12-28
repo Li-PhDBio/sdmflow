@@ -1,10 +1,10 @@
 # Sdmflow 版本记录
 
-本页按从新到旧的顺序记录 Windows 桌面重写分支的本地候选和 24 个已发布版本。版本号来自各次提交的 `crates/sdmflow-desktop/Cargo.toml`。点击版本号查看当时的源码，点击版本下方的对比链接检查文件变化。
+本页按从新到旧的顺序记录 Windows 桌面重写分支的26 个已发布版本。版本号来自各次提交的 `crates/sdmflow-desktop/Cargo.toml`。点击版本号查看当时的源码，点击版本下方的对比链接检查文件变化。
 
 [使用说明](docs/desktop.md) · [数值验证与已知差异](docs/compatibility.md) · [所有标签](https://github.com/Li-PhDBio/sdmflow/tags)
 
-## 0.24.0 · 多指标阈值、批量投影和跨情景变化（本地候选）
+## [v0.24.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.24.0) · 多指标阈值、批量投影和跨情景变化
 
 - 二值与过滤独立选择 16 项训练指标。保存各个成员和集成的训练截断值，支持表格、栅格、重组及重载。分离的并列最优区间不再误取一个得分更低的中间阈值。
 - 新增批量投影页、已有预测栈、成员清单导出及按清单批量执行。支持主模型、全数据成员、分折和集成组。单算法返回自身预测，重用存档时核对成员身份、训练阈值和文件摘要。
@@ -12,13 +12,17 @@
 - 解决 [#9](https://github.com/Li-PhDBio/sdmflow/issues/9) 中单目录名导出和恢复失败的问题。修复情景层顺序、栅格阈值边界、单折投票、重复情景键、全量与分折编号冲突和未选成员的缺值污染主图等问题。
 - [操作与配置示例](docs/desktop.md) · [兼容性与验证](docs/compatibility.md) · [实际输入与结果复核脚本](validation/verify_projection.py)。
 
-## 0.23.0 · 数据完整性与多规则集成（本地候选）
+[发布说明与安装包](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.24.0) · [与上一版本比较](https://github.com/Li-PhDBio/sdmflow/compare/v0.23.0...v0.24.0)
+
+## [v0.23.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.23.0) · 数据完整性与多规则集成
 
 - 支持在一个工程中保存最多 16 条筛选与集成规则。可在原生界面切换、移除、清空和撤销。已有模型可以直接重组。新索引分开显示基准和所选组，每组提供成员、权重、预测、评分、留出范围和跳过原因。
 - 修复集成概率可能超过 1、手动投票阈值随筛选指标变化、数值响应衰减失效、部分评分方向及 SRE 加权适用条件。区分正式预测和参考诊断。加强批次工程与归档校验，拒绝重复分数键。
 - 修复 GeoTIFF 内嵌比例与偏移被忽略、共享文件被重复计入 512 MiB 上限、情景保留名检查过迟或误拒及同名覆盖。修复迁移后子模型依赖原模板、命令行相对路径结果无法再次打开的问题。
 - 将距离稀疏改为可取消的球面索引查询。补充 MAXNET 收敛状态和告警。训练掩码和别名重复列不能进入特征集，启用去重时会检查表格同址冲突。
 - 新增 [0.22.0 审计](docs/audit-0.22.md)、[接口参数对照](docs/biomod2-parameters-0.22.md)与[后续计划](docs/development-plan.md)。旧工程迁移建议、安装包摘要和分折参考差异见[验证记录](docs/compatibility.md)。正式预测对照 172/190，指定参考诊断图层对照 190/190。
+
+[发布说明与安装包](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.23.0) · [与上一版本比较](https://github.com/Li-PhDBio/sdmflow/compare/v0.22.0...v0.23.0)
 
 ## [v0.22.0](https://github.com/Li-PhDBio/sdmflow/tree/v0.22.0) · 欧洲冷杉教学工程
 
