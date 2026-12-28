@@ -43,7 +43,7 @@ pub(super) unsafe fn create(hwnd: HWND, module: HINSTANCE) {
         (92, "重置模型参数"),
         (94, "集成成员与筛选"),
         (102, "从已有结果重组并投影"),
-        (103, "清空筛选条件"),
+        (103, "重置全部筛选"),
         (104, "查看地图"),
         (106, "放大"),
         (107, "缩小"),
@@ -69,6 +69,11 @@ pub(super) unsafe fn create(hwnd: HWND, module: HINSTANCE) {
         (140, "重新定位原始文件"),
         (141, "Bigboss（未设置）"),
         (144, "指标说明"),
+        (178, "加入规则"),
+        (180, "移除选中规则"),
+        (181, "清空规则"),
+        (182, "查看集成结果"),
+        (183, "撤销规则操作"),
     ] {
         let style = if matches!(id, 24 | 47 | 58 | 75 | 122 | 125 | 128 | 141) {
             BS_AUTOCHECKBOX
@@ -85,7 +90,7 @@ pub(super) unsafe fn create(hwnd: HWND, module: HINSTANCE) {
         (12, CV),
         (14, WEIGHT),
         (15, PA),
-        (17, ENS),
+        (17, &[]),
         (53, GROUP),
         (55, FORMULA),
         (57, FIXED),
@@ -101,6 +106,10 @@ pub(super) unsafe fn create(hwnd: HWND, module: HINSTANCE) {
         (143, WORKERS),
         (105, &[]),
         (117, &[]),
+        (174, &[]),
+        (176, ensemble::MODES),
+        (177, &[]),
+        (179, &[]),
     ] {
         let c = create(id, "COMBOBOX", "", CBS_DROPDOWNLIST as u32 | WS_VSCROLL);
         for (_, title) in options {
@@ -117,7 +126,7 @@ pub(super) unsafe fn create(hwnd: HWND, module: HINSTANCE) {
             }
         }
     }
-    for id in 1..=144 {
+    for id in (1..=144).chain([175]) {
         if !is_edit(id) {
             continue;
         }
@@ -148,5 +157,5 @@ pub(super) unsafe fn create(hwnd: HWND, module: HINSTANCE) {
     update(hwnd)
 }
 pub(super) fn is_edit(id: i32) -> bool {
-    matches!(id,13|16|18..=23|25..=29|44..=46|56|59..=74|77..=88|91|98..=101|112|114|115|118|124|129..=132|135|163)
+    matches!(id,13|16|18..=23|25..=29|44..=46|56|59..=74|77..=88|91|98..=101|112|114|115|118|124|129..=132|135|163|175)
 }

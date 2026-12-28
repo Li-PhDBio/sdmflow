@@ -1,6 +1,6 @@
 use super::*;
 use archive::Member;
-use sdmflow_engine::selection::reference_weights;
+use sdmflow_engine::selection::normalized_weights;
 use serde_json::Value;
 
 #[derive(Deserialize)]
@@ -12,12 +12,56 @@ struct Catalog {
 struct Candidate {
     id: String,
     path: PathBuf,
+    dir: PathBuf,
     member: Member,
     dataset: String,
     score: Option<f64>,
     threshold: Option<f64>,
     priority: f64,
     exclusion: Option<&'static str>,
+}
+
+// 同一任务的全量成员共享 models.json。按文件计预算，按原始位置取走拟合。
+struct Pool {
+    path: PathBuf,
+    hash: String,
+    header: Bundle,
+    fits: Vec<Option<Fitted>>,
+}
+fn account(seen: &mut HashSet<PathBuf>, size: &mut u64, path: &Path, bytes: u64) -> Result<()> {
+    if seen.insert(path.to_owned()) {
+        *size = size.checked_add(bytes).ok_or("SDMFLOW_GROUP_LIMIT")?;
+    }
+    if *size > 512 * 1024 * 1024 {
+        return Err("SDMFLOW_GROUP_LIMIT: 不重复的模型文件合计超过 512 MiB".into());
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn shared_archive_counts_once_and_distinct_files_remain_bounded() {
+        let mut seen = HashSet::new();
+        let mut size = 0;
+        for _ in 0..12 {
+            account(
+                &mut seen,
+                &mut size,
+                Path::new("models.json"),
+                43 * 1024 * 1024,
+            )
+            .unwrap();
+        }
+        assert_eq!(size, 43 * 1024 * 1024);
+        assert!(account(
+            &mut seen,
+            &mut size,
+            Path::new("other.json"),
+            470 * 1024 * 1024
+        )
+        .is_err());
+    }
 }
 
 pub(super) fn valid_names(p: &Project, model: &Bundle, audit: &Value) -> bool {
@@ -137,6 +181,46 @@ pub(super) fn generate(
     index: &[Value],
     progress: &Progress,
 ) -> Result<()> {
+    let mut groups = vec![];
+    let dest = output.join("ensembles");
+    fs::create_dir(&dest)?;
+    if p.ensemble_rules.is_empty() {
+        one(p, root, &dest, index, progress, false, 0, &mut groups)?;
+    } else {
+        for (i, rule) in p.ensemble_rules.iter().enumerate() {
+            progress.check()?;
+            rule.validate(&p.response)?;
+            let mut config = p.clone();
+            config.ensemble_rules.clear();
+            config.ensemble = rule.method.clone();
+            config.selection_metric = Some(rule.metric.clone());
+            config.score_threshold = rule.threshold;
+            one(
+                &config,
+                root,
+                &dest,
+                index,
+                progress,
+                rule.mode == "reference",
+                i + 1,
+                &mut groups,
+            )?;
+        }
+    }
+    ensemble_review::index(&dest, &groups)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn one(
+    p: &Project,
+    root: &Path,
+    dest: &Path,
+    index: &[Value],
+    progress: &Progress,
+    reference: bool,
+    rule: usize,
+    results: &mut Vec<Value>,
+) -> Result<()> {
     let metric = p.selection_metric.as_deref().unwrap_or(p.keys().0);
     let mut groups = BTreeMap::<String, Vec<Candidate>>::new();
     let mut available = HashSet::new();
@@ -157,6 +241,13 @@ pub(super) fn generate(
             || audit["project_sha256"] != checksum(&dir.join("project.json"))?
         {
             return Err("SDMFLOW_CATALOG_CHECKSUM".into());
+        }
+        let settings = archive::json_file(&dir.join("project.json"))?;
+        if settings["response"]
+            .as_str()
+            .is_some_and(|v| v != p.response)
+        {
+            return Err("SDMFLOW_MEMBER_RESPONSE".into());
         }
         let catalog: Catalog = serde_json::from_reader(std::io::BufReader::new(File::open(
             dir.join("catalog.json"),
@@ -201,6 +292,7 @@ pub(super) fn generate(
             groups.entry(key).or_default().push(Candidate {
                 id,
                 path: file,
+                dir: dir.clone(),
                 member: m,
                 dataset,
                 score,
@@ -217,18 +309,30 @@ pub(super) fn generate(
     {
         return Err("SDMFLOW_UNKNOWN_MEMBER".into());
     }
-    let dest = output.join("ensembles");
-    fs::create_dir(&dest)?;
-    let mut included = 0;
     for (group, mut members) in groups {
         progress.step(format!("已拟合模型集成  {group}"))?;
         members.sort_by(|a, b| a.id.cmp(&b.id));
-        let path = dest.join(&group);
-        fs::create_dir(&path)?;
+        let relative = if rule == 0 {
+            group.clone()
+        } else {
+            format!("rule{rule:02}_{metric}_{}/{group}", p.ensemble)
+        };
+        let path = dest.join(&relative);
+        fs::create_dir_all(&path)?;
+        let error_metric = matches!(metric, "MSE" | "RMSE" | "MAE" | "Max_error");
+        let best = members
+            .iter()
+            .filter_map(|x| x.score)
+            .min_by(f64::total_cmp);
+        let mut sources = vec![];
+        let mut weighted_scores = vec![];
+        let mut reference_cuts = vec![];
         let mut summary = Vec::new();
         let mut eligible = vec![];
         let mut priorities = vec![];
         let mut size = 0;
+        let mut counted = HashSet::new();
+        let mut pool: Option<Pool> = None;
         let mut bundle = Bundle {
             version: 1,
             variables: vec![],
@@ -239,23 +343,69 @@ pub(super) fn generate(
             weights: vec![],
             ranges: vec![],
             reference: None,
+            comparison: None,
         };
-        for item in members {
+        for mut item in members {
+            if reference {
+                if p.binary() && matches!(metric, "FAR" | "POFD" | "BIAS" | "OR") {
+                    let ideal = match metric {
+                        "BIAS" => 1.,
+                        "OR" => 1e6,
+                        _ => 0.,
+                    };
+                    item.score = item.score.map(|value| 1. - (ideal - value).abs());
+                    item.priority = item.score.unwrap_or(0.).max(0.);
+                }
+                if let (Some(score), Some(cut)) = (item.score, p.score_threshold) {
+                    let keep = if error_metric {
+                        score < best.unwrap() + cut
+                    } else {
+                        score > cut
+                    };
+                    item.exclusion = (!keep).then_some("threshold");
+                }
+            }
+            let allow_weight =
+                !(item.member.algo == "SRE" && matches!(metric, "AUCroc" | "AUCprg"));
             let m = item.member;
             summary.push(json!({"name":item.id,"score":item.score,"dataset":item.dataset,"algorithm":m.algo,"training_cutoff":item.threshold,"included":item.exclusion.is_none(),"exclusion":item.exclusion,"model_sha256":m.hash}));
             if item.exclusion.is_some() {
                 continue;
             }
-            size += item.path.metadata()?.len();
-            if size > 512 * 1024 * 1024 || bundle.names.len() >= 128 {
-                return Err("SDMFLOW_GROUP_LIMIT".into());
+            progress.check()?;
+            account(
+                &mut counted,
+                &mut size,
+                &item.path,
+                item.path.metadata()?.len(),
+            )?;
+            if bundle.names.len() >= 128 {
+                return Err("SDMFLOW_GROUP_LIMIT: 单组最多 128 个成员".into());
             }
-            if checksum(&item.path)? != m.hash {
-                return Err("SDMFLOW_MEMBER_CHECKSUM".into());
+            if pool.as_ref().is_none_or(|b| b.path != item.path) {
+                if checksum(&item.path)? != m.hash {
+                    return Err("SDMFLOW_MEMBER_CHECKSUM".into());
+                }
+                let mut header: Bundle =
+                    serde_json::from_reader(std::io::BufReader::new(File::open(&item.path)?))?;
+                let fits = std::mem::take(&mut header.fits)
+                    .into_iter()
+                    .map(Some)
+                    .collect();
+                pool = Some(Pool {
+                    path: item.path,
+                    hash: m.hash.clone(),
+                    header,
+                    fits,
+                });
             }
-            let mut b: Bundle =
-                serde_json::from_reader(std::io::BufReader::new(File::open(&item.path)?))?;
-            if b.names.get(m.position) != Some(&m.algo) || b.fits.len() != b.names.len() {
+            let cached = pool.as_mut().ok_or("SDMFLOW_BAD_MEMBER")?;
+            let b = &cached.header;
+            if cached.hash != m.hash
+                || b.names.get(m.position) != Some(&m.algo)
+                || cached.fits.len() != b.names.len()
+                || b.variables.len() != b.ranges.len()
+            {
                 return Err("SDMFLOW_BAD_MEMBER".into());
             }
             if bundle.variables.is_empty() {
@@ -264,56 +414,138 @@ pub(super) fn generate(
             } else if bundle.variables != b.variables {
                 return Err("SDMFLOW_GROUP_FEATURE_MISMATCH".into());
             }
-            for ((low, high), (a, b)) in bundle.ranges.iter_mut().zip(b.ranges) {
+            for ((low, high), (a, b)) in bundle.ranges.iter_mut().zip(b.ranges.iter().copied()) {
                 *low = low.min(a);
                 *high = high.max(b);
             }
-            bundle.cutoffs.push(
-                item.threshold
-                    .or_else(|| b.cutoffs.get(m.position).copied())
-                    .unwrap_or(p.cutoff),
-            );
+            let stored = b.cutoffs.get(m.position).copied().unwrap_or(p.cutoff);
+            let voting = if reference && p.ensemble == "EMca" {
+                item.threshold.unwrap_or(stored)
+            } else if p.auto_threshold {
+                stored
+            } else {
+                p.cutoff
+            };
+            summary.last_mut().unwrap()["vote_cutoff"] = json!(voting);
+            reference_cuts.push(item.threshold.unwrap_or(stored));
+            bundle.cutoffs.push(voting);
+            sources.push(ensemble_review::Source {
+                dir: item.dir,
+                fold: m.fold,
+                algo: m.algo.clone(),
+            });
             bundle.names.push(item.id);
             bundle.selected.push(bundle.fits.len());
-            bundle.fits.push(b.fits.swap_remove(m.position));
-            eligible.push(m.algo != "SRE");
+            bundle
+                .fits
+                .push(cached.fits[m.position].take().ok_or("SDMFLOW_BAD_MEMBER")?);
+            eligible.push(allow_weight);
+            weighted_scores.push(item.score.unwrap_or(0.));
             priorities.push(item.priority);
         }
-        let coeff = if priorities.is_empty() {
-            Vec::new()
-        } else {
-            reference_weights(&priorities, &eligible, p.weight_decay)?
-        };
-        let weighted = if p.binary() {
-            !coeff.is_empty()
-        } else {
-            !p.factor() && priorities.iter().sum::<f64>() > 0.
-        };
-        let active = !bundle.fits.is_empty() && (p.ensemble != "EMwmean" || weighted);
-        let reported = if p.binary() {
-            coeff.clone()
-        } else if weighted {
-            let total = priorities.iter().sum::<f64>();
-            priorities.iter().map(|x| x / total).collect::<Vec<_>>()
-        } else {
+        let mut coeff = if p.factor() {
             vec![]
+        } else {
+            normalized_weights(&priorities, &eligible, p.weight_decay)?
         };
-        let report = json!({"members":bundle.names,"selection":summary,"weights":reported,"weighted_available":weighted,
-            "active":active,"metric":metric,"method":p.ensemble,"source":p.member_source,"group":group,"score_threshold":p.score_threshold,"weight_decay":p.weight_decay});
+        // 参考误差指标采用最小值与最大值之和减去原值，再归一化。
+        if reference && error_metric && p.weight_decay.is_none() && !weighted_scores.is_empty() {
+            let lo = weighted_scores
+                .iter()
+                .copied()
+                .fold(f64::INFINITY, f64::min);
+            let hi = weighted_scores
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max);
+            let flipped = weighted_scores
+                .iter()
+                .map(|&v| if hi == 0. { 1. } else { lo + (hi - v) })
+                .collect::<Vec<_>>();
+            coeff = normalized_weights(&flipped, &eligible, None)?;
+        }
+        if !priorities.is_empty() && p.binary() && matches!(metric, "AUCroc" | "TSS") {
+            bundle.comparison = Some(Comparison {
+                cuts: reference_cuts,
+                rounded: sdmflow_engine::selection::reference_weights(
+                    &priorities,
+                    &eligible,
+                    p.weight_decay,
+                )?,
+            });
+        }
+        let weighted = !coeff.is_empty();
+        let active = !bundle.fits.is_empty() && (p.ensemble != "EMwmean" || weighted);
+        let primary_weights = match p.ensemble.as_str() {
+            "EMmean" | "EMca" if !bundle.names.is_empty() => {
+                Some(vec![1. / bundle.names.len() as f64; bundle.names.len()])
+            }
+            "EMwmean" if weighted => Some(coeff.clone()),
+            _ => None,
+        };
+        let mut j = 0;
+        for item in &mut summary {
+            if item["included"] == true {
+                item["weight"] = json!(coeff.get(j));
+                item["primary_weight"] = json!(primary_weights.as_ref().and_then(|w| w.get(j)));
+                let contributes = p.ensemble != "EMwmean" || coeff.get(j).is_some_and(|w| *w > 0.);
+                item["contributes"] = json!(contributes);
+                if !eligible[j] {
+                    item["weight_exclusion"] = json!("sre_auc");
+                } else if !contributes {
+                    item["weight_exclusion"] = json!("zero_weight");
+                }
+                j += 1;
+            }
+        }
+        let effective = if p.ensemble == "EMwmean" {
+            coeff.iter().filter(|&&x| x > 0.).count()
+        } else {
+            bundle.names.len()
+        };
+        let main_layer = if table::csv(&p.layers) || p.layers.is_empty() {
+            "predictions.csv"
+        } else if p.ensemble == "EMfreq" {
+            "frequency.tif"
+        } else if p.binary() {
+            "probability.tif"
+        } else {
+            "prediction.tif"
+        };
+        let mut entry = json!({"path":relative,"rule":rule,"group":group,"metric":metric,"method":p.ensemble,"active":active,
+            "mode":if reference{"reference"}else{"absolute"},"threshold":p.score_threshold,"member_count":bundle.names.len(),"effective_members":effective,
+            "primary":main_layer,"reason":if active{None}else if bundle.names.is_empty(){Some("no_member")}else{Some("no_weight")}});
+        let report = json!({"members":bundle.names,"selection":summary,"weights":coeff,"primary_weights":primary_weights,"weighted_available":weighted,
+            "active":active,"metric":metric,"method":p.ensemble,"source":p.member_source,"group":group,"score_threshold":p.score_threshold,"weight_decay":p.weight_decay,
+            "mode":entry["mode"],"rule":rule,"best_available":if error_metric{best}else{None},"effective_error_ceiling":if reference&&error_metric{best.zip(p.score_threshold).map(|(x,y)|x+y)}else{None},
+            "primary":main_layer,"effective_members":effective,"primary_column":if p.ensemble=="EMfreq"{"frequency"}else{"ensemble"},
+            "reference_comparison":bundle.comparison,"vote_cutoffs":bundle.cutoffs,"reason":entry["reason"]});
         fs::write(
             path.join("members.json"),
             serde_json::to_vec_pretty(&report)?,
         )?;
         if !active {
+            results.push(entry);
             continue;
         }
         bundle.weights = vec![1.; bundle.fits.len()];
         if p.binary() {
-            bundle.reference = Some(coeff)
-        } else if priorities.iter().sum::<f64>() > 0. {
-            bundle.weights = priorities;
+            bundle.reference = Some(coeff);
+        } else if weighted {
+            bundle.weights = coeff;
         }
-        archive::write_model(&path, p, &bundle, "ensemble")?;
+        let mut stored = p.clone();
+        if rule > 0 {
+            stored.ensemble_rules = vec![EnsembleRule {
+                method: p.ensemble.clone(),
+                metric: metric.into(),
+                threshold: p.score_threshold,
+                mode: if reference { "reference" } else { "absolute" }.into(),
+            }];
+            stored.selection_metric = None;
+            stored.score_threshold = None;
+        }
+        archive::write_model(&path, &stored, &bundle, "ensemble")?;
         let current = path.join("current");
         project(p, &bundle, &p.layers, &current, None, progress)?;
         for (name, paths) in &p.scenarios {
@@ -326,11 +558,10 @@ pub(super) fn generate(
                 progress,
             )?;
         }
+        let review = ensemble_review::write(&path, p, &bundle, &sources, progress)?;
+        entry["scores"] = review;
+        results.push(entry);
         archive::seal(&path, "audit.json", progress)?;
-        included += 1;
-    }
-    if included == 0 {
-        return Err("SDMFLOW_NO_SELECTED_MEMBERS".into());
     }
     Ok(())
 }

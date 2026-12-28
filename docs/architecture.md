@@ -1,6 +1,6 @@
 # Sdmflow 桌面架构
 
-本文描述 Sdmflow 0.22.0 的 Rust 桌面应用。历史命令行原型单独保留在文末。
+本文描述 Sdmflow 0.23.0 的 Rust 桌面应用。历史命令行原型单独保留在文末。
 
 ## 应用边界
 
@@ -30,6 +30,14 @@
 [example.rs](../crates/sdmflow-desktop/src/example.rs) 在编译期嵌入固定文件清单。用户选择可写父目录后，程序新建独立目录，验证各文件 SHA-256 和工程配置，再切换窗口。命令行导出拒绝已存在的目标。所有工程使用相对输入路径，整目录移动后仍可打开。
 
 [worldclim.rs](../crates/sdmflow-desktop/src/example/worldclim.rs) 只从用户本地指定的源目录读取标准版本的三张原始图层。导入模板保存州界和点位，不含 WorldClim 气候值。程序核对输入版本，逐行读取窗口，应用州界掩膜，再写出单波段 GeoTIFF。两种练习共用普通工程的核查、训练、报告、地图和结果恢复逻辑。
+
+## 数据与集成核验
+
+[gdal_scale.rs](../crates/sdmflow-desktop/src/gdal_scale.rs) 在单波段解码后、重采样前应用 GDAL 波段缩放。NoData 先按存储类型识别。使用 roxmltree 解析受限的元数据，关闭 DTD，限制 XML 大小和节点数。外置缩放提示用户先转换。[thinning.rs](../crates/sdmflow-desktop/src/project/thinning.rs) 用单位球三维网格寻找候选，最后仍用大圆距离和原输入顺序决定保留点。
+
+[blends.rs](../crates/sdmflow-desktop/src/project/blends.rs) 按指标、方法、分组生成集成，保持根目录基础结果。相同全量文件只计入一次大小。每个组保留实际投票阈值、主方法权重与加权伴随图的权重。[ensemble_review.rs](../crates/sdmflow-desktop/src/project/ensemble_review.rs) 使用保存的训练样本和成员预测复算分区成绩，单独输出索引、组报告和原始表格。界面读写位于 [native/ensemble.rs](../crates/sdmflow-desktop/src/native/ensemble.rs)。
+
+[convergence.rs](../crates/sdmflow-desktop/src/project/convergence.rs) 将 MAXNET 停止状态写入拟合详情、分组和批次报告。[portable.rs](../crates/sdmflow-desktop/src/project/portable.rs) 重定位根、批次、折及集成工程的输入，从最深目录向上重建校验清单。读取旧迁移包时以外层清单核实嵌套工程的归属。
 
 ## 拟合与统计
 

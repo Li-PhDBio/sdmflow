@@ -26,6 +26,10 @@ pub struct MaximumEntropy {
     beta: Vec<f64>,
     offset: f64,
     iterations: usize,
+    #[serde(default)]
+    converged: Option<bool>,
+    #[serde(default)]
+    final_change: Option<f64>,
 }
 fn scaled(v: &[f64], bounds: &[(f64, f64)]) -> Vec<f64> {
     v.iter()
@@ -140,6 +144,8 @@ impl MaximumEntropy {
         let mut step = 1.;
         let mut momentum = 1f64;
         let mut iterations = 0;
+        let mut converged = false;
+        let mut final_change = None;
         for iter in 0..600 {
             iterations = iter + 1;
             multiply(&cols, &probe, &mut logits);
@@ -184,7 +190,12 @@ impl MaximumEntropy {
             }
             beta = next;
             momentum = t;
+            if !change.is_finite() || beta.iter().any(|v| !v.is_finite()) {
+                return Err("SDMFLOW_MAXNET_NOT_FINITE".into());
+            }
+            final_change = Some(change);
             if change < 1e-6 && iter > 20 {
+                converged = true;
                 break;
             }
             step = (step * 1.035).min(100.);
@@ -201,7 +212,16 @@ impl MaximumEntropy {
             beta,
             offset,
             iterations,
+            converged: Some(converged),
+            final_change,
         })
+    }
+    pub fn convergence(&self) -> (usize, Option<bool>, Option<f64>) {
+        (
+            self.iterations,
+            self.converged.or((self.iterations < 600).then_some(true)),
+            self.final_change,
+        )
     }
     pub fn predict(&self, row: &[f64]) -> f64 {
         if row.len() != self.limits.len() {

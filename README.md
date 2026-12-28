@@ -1,10 +1,12 @@
 # Sdmflow
 
-**Windows x64 · 中文物种分布建模软件 · 0.22.0**
+**Windows x64 · 中文物种分布建模软件 · 已发布 0.22.0 · 源码 0.23.0 候选**
 
 导入观测表和环境图层，检查分折，训练并比较模型，再把模型投影到不同环境情景。首次使用可以直接打开内置的欧洲冷杉工程，离线完成一次建模。
 
 **[下载 0.22.0 Windows x64 安装包](https://github.com/Li-PhDBio/sdmflow/releases/download/v0.22.0/Sdmflow-0.22.0-Windows-x64-Setup.exe)** · [发布说明](https://github.com/Li-PhDBio/sdmflow/releases/tag/v0.22.0) · [使用说明](docs/desktop.md) · [验证记录](docs/compatibility.md)
+
+> **旧工程提醒**　0.22.0 可能忽略打包气候图层的比例与偏移，也可能覆盖同名情景。使用过这类输入时，请核查原数据、单位和情景清单。若训练值有误，需从原数据重新训练。修复和多规则集成见 [0.23.0 变更记录](CHANGELOG.md)及[验收结果](docs/compatibility.md)。
 
 ![Sdmflow 0.22.0 实际工作台，在工程数据页选择记录表或打开示例](docs/screenshots/v0.22.0/workspace-light.png)
 
@@ -134,6 +136,19 @@ Example_species,102.78,24.53,1
 | 如何复核数据来源、重载和复现结果？ | `project.json`、`models.json`、`audit.json`、`reproduce.md` |
 | 如何比较分组评分和逐折变量重要性？ | `statistics.html`、`evaluation_summary.csv`、`permutation.csv`、`importance_summary.csv` |
 | 如何离线查看图表或整理方法记录？ | `report.html`、`report.md`、`ODMAP.csv` |
+
+## 开发与审计
+
+[0.22.0 全面审计](docs/audit-0.22.md)记录了已复现的数据与集成问题。[参数对照表](docs/biomod2-parameters-0.22.md)逐项区分可用能力、限制、缺少的入口及 R 专属接口。[开发计划](docs/development-plan.md)安排后续实现和验收。0.23.0 目前为本地候选版，下载区仍指向已发布版本。本地候选可在同一工程里保存多条规则，对每一组单独查看成员、权重与评分。
+
+<details>
+<summary>查看 0.23.0 候选版的集成规则设置</summary>
+
+以下为 Windows 实际窗口，使用内置欧洲冷杉 CHELSA 工程。两条规则分别按 AUCroc ≥ 0.7 做算术平均、按 TSS > 0.3 取中位数。这里使用全数据模型，组报告没有共同留出评分。
+
+![Sdmflow 0.23.0 的集成成员与筛选页，第二条规则选用 TSS 严格大于 0.3 和 EMmedian](docs/screenshots/v0.23.0/ensemble-rules.png)
+
+</details>
 
 ## 验证范围
 

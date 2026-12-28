@@ -1,8 +1,16 @@
+mod convergence;
 mod diagnostics;
 pub use archive::restore;
+pub(crate) fn archive_member_method(root: &Path) -> Result<String> {
+    Ok(archive::json_file(&root.join("members.json"))?["method"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned())
+}
 mod archive;
 mod background;
 mod blends;
+mod ensemble_review;
 mod execution;
 mod figures;
 mod groups;
@@ -12,6 +20,7 @@ mod prepare;
 mod settings;
 mod statistics;
 pub use statistics::export_metric_guide;
+mod thinning;
 mod training;
 pub use portable::{export_portable, recover_portable};
 pub use prepare::{prepare, Preparation};
@@ -31,6 +40,74 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashSet;
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct EnsembleRule {
+    pub metric: String,
+    #[serde(default)]
+    pub threshold: Option<f64>,
+    pub method: String,
+    pub mode: String,
+}
+impl EnsembleRule {
+    pub fn validate(&self, response: &str) -> std::result::Result<(), String> {
+        let allowed = sdmflow_engine::analysis::metrics(response)?;
+        if self.metric != "user"
+            && (self.metric == "MPA" || !allowed.iter().any(|item| item.key == self.metric))
+        {
+            return Err(format!(
+                "SDMFLOW_UNKNOWN_METRIC: {response} 不支持 {} 筛选",
+                self.metric
+            ));
+        }
+        let method = self.method.as_str();
+        let valid = match response {
+            "multiclass" | "ordinal" => matches!(method, "EMmode" | "EMfreq"),
+            "binary" | "presence" => matches!(method, "EMmean" | "EMmedian" | "EMca" | "EMwmean"),
+            _ => matches!(method, "EMmean" | "EMmedian" | "EMwmean"),
+        };
+        if !valid {
+            return Err(format!("SDMFLOW_RULE_METHOD: {response} 不支持 {method}"));
+        }
+        if !matches!(self.mode.as_str(), "absolute" | "reference")
+            || self
+                .threshold
+                .is_some_and(|t| !t.is_finite() || self.metric == "BIAS" && t < 0.)
+            || self.mode == "reference" && self.threshold.is_none_or(|t| t < 0.)
+        {
+            return Err(
+                "SDMFLOW_RULE_THRESHOLD: 参考筛选须填非负阈值，BIAS 的容差须为非负数".into(),
+            );
+        }
+        Ok(())
+    }
+}
+fn score_map<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<BTreeMap<String, f64>, D::Error> {
+    struct Scores;
+    impl<'de> serde::de::Visitor<'de> for Scores {
+        type Value = BTreeMap<String, f64>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("成员编号与分数的对应表")
+        }
+        fn visit_map<M: serde::de::MapAccess<'de>>(
+            self,
+            mut m: M,
+        ) -> std::result::Result<Self::Value, M::Error> {
+            let mut result = BTreeMap::new();
+            while let Some((key, value)) = m.next_entry::<String, f64>()? {
+                if result.insert(key.clone(), value).is_some() {
+                    return Err(serde::de::Error::custom(format!(
+                        "SDMFLOW_DUPLICATE_SCORE: {key}"
+                    )));
+                }
+            }
+            Ok(result)
+        }
+    }
+    d.deserialize_map(Scores)
+}
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub struct Project {
@@ -39,10 +116,13 @@ pub struct Project {
     pub em_by: String,
     pub member_source: String,
     pub selection_metric: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ensemble_rules: Vec<EnsembleRule>,
     pub selection_dataset: String,
     pub score_threshold: Option<f64>,
     pub weight_decay: Option<f64>,
     pub chosen_members: Vec<String>,
+    #[serde(default, deserialize_with = "score_map")]
     pub user_scores: BTreeMap<String, f64>,
     pub pa_column: usize,
     pub cv_column: usize,
@@ -116,6 +196,7 @@ impl Default for Project {
             em_by: "PA+run".into(),
             member_source: "full".into(),
             selection_metric: None,
+            ensemble_rules: vec![],
             selection_dataset: "auto".into(),
             score_threshold: None,
             weight_decay: None,
@@ -341,7 +422,8 @@ impl Project {
         }
     }
     fn wants_blends(&self) -> bool {
-        self.member_source != "full"
+        !self.ensemble_rules.is_empty()
+            || self.member_source != "full"
             || self.selection_dataset != "auto"
             || self.selection_metric.is_some()
             || self.score_threshold.is_some()
@@ -390,6 +472,19 @@ impl Project {
     pub fn load(file: &Path) -> Result<Self> {
         Self::parse(file, false)
     }
+    /// 只解析重组设置。实际验证在与原始训练工程和新投影层合并之后完成。
+    pub fn load_assembly(file: &Path) -> Result<Self> {
+        if file.metadata()?.len() > 1024 * 1024 {
+            return Err("SDMFLOW_PROJECT_SIZE".into());
+        }
+        let mut p: Self = serde_json::from_slice(&fs::read(file)?)?;
+        if let Some(path) = p.template.as_mut() {
+            if path.is_relative() {
+                *path = file.parent().ok_or("SDMFLOW_PROJECT_PATH")?.join(&*path);
+            }
+        }
+        Ok(p)
+    }
     pub fn load_for_preparation(file: &Path) -> Result<Self> {
         Self::parse(file, true)
     }
@@ -398,12 +493,14 @@ impl Project {
             return Err("工程文件超过 1 MiB".into());
         }
         let mut p: Self = serde_json::from_slice(&fs::read(file)?)?;
-        let base = file.parent().ok_or("工程文件路径无效")?;
+        let absolute = std::path::absolute(file)?;
+        let base = absolute.parent().ok_or("工程文件路径无效")?;
         if file
             .file_name()
             .is_some_and(|name| name.eq_ignore_ascii_case("project.json"))
         {
             portable::check(base, &mut p)?;
+            portable::nested(base, &mut p)?;
         }
         for path in std::iter::once(&mut p.observations)
             .chain(p.layers.iter_mut())
@@ -482,6 +579,19 @@ impl Project {
             return Err("SDMFLOW_REFERENCE_SPLIT_OPTIONS: 向量抽样仅支持二元响应，参考分折的随机种子不能超过 2147483647".into());
         }
         if !preparing {
+            let mut unique = HashSet::new();
+            if self.ensemble_rules.len() > 16 {
+                return Err("SDMFLOW_RULE_LIMIT: 最多 16 条集成规则".into());
+            }
+            for rule in &self.ensemble_rules {
+                rule.validate(&self.response)?;
+                if !unique.insert((&rule.metric, &rule.method)) {
+                    return Err("SDMFLOW_RULE_DUPLICATE: 同一指标与集成方法只能设置一次".into());
+                }
+                if rule.metric == "user" && self.user_scores.is_empty() {
+                    return Err("SDMFLOW_RULE_SCORES: 请填写成员评分".into());
+                }
+            }
             let metrics = sdmflow_engine::analysis::metrics(&self.response)?;
             for key in self
                 .selection_metric
@@ -663,20 +773,47 @@ impl Project {
         }
         let mut seen = HashSet::new();
         for k in self.scenarios.keys() {
-            let key = k.to_uppercase();
-            if k.is_empty()
-                || k.len() > 96
-                || !k
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
-                || matches!(key.as_str(), "CURRENT" | "CON" | "PRN" | "AUX" | "NUL")
-                || key.starts_with("LPT")
-                || key.starts_with("COM")
-                || !seen.insert(key)
-            {
-                return Err("SDMFLOW_SCENARIO_NAME".into());
+            validate_scenario_name(k)?;
+            if !seen.insert(k.to_uppercase()) {
+                return Err("SDMFLOW_SCENARIO_NAME: 情景名重复".into());
             }
         }
+        Ok(())
+    }
+}
+pub fn validate_scenario_name(name: &str) -> std::result::Result<(), String> {
+    let key = name.to_uppercase();
+    let device = ["COM", "LPT"].iter().any(|prefix| {
+        key.strip_prefix(prefix).is_some_and(|rest| {
+            matches!(
+                rest,
+                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    });
+    if name.is_empty()
+        || name.len() > 96
+        || !name
+            .chars()
+            .all(|v| v.is_alphanumeric() || v == '-' || v == '_')
+        || matches!(
+            key.as_str(),
+            "CON"
+                | "PRN"
+                | "AUX"
+                | "NUL"
+                | "CURRENT"
+                | "FOLDS"
+                | "ENSEMBLES"
+                | "MAXENT"
+                | "THIRDPARTY"
+        )
+        || device
+    {
+        Err(format!(
+            "SDMFLOW_SCENARIO_NAME: {name} 是保留名称或格式不合法，请更换目录名"
+        ))
+    } else {
         Ok(())
     }
 }
@@ -773,6 +910,7 @@ fn great_circle(lon: f64, lat: f64, b: &Record) -> f64 {
 fn input(
     p: &Project,
     grid: Option<&Grid>,
+    progress: &Progress,
     dropped: &mut Vec<(usize, &'static str)>,
 ) -> Result<BTreeMap<u32, Record>> {
     if fs::metadata(&p.observations)?.len() > 64 * 1024 * 1024 {
@@ -840,8 +978,12 @@ fn input(
     };
     let weight = column(&["weight", "权重"])?;
     let mut seen = BTreeMap::<u32, Record>::new();
+    let mut sites = std::collections::HashMap::new();
     let mut species = String::new();
     for (idx, r) in table.records().enumerate() {
+        if idx % 512 == 0 {
+            progress.check()?;
+        }
         let r = r?;
         let line = idx + 2;
         if idx >= 150000 {
@@ -943,6 +1085,20 @@ fn input(
         } else {
             idx as u32
         };
+        let x = table::read(&r, &predictors)?;
+        if p.deduplicate && grid.is_none() && lon.is_finite() && lat.is_finite() {
+            let bits = |v: f64| if v == 0. { 0 } else { v.to_bits() };
+            let key = (bits(if lon == 180. { -180. } else { lon }), bits(lat));
+            if let Some(&first) = sites.get(&key) {
+                let prior = &seen[&first];
+                if prior.y != y || prior.fold != fold || prior.weight != weight || prior.x != x {
+                    return Err(format!("SDMFLOW_DUPLICATE_SITE: 第 {line} 行与同一位置的记录在标签、分折、权重或环境值上冲突").into());
+                }
+                dropped.push((line, "duplicate"));
+                continue;
+            }
+            sites.insert(key, id);
+        }
         if let Some(old) = seen.get(&id) {
             if !p.deduplicate || old.y != y || old.fold != fold || old.weight != weight {
                 return Err(format!("第 {line} 行与已有记录同像元或标签冲突").into());
@@ -955,7 +1111,7 @@ fn input(
             Record {
                 id,
                 source: Some(line),
-                x: table::read(&r, &predictors)?,
+                x,
                 y,
                 weight,
                 fold,
@@ -977,7 +1133,7 @@ fn sample(
     reserved: &HashSet<u32>,
 ) -> Result<Vec<Record>> {
     let g = &data.grid;
-    let mut input = input(p, Some(g), dropped)?;
+    let mut input = input(p, Some(g), progress, dropped)?;
     if input.keys().any(|id| reserved.contains(id)) {
         return Err("SDMFLOW_EVALUATION_OVERLAP: 训练与独立评估存在相同像元".into());
     }
@@ -988,7 +1144,10 @@ fn sample(
     } else {
         None
     };
-    for r in input.values_mut() {
+    for (i, r) in input.values_mut().enumerate() {
+        if i % 256 == 0 {
+            progress.check()?;
+        }
         let (col, row) = ((r.id % g.width) as usize, r.id / g.width);
         if let Some(m) = mask.as_mut() {
             if !(m.row(row)?[col] > 0.) {
@@ -1003,18 +1162,7 @@ fn sample(
             r.x.push(v);
         }
     }
-    let mut rows = Vec::<Record>::new();
-    for item in input.values() {
-        if p.thin_km > 0.
-            && rows
-                .iter()
-                .any(|v| v.y == item.y && great_circle(item.lon, item.lat, v) < p.thin_km)
-        {
-            dropped.push((item.source.unwrap_or(0), "distance"));
-            continue;
-        }
-        rows.push(item.clone());
-    }
+    let mut rows = thinning::filter(input.values().cloned(), p.thin_km, dropped, progress)?;
     if p.response == "presence" && p.pseudo_absence != "user" {
         if p.reference_sampling {
             if rows.iter().any(|r| r.y == 0.) {
@@ -1068,7 +1216,10 @@ fn sample(
             }
             if p.pseudo_absence == "disk" {
                 let mut nearest = f64::INFINITY;
-                for r in &rows {
+                for (i, r) in rows.iter().enumerate() {
+                    if i % 512 == 0 {
+                        progress.check()?;
+                    }
                     nearest = nearest.min(great_circle(lon, lat, r));
                     if nearest < p.min_km {
                         return Ok(());
@@ -1288,6 +1439,13 @@ struct Bundle {
     cutoffs: Vec<f64>,
     #[serde(default)]
     reference: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    comparison: Option<Comparison>,
+}
+#[derive(Serialize, Deserialize)]
+struct Comparison {
+    rounded: Vec<f64>,
+    cuts: Vec<f64>,
 }
 impl Bundle {
     fn cuts(&self, known: f64) -> Vec<f64> {
@@ -1433,6 +1591,9 @@ fn project(
             .map(str::to_string),
         );
     }
+    if p.binary() && model.comparison.is_some() {
+        products.extend(["reference_weighted", "reference_committee"].map(str::to_string));
+    }
     if p.binary() && model.names.len() <= 24 {
         for name in &model.names {
             products.extend([format!("{name}_binary"), format!("{name}_filtered")]);
@@ -1520,6 +1681,7 @@ fn project(
                 .zip(&model.ranges)
                 .filter(|(v, (a, b))| *v < a || *v > b)
                 .count() as f64;
+            archive::verify_values(p, &scores)?;
             let probability = if p.factor() {
                 let (cls, frequency) =
                     ensemble::vote(&kept.iter().map(|v| *v as usize).collect::<Vec<_>>())?;
@@ -1527,11 +1689,14 @@ fn project(
                 cls as f64
             } else {
                 let mut e = ensemble::statistics(&kept, &model.weights, &cuts, ci)?;
+                if p.binary() {
+                    e.weighted = ensemble::weighted_prediction(&kept, &model.weights, true)?;
+                }
                 if let Some(reference) = &model.reference {
                     e.weighted = if reference.is_empty() {
                         -9999.
                     } else {
-                        reference.iter().zip(&kept).map(|(w, v)| w * v).sum()
+                        ensemble::weighted_prediction(&kept, reference, p.binary())?
                     };
                 }
                 let probability = e.pick(&p.ensemble).ok_or("集成方法无效")?;
@@ -1576,6 +1741,26 @@ fn project(
                         ]);
                     } else {
                         scores.extend([-9999.; 3]);
+                    }
+                    if let Some(aux) = &model.comparison {
+                        let rounded = aux
+                            .rounded
+                            .iter()
+                            .zip(&kept)
+                            .map(|(w, x)| w * x)
+                            .sum::<f64>();
+                        let vote = aux.cuts.iter().zip(&kept).filter(|(t, x)| x >= t).count()
+                            as f64
+                            / kept.len() as f64;
+                        // 对照口径只作复核，舍入造成的越界不输出为合法概率。
+                        scores.push(
+                            if !aux.rounded.is_empty() && (0.0..=1.0).contains(&rounded) {
+                                rounded
+                            } else {
+                                -9999.
+                            },
+                        );
+                        scores.push(vote);
                     }
                     if model.names.len() <= 24 {
                         for i in 0..model.names.len() {
@@ -1660,7 +1845,7 @@ fn project(
     fs::write(
         out.join("layers.json"),
         serde_json::to_vec_pretty(
-            &json!({"outputs":products,"valid_pixels":valid,"input_layers":paths,"extent":[g.x,g.y-g.height as f64*g.dy,g.x+g.width as f64*g.dx,g.y],"grid_template":p.template,"output_epsg":4326,"input_epsg":stack.layers.iter().map(|l|l.projection.as_ref().map_or(4326,|c|c.epsg)).collect::<Vec<_>>(),
+            &json!({"outputs":products,"valid_pixels":valid,"input_layers":paths,"physical_transforms":stack.layers.iter().map(|l|json!({"scale":l.transform.scale,"offset":l.transform.offset})).collect::<Vec<_>>(),"extent":[g.x,g.y-g.height as f64*g.dy,g.x+g.width as f64*g.dx,g.y],"grid_template":p.template,"output_epsg":4326,"input_epsg":stack.layers.iter().map(|l|l.projection.as_ref().map_or(4326,|c|c.epsg)).collect::<Vec<_>>(),
         "range_comparison":if compare{"aligned"}else if now.is_some(){"different_grid"}else{"baseline"}}),
         )?,
     )?;
@@ -1682,6 +1867,7 @@ pub fn run_with(p: &Project, out: &Path, progress: &Progress) -> Result<Summary>
         return Err("结果目录已存在，请选择新位置".into());
     }
     let mut job = p.clone();
+    portable::absolute_inputs(&mut job)?;
     splits::check_input(&job)?;
     job.cv_repetitions = splits::count(&job)?;
     background::resolve(&mut job);
@@ -1860,6 +2046,15 @@ fn run_one(p: &Project, out: &Path, cache_location: &Path, progress: &Progress) 
     statistics::write_single(&stage, p, &species, &trained, progress)?;
     let odmap = diagnostics::protocol(&stage, p, &trained, &species, &rows, external.len())?;
     figures::write_all(p, &stage, &rows, &trained, &odmap)?;
+    if cache_location == out && p.wants_blends() {
+        ensemble_review::link(&stage)?;
+        let path = stage.join("metrics.json");
+        let mut doc = archive::json_file(&path)?;
+        doc["ensemble"]["scope"] = json!("base");
+        doc["ensemble"]["selection_index"] = json!("ensembles/index.json");
+        fs::write(path, serde_json::to_vec_pretty(&doc)?)?;
+    }
+    convergence::training(&stage, &trained.report)?;
     let outputs = archive::checksums(&stage)?;
     let model_sha = checksum(&stage.join("models.json"))?;
     let project_sha = checksum(&stage.join("project.json"))?;
@@ -2201,6 +2396,10 @@ fn repeats(p: &Project, out: &Path, progress: &Progress) -> Result<Summary> {
     drop(w);
     fs::write(stage.join("report.md"),format!("# 重复任务\n\n[查看分组统计](statistics.html)\n\n已运行 {} 个伪缺失样本集，每组 {} 次交叉验证。每次任务目录均保存独立结果。summary.csv 是逐次评分，窗口显示跨任务平均指标和最后一次的栅格缩略图。\n",p.pa_repetitions,p.cv_repetitions))?;
     progress.check()?;
+    if stage.join("ensembles/index.html").is_file() {
+        ensemble_review::link(&stage)?;
+    }
+    convergence::batch(&stage, &index)?;
     archive::seal(&stage, "batch-audit.json", progress)?;
     progress.check()?;
     fs::rename(stage, out)?;
@@ -2242,6 +2441,15 @@ pub fn forecast(
         || model.variables.len() != model.ranges.len()
         || model.selected.is_empty()
         || model.selected.len() != model.weights.len()
+        || model.comparison.as_ref().is_some_and(|c| {
+            !p.binary()
+                || c.cuts.len() != model.selected.len()
+                || (!c.rounded.is_empty() && c.rounded.len() != model.selected.len())
+                || c.cuts
+                    .iter()
+                    .chain(&c.rounded)
+                    .any(|x| !(0.0..=1.0).contains(x))
+        })
         || model.selected.iter().any(|&i| i >= model.fits.len())
     {
         return Err("SDMFLOW_MODEL_FORMAT".into());
@@ -2346,11 +2554,27 @@ pub fn reassemble(
     if out.try_exists()? || layers.is_empty() {
         return Err("需要新的输出目录和预测变量".into());
     }
+    // 先核对整份归档，防止混用批次、成员或评分数据。
+    let batch = previous.join("batch-audit.json").try_exists()?;
+    if batch != previous.join("runs.json").try_exists()? {
+        return Err("SDMFLOW_BATCH_CHECKSUM".into());
+    }
+    let audit = archive::json_file(&previous.join(if batch {
+        "batch-audit.json"
+    } else {
+        "audit.json"
+    }))?;
+    let field = if batch { "project" } else { "project_sha256" };
+    if audit["status"] != "complete" || audit[field] != checksum(&previous.join("project.json"))? {
+        return Err("SDMFLOW_PROJECT_CHECKSUM".into());
+    }
+    archive::verify_outputs(previous, &audit)?;
     let mut original = Project::load(&previous.join("project.json"))?;
     original.ensemble = p.ensemble.clone();
     original.member_source = p.member_source.clone();
     original.em_by = p.em_by.clone();
     original.selection_metric = p.selection_metric.clone();
+    original.ensemble_rules = p.ensemble_rules.clone();
     original.selection_dataset = p.selection_dataset.clone();
     original.chosen_members = p.chosen_members.clone();
     original.user_scores = p.user_scores.clone();
@@ -2358,6 +2582,7 @@ pub fn reassemble(
     original.weight_decay = p.weight_decay;
     original.alpha = p.alpha;
     original.cutoff = p.cutoff;
+    original.auto_threshold = p.auto_threshold;
     original.alignment = p.alignment.clone();
     original.priority_masks.clear();
     original.mask = None;
@@ -2414,6 +2639,7 @@ pub fn reassemble(
             .collect::<std::result::Result<Vec<_>, _>>()?;
     }
     original.table_columns.clear();
+    portable::absolute_inputs(&mut original)?;
     let temp = tempfile::Builder::new()
         .prefix(".partial-ensemble-")
         .tempdir_in(out.parent().ok_or("无效路径")?)?;

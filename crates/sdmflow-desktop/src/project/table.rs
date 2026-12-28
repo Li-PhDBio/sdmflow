@@ -8,6 +8,7 @@ pub(super) fn csv(paths: &[PathBuf]) -> bool {
             .is_some_and(|s| s.eq_ignore_ascii_case("csv"))
 }
 pub(super) fn columns(names: &[String], headers: &csv::StringRecord) -> Result<Vec<usize>> {
+    let mut seen = std::collections::HashSet::new();
     names
         .iter()
         .map(|n| {
@@ -18,6 +19,9 @@ pub(super) fn columns(names: &[String], headers: &csv::StringRecord) -> Result<V
             let col = found.next().ok_or_else(|| format!("缺少预测变量 {n}"))?.0;
             if found.next().is_some() {
                 return Err(format!("变量列重复 {n}").into());
+            }
+            if !seen.insert(col) {
+                return Err(format!("SDMFLOW_DUPLICATE_VARIABLE: 重复使用变量 {n}").into());
             }
             Ok(col)
         })
@@ -40,19 +44,8 @@ pub(super) fn observations(
     dropped: &mut Vec<(usize, &'static str)>,
     progress: &Progress,
 ) -> Result<Vec<Record>> {
-    let data = input(p, None, dropped)?;
-    let mut rows = Vec::new();
-    for r in data.into_values() {
-        if p.thin_km > 0.
-            && rows
-                .iter()
-                .any(|b: &Record| b.y == r.y && great_circle(r.lon, r.lat, b) < p.thin_km)
-        {
-            dropped.push((r.source.unwrap_or(0), "distance"));
-            continue;
-        }
-        rows.push(r);
-    }
+    let data = input(p, None, progress, dropped)?;
+    let mut rows = thinning::filter(data.into_values(), p.thin_km, dropped, progress)?;
     if p.response == "presence" && p.pseudo_absence != "user" {
         if p.reference_sampling {
             return background::points(p, &p.table_columns, rows, progress);
@@ -68,13 +61,23 @@ pub(super) fn observations(
             )?;
             candidates.retain(|r| env.predict(&r.x) == 0.);
         } else if p.pseudo_absence == "disk" {
-            candidates.retain(|r| {
-                let d = obs
-                    .iter()
-                    .map(|a| great_circle(r.lon, r.lat, a))
-                    .fold(f64::INFINITY, f64::min);
-                d >= p.min_km && p.max_km.is_none_or(|limit| d <= limit)
-            })
+            let mut filtered = Vec::new();
+            for r in candidates {
+                let mut d = f64::INFINITY;
+                for (i, a) in obs.iter().enumerate() {
+                    if i % 512 == 0 {
+                        progress.check()?;
+                    }
+                    d = d.min(great_circle(r.lon, r.lat, a));
+                    if d < p.min_km {
+                        break;
+                    }
+                }
+                if d >= p.min_km && p.max_km.is_none_or(|limit| d <= limit) {
+                    filtered.push(r);
+                }
+            }
+            candidates = filtered;
         }
         let mut seed = p.pa_seed.unwrap_or(p.seed);
         for i in (1..candidates.len()).rev() {
@@ -128,7 +131,7 @@ pub(super) fn project(
         let kept = b.selected.iter().map(|&j| pred[j]).collect::<Vec<_>>();
         let value = match (&b.reference, p.ensemble.as_str()) {
             (Some(weights), "EMwmean") if !weights.is_empty() => {
-                weights.iter().zip(&kept).map(|(w, v)| w * v).sum()
+                ensemble::weighted_prediction(&kept, weights, p.binary())?
             }
             _ => p.aggregate(&kept, &b.weights, &thresholds)?,
         };

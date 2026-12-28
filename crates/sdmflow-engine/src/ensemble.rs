@@ -71,6 +71,24 @@ pub fn summarize(
     }
     statistics(p, weights, cuts, ci)
 }
+/// 用存档中的权重重新归一化，兼容旧版逐个舍入后总和不为 1 的模型。
+pub fn weighted_prediction(values: &[f64], weights: &[f64], binary: bool) -> Result<f64, String> {
+    if values.is_empty()
+        || values.len() != weights.len()
+        || values
+            .iter()
+            .any(|x| !x.is_finite() || binary && !(0.0..=1.).contains(x))
+        || weights.iter().any(|x| !x.is_finite() || *x < 0.)
+    {
+        return Err("SDMFLOW_INVALID_ENSEMBLE".into());
+    }
+    let sum = weights.iter().sum::<f64>();
+    let y = values.iter().zip(weights).map(|(v, w)| v * w).sum::<f64>() / sum;
+    if sum <= 0. || !sum.is_finite() || !y.is_finite() {
+        return Err("SDMFLOW_INVALID_ENSEMBLE_WEIGHT".into());
+    }
+    Ok(if binary { y.clamp(0., 1.) } else { y })
+}
 pub fn statistics(
     p: &[f64],
     weights: &[f64],
@@ -125,4 +143,19 @@ pub fn vote(classes: &[usize]) -> Result<(usize, f64), String> {
         .max_by_key(|(_, n)| *n)
         .ok_or("SDMFLOW_EMPTY_VOTE")?;
     Ok((class, n as f64 / classes.len() as f64))
+}
+
+#[cfg(test)]
+mod released_weight_tests {
+    #[test]
+    fn legacy_rounded_weights_do_not_expand_the_probability_domain() {
+        let y = super::weighted_prediction(&[1.; 6], &[0.167; 6], true).unwrap();
+        assert_eq!(y, 1.);
+        assert!(super::weighted_prediction(&[1.01], &[1.], true).is_err());
+        assert!(super::weighted_prediction(&[0.5], &[0.], true).is_err());
+        assert_eq!(
+            super::weighted_prediction(&[120., 240.], &[1., 1.], false).unwrap(),
+            180.
+        );
+    }
 }

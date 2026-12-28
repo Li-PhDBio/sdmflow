@@ -1,5 +1,7 @@
 args=commandArgs(TRUE)
-stopifnot(length(args)==3,dir.exists(args[1]),dir.exists(args[2]),dir.exists(args[3]))
+stopifnot(length(args) %in% c(3,4),dir.exists(args[1]),dir.exists(args[2]),dir.exists(args[3]))
+diagnostic=length(args)==4
+if(diagnostic)stopifnot(identical(args[4],"--reference-layers"))
 suppressPackageStartupMessages(library(terra))
 base=normalizePath(args[1])
 ref=normalizePath(args[2])
@@ -50,15 +52,17 @@ for(period in c("current","future")){
       group=switch(by,all="all",algo=split[5],"PA+run"=paste0("PA1_",split[4]))
       method=sub("ByAUCroc","",split[2],fixed=TRUE)
       layer=switch(method,EMmean="mean",EMmedian="median",EMwmean="weighted",EMca="committee",method)
+      if(diagnostic && method=="EMca")layer="reference_committee"
+      if(diagnostic && method=="EMwmean")layer="reference_weighted"
       tol=switch(method,EMciInf=0,EMciSup=0,EMcv=2e-5,1e-6)
       check_raster(file.path(runs,by,"ensembles",group,period,paste0(layer,".tif")),target[[n]],tol,paste(period,by,n,sep="/"))
     }
   }
-  absent=rast(file.path(runs,"algo","ensembles","SRE",period,"weighted.tif"))
+  absent=rast(file.path(runs,"algo","ensembles","SRE",period,if(diagnostic)"reference_weighted.tif" else "weighted.tif"))
   stopifnot(all(is.na(values(absent))))
 }
 r=do.call(rbind,results)
-write.csv(r,file.path(runs,"comparison.csv"),row.names=FALSE)
+write.csv(r,file.path(runs,if(diagnostic)"reference-comparison.csv" else "comparison.csv"),row.names=FALSE)
 print(table(r$passed))
 if(any(!r$passed))print(head(r[!r$passed,],20))
 stopifnot(nrow(r)==190,all(r$passed))

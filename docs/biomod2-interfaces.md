@@ -2,6 +2,8 @@
 
 基于锁定提交的 [NAMESPACE](https://github.com/biomodhub/biomod2/blob/47ce9f2d88b6c392a34381ed2dbed3cec79f86a6/NAMESPACE) 和 [弃用接口清单](https://github.com/biomodhub/biomod2/blob/47ce9f2d88b6c392a34381ed2dbed3cec79f86a6/man/biomod2-deprecated.Rd) 逐项归类。共有 60 个函数导出、37 个方法导出和 34 个类导出。去重后共 114 个名称。这里只检查名称覆盖，功能能否验收以[实际证据与边界](compatibility.md)为准。
 
+[0.22.0 功能审计](audit-0.22.md)和[216 个参数位置的覆盖表](biomod2-parameters-0.22.md)按发布标签冻结。下方入口更新至本地 0.23.0。名称清单与逐项运行证据分别维护。
+
 ## 功能及方法
 
 | 功能 | 参考名称 | 软件入口及结果 | 已核验范围与缺口 |
@@ -16,7 +18,7 @@
 | 指标 | `bm_CalculateStatAbun`、`bm_CalculateStatBin`、`bm_FindOptimStat`、`get_optim_value`、`get_evaluations` | evaluations.csv、metrics.json、训练阈值和筛选依据 | 已核验二元、连续和类别的固定案例。指标说明、`--metrics` 与 metric_guide.csv 提供目标值和方向，已核验 16 个二元目标值。 |
 | 模型分析 | `bm_ModelAnalysis`、`bm_VariablesImportance`、`get_variables_importance` | model_analysis.csv、fit_statistics.csv、importance.csv、permutation.csv、importance_summary.csv | 有曲线、残差与各折置换对照。常量预测记缺失。标签冲突保留输入表的原始标签。 |
 | 模型重载 | `BIOMOD_LoadModels`、`load_stored_object`、`get_kept_models`、`get_predictions`、`predict`、`get_projected_models` | 模型重载、训练与预测导出、成员清单、图层列表 | 使用 Sdmflow 原生模型格式。未支持加载任意 RData 或第三方自定义对象。 |
-| 集合预测 | `BIOMOD_EnsembleModeling`、`BIOMOD_EnsembleForecasting` | 集合模型配置、筛选和重组、members.json | 多种统计量和多期投影已核验。还有自定义函数、筛选例外和不确定性表达方式待对照。 |
+| 集合预测 | `BIOMOD_EnsembleModeling`、`BIOMOD_EnsembleForecasting` | 多规则筛选、重组、ensembles/index.html、scores.csv、各组 members.json 与 metrics.json | 可按各组共同训练、共同留出和外部行评分。跨任务留出合并、集成重要性、直接复用投影栈和全部不确定性表达仍待补齐。 |
 | 栅格与范围 | `BIOMOD_Projection`、`bm_BinaryTransformation`、`BIOMOD_RangeSize`、`bm_RangeSize` | 情景、二值和过滤、差异图、范围与面积统计 | 已核验同投影重采样及两期变化。已核验 Web Mercator 与 WGS84 UTM 转入 EPSG:4326。已验证跨 180° 的四个 UTM 分区及同一全球数据集变换经度前后的范围统计。其他坐标系与全部分类变化策略未完成。 |
 | 诊断图 | `bm_PlotEvalBoxplot`、`bm_PlotEvalMean`、`bm_PlotRangeSize`、`bm_PlotResponseCurves`、`bm_PlotVarImpBoxplot`、`plot` | 离线报告及交互式地图 | statistics.html 及汇总表提供 7 种分组。已与 GLM、SRE 的参考均值、标准差和置换结果核验，其他场景和样式仍需扩展。 |
 | 复现与归档 | `BIOMOD_Report`、`.transform_model.as.col`、`print`、`show`、`summary` | report.html、report.md、ODMAP.csv、reproduce.md、批次索引 | 工作流字段和报告核验已开展。独立复现说明使用 Sdmflow 项目，未支持所有 RMarkdown 模板及格式转换。 |

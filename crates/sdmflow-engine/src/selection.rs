@@ -139,6 +139,51 @@ pub fn reference_weights(
     Ok(weights)
 }
 
+/// 计算用权重不舍入。衰减按评分降序排列，并列成员平分其占用名次的权重。
+pub fn normalized_weights(
+    scores: &[f64],
+    eligible: &[bool],
+    decay: Option<f64>,
+) -> Result<Vec<f64>, String> {
+    if scores.len() != eligible.len()
+        || scores.iter().any(|s| !s.is_finite() || *s < 0.)
+        || decay.is_some_and(|d| !d.is_finite() || d < 1.)
+    {
+        return Err("SDMFLOW_INVALID_WEIGHT_RULE".into());
+    }
+    let mut out = vec![0.; scores.len()];
+    let mut ids: Vec<_> = (0..scores.len())
+        .filter(|&i| eligible[i] && scores[i] > 0.)
+        .collect();
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    ids.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
+    let max = scores[ids[0]];
+    if let Some(ratio) = decay {
+        let mut i = 0;
+        while i < ids.len() {
+            let mut end = i + 1;
+            while end < ids.len() && scores[ids[i]] == scores[ids[end]] {
+                end += 1;
+            }
+            let shared = (i..end).map(|j| ratio.powi(-(j as i32))).sum::<f64>() / (end - i) as f64;
+            for &id in &ids[i..end] {
+                out[id] = shared;
+            }
+            i = end;
+        }
+    } else {
+        for i in ids {
+            out[i] = scores[i] / max;
+        }
+    }
+    let sum = out.iter().sum::<f64>();
+    for x in &mut out {
+        *x /= sum;
+    }
+    Ok(out)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,5 +225,16 @@ mod tests {
             .unwrap()
             .is_empty());
         assert!(reference_weights(&[0.8], &[], None).is_err());
+    }
+}
+
+#[cfg(test)]
+mod real_weight_tests {
+    #[test]
+    fn tied_positions_share_their_mass_and_zero_mass_is_excluded() {
+        let w = super::normalized_weights(&[0.9, 0.9, 0.3, 0.], &[true; 4], Some(2.)).unwrap();
+        assert_eq!(w, [3. / 7., 3. / 7., 1. / 7., 0.]);
+        let w = super::normalized_weights(&[1.; 6], &[true; 6], None).unwrap();
+        assert!((w.iter().sum::<f64>() - 1.).abs() < 1e-12);
     }
 }

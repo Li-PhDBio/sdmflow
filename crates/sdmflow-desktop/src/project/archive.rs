@@ -188,6 +188,9 @@ pub(super) fn retain(
             .clone(),
         None => detail["base_settings"].clone(),
     };
+    if let Some(status) = convergence::diagnostic(model) {
+        detail["convergence"] = status;
+    }
     let mut core = model;
     while let Fitted::Calibrated { fit, .. } | Fitted::Expanded { fit, .. } = core {
         core = fit;
@@ -317,6 +320,7 @@ pub(super) fn retain(
             cutoffs: vec![cutoff],
             ranges,
             reference: None,
+            comparison: None,
         };
         hash = write_model(&dest, &cfg, &bundle, "fold")?;
         let reloaded: Bundle = serde_json::from_reader(std::io::BufReader::new(File::open(
@@ -556,6 +560,48 @@ fn single(dir: &Path) -> Result<Option<Summary>> {
         return Ok(None);
     }
     let audit = json_file(&file)?;
+    if audit["kind"] == "ensemble" {
+        if audit["status"] != "complete"
+            || audit["model_sha256"] != checksum(&dir.join("models.json"))?
+            || audit["project_sha256"] != checksum(&dir.join("project.json"))?
+        {
+            return Err("SDMFLOW_ENSEMBLE_CHECKSUM".into());
+        }
+        verify_outputs(dir, &audit)?;
+        let members = json_file(&dir.join("members.json"))?;
+        let mut summary = Summary {
+            presences: 0,
+            background: 0,
+            metrics: BTreeMap::new(),
+            width: 0,
+            height: 0,
+            preview: vec![],
+        };
+        let metric_file = dir.join("metrics.json");
+        if metric_file.try_exists()? {
+            let data = json_file(&metric_file)?;
+            for key in ["evaluation", "validation", "calibration"] {
+                if data[key]["raw"].is_object() {
+                    summary.metrics = serde_json::from_value(data[key]["raw"].clone())?;
+                    break;
+                }
+            }
+        }
+        for key in ["frequency.tif", "probability.tif", "prediction.tif"] {
+            if key == "frequency.tif" && members["method"] != "EMfreq" {
+                continue;
+            }
+            let file = dir.join("current").join(key);
+            if file.is_file() {
+                let frame = crate::atlas::Viewport::default().read(&file, 480, 256)?;
+                summary.width = frame.width;
+                summary.height = frame.height;
+                summary.preview = frame.pixels;
+                break;
+            }
+        }
+        return Ok(Some(summary));
+    }
     if audit["summary_sha256"].is_null() {
         return Ok(None);
     }
@@ -620,7 +666,7 @@ pub(super) fn seal(dir: &Path, audit_file: &str, progress: &Progress) -> Result<
                 .to_str()
                 .ok_or("SDMFLOW_ARTIFACT_PATH")?
                 .replace('\\', "/");
-            if key != audit_file {
+            if key != audit_file && key != "artifacts.json" {
                 items.insert(key, checksum(&path)?);
             }
         }
@@ -637,7 +683,7 @@ pub(super) fn seal(dir: &Path, audit_file: &str, progress: &Progress) -> Result<
     fs::write(path, serde_json::to_vec_pretty(&audit)?)?;
     Ok(())
 }
-fn verify_outputs(dir: &Path, audit: &serde_json::Value) -> Result<()> {
+pub(super) fn verify_outputs(dir: &Path, audit: &serde_json::Value) -> Result<()> {
     let path = dir.join("artifacts.json");
     let Some(expected) = audit.get("artifacts_sha256") else {
         if path.try_exists()? {

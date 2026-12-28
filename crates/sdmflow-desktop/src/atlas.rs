@@ -115,7 +115,26 @@ impl Atlas {
                 }
             }
         }
+        // 只对已发现的图层重新排序，不把索引中的字符串用作文件路径。
+        let index = root.join("ensembles/index.json");
+        let primary = if index
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && !linked(&m) && m.len() < 64 * 1024 * 1024)
+        {
+            let doc: serde_json::Value = serde_json::from_slice(&fs::read(index)?)?;
+            doc["primary"].as_str().map(|s| format!("ensembles/{}", s))
+        } else if root.join("members.json").is_file()
+            && root.join("current/frequency.tif").is_file()
+        {
+            let doc = crate::project::archive_member_method(root)?;
+            (doc == "EMfreq").then(|| "current/frequency.tif".to_owned())
+        } else {
+            None
+        };
         result.entries.sort_by_cached_key(|e| {
+            let chosen = primary
+                .as_ref()
+                .is_some_and(|key| e.path.strip_prefix(root).is_ok_and(|v| v == Path::new(key)));
             let path = if e.name.starts_with("current / ") {
                 0
             } else if e.name.contains(" / current / ") {
@@ -129,7 +148,7 @@ impl Atlas {
                 Some("binary") => 2,
                 _ => 3,
             };
-            (path, priority, e.name.clone())
+            (!chosen, path, priority, e.name.clone())
         });
         Ok(result)
     }

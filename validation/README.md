@@ -202,3 +202,11 @@ check_portable.py 接收主程序路径、real_data.R 输出目录和可写工�
 - 运行 cargo test --locked -p sdmflow-desktop --test example，检查拒绝覆盖、移动复用、训练、重载与重投影。只对新的空缺路径使用 --example 输出目录。
 - 使用 --example-worldclim 原始图层目录 输出目录 时，原件限官方 2.1 版 2.5 角分 BIO1、BIO7 和 BIO12 三个解压后的 TIFF。输入文件 SHA-256 必须匹配模板。程序只读取原件，在新目录中生成小图层。不同来源的普通工程请使用“工程数据”页导入。
 - 核查和训练命令分别为 --prepare 工程文件 新核查目录、--project 工程文件 新结果目录。检查折外预测、随机背景点不与出现点重复、分折完整性及各样本的环境变量值，最后用 --forecast 重载比对投影。完整的[版本核验范围](../docs/compatibility.md)按构建记录。
+
+## 0.23.0 复核
+
+1. 运行 audit_interfaces.py 并传入锁定的 biomod2 源码根目录。核对 114 个导出名称和 26 组参数表。默认只比较，传入 --write 才改写参数清单。结果冻结在 0.22.0。
+2. 在工作区运行 cargo test --locked --workspace。桌面测试 ensemble_rules.rs 涵盖多规则、空组、权重、成员贡献、外部评分、批次校验、迁移、相对路径、变量泄漏和 MAXNET。end_to_end.rs 检查带比例、偏移和无数据值的等价投影。引擎测试同时覆盖旧权重回读、并列权重与零权重。
+3. 运行 fold_workflows.py，依次传入完整程序路径、含 observations.csv 及 current 和 future 的二元基准目录、空白运行目录。固定 GuloGulo 数据和折表，使用 fold_reference.R 已生成的对照目录。保留单次与多次筛选的所有配置。
+4. 将二元基准目录、参考目录、运行目录依次传给 check_folds.R，默认对照正式图层，产生 comparison.csv。0.23.0 在此口径有 18 项未通过，脚本按设计非零退出。第二次在最后附加 --reference-layers，只将 EMca 与 EMwmean 的比较目标分别改为 reference_committee 和 reference_weighted，另存 reference-comparison.csv。两份结果均须留存，误差门槛和缺失值规则相同。两套检查的其余项目重复，不要相加为 380 个独立对照。
+5. 对 MAXNET 核对 metrics.json、convergence_warnings.csv 和报告中列出的迭代状态。用于重组的旧模型没有末次参数变化时为 legacy_unknown。另运行 windows_gui.ps1 和 windows_offline.ps1，独立检查窗口、完整安装、重载与归档。外部验证数据用于筛选时不得报告成独立测试结果。

@@ -35,6 +35,121 @@ fn paths(p: &mut Project) -> impl Iterator<Item = &mut PathBuf> {
         .chain(p.scenarios.values_mut().flatten())
 }
 
+pub(super) fn absolute_inputs(p: &mut Project) -> Result<()> {
+    for path in paths(p) {
+        if path.is_relative() {
+            *path = std::path::absolute(&*path)?;
+        }
+    }
+    Ok(())
+}
+
+// 旧版只重写根工程。仅在外层清单确认该文件属于迁移包时，才使用包内输入。
+pub(super) fn nested(dir: &Path, p: &mut Project) -> Result<()> {
+    if dir.join("portable.json").try_exists()? {
+        return Ok(());
+    }
+    for root in dir.ancestors().skip(1).take(7) {
+        let rel = dir.strip_prefix(root)?;
+        let Some(first) = rel.iter().next().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !matches!(first, "folds" | "ensembles") && !first.starts_with("PA") {
+            continue;
+        }
+        if !root.join("portable.json").is_file() {
+            continue;
+        }
+        let manifest = root.join("artifacts.json");
+        let files = archive::json_file(&manifest)?;
+        let key = rel
+            .join("project.json")
+            .to_string_lossy()
+            .replace('\\', "/");
+        if files.get(&key).is_none() {
+            continue;
+        }
+        let audit_name = ["batch-audit.json", "audit.json", "preparation.json"]
+            .into_iter()
+            .find(|k| root.join(k).is_file())
+            .ok_or("SDMFLOW_PORTABLE_INDEX")?;
+        let audit = archive::json_file(&root.join(audit_name))?;
+        if audit["artifacts_sha256"] != checksum(&manifest)?
+            || files[&key] != checksum(&dir.join("project.json"))?
+            || files["portable.json"] != checksum(&root.join("portable.json"))?
+        {
+            return Err("SDMFLOW_PORTABLE_INDEX".into());
+        }
+        let mut original: Project =
+            serde_json::from_value(archive::json_file(&root.join("project.json"))?)?;
+        check(root, &mut original)?;
+        rebase(p, &original, root)?;
+        break;
+    }
+    Ok(())
+}
+fn rebase(p: &mut Project, original: &Project, base: &Path) -> Result<BTreeMap<PathBuf, PathBuf>> {
+    let mut original = original.clone();
+    let mut reference = paths(&mut original);
+    let mut changes = BTreeMap::new();
+    for path in paths(p) {
+        let rel = reference.next().ok_or("SDMFLOW_PORTABLE_PATH_COUNT")?;
+        if path.file_name() != rel.file_name() {
+            return Err("SDMFLOW_PORTABLE_PATH_MISMATCH".into());
+        }
+        let new = base.join(rel);
+        changes.insert(path.clone(), new.clone());
+        *path = new;
+    }
+    if reference.next().is_some() {
+        return Err("SDMFLOW_PORTABLE_PATH_COUNT".into());
+    }
+    Ok(changes)
+}
+
+fn rewrite_children(
+    root: &Path,
+    project: &Project,
+    children: &mut [String],
+    progress: &Progress,
+) -> Result<()> {
+    children.sort_by_key(|s| std::cmp::Reverse(s.matches('/').count()));
+    for key in children {
+        progress.check()?;
+        let file = root.join(&*key);
+        let dir = file.parent().ok_or("SDMFLOW_PORTABLE_PATH")?;
+        let mut local: Project = serde_json::from_value(archive::json_file(&file)?)?;
+        let prefix = dir
+            .strip_prefix(root)?
+            .components()
+            .map(|_| "..")
+            .collect::<PathBuf>();
+        let mapped = rebase(&mut local, project, &prefix)?;
+        fs::write(&file, serde_json::to_vec_pretty(&local)?)?;
+        let audit = dir.join("audit.json");
+        if !audit.is_file() {
+            continue;
+        }
+        let mut info = archive::json_file(&audit)?;
+        info["project_sha256"] = json!(checksum(&file)?);
+        if info["input_sha256"].is_object() {
+            let old: BTreeMap<PathBuf, String> =
+                serde_json::from_value(info["input_sha256"].take())?;
+            let mut changed = BTreeMap::new();
+            for (path, digest) in old {
+                let name = mapped.get(&path).ok_or("SDMFLOW_PORTABLE_UNKNOWN_INPUT")?;
+                changed.insert(name, digest);
+            }
+            info["input_sha256"] = json!(changed);
+        }
+        fs::write(&audit, serde_json::to_vec_pretty(&info)?)?;
+        if dir.join("artifacts.json").is_file() {
+            archive::seal(dir, "audit.json", progress)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn check(dir: &Path, p: &mut Project) -> Result<()> {
     let file = dir.join("portable.json");
     if !file.try_exists()? {
@@ -309,6 +424,7 @@ fn export(
         return Err("SDMFLOW_PORTABLE_INCOMPLETE".into());
     }
     progress.step("复制已核验的模型、报告与投影")?;
+    let mut children = Vec::new();
     for (key, digest) in files {
         if matches!(key.as_str(), "project.json" | "portable.json")
             || key.starts_with("sdmflow.inputs/")
@@ -323,11 +439,15 @@ fn export(
             return Err("SDMFLOW_ARTIFACT_PATH".into());
         }
         copy_checked(&source.join(&key), &root.join(&key), &digest, progress)?;
+        if key.ends_with("/project.json") {
+            children.push(key);
+        }
     }
     fs::write(
         root.join("project.json"),
         serde_json::to_vec_pretty(&project)?,
     )?;
+    rewrite_children(root, &project, &mut children, progress)?;
     let sha = checksum(&root.join("project.json"))?;
     fs::write(
         root.join("portable.json"),

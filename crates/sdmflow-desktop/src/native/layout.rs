@@ -75,6 +75,7 @@ pub(super) enum Ink {
     Section,
     Label,
     Note,
+    Warning,
     Path,
     Accent,
     Card,
@@ -126,12 +127,18 @@ impl Plan {
         self.elements.push(Element(r, kind, s.into()))
     }
     fn title(&mut self, name: &str, sub: &str) {
+        self.title_style(name, sub, Ink::Note);
+    }
+    fn title_style(&mut self, name: &str, sub: &str, style: Ink) {
         self.draw(rect(self.x, self.y, self.w, 38), Ink::Title, name);
         self.y += 43;
-        self.note(sub);
+        self.note_style(sub, style);
         self.y += 6;
     }
     fn note(&mut self, text: &str) {
+        self.note_style(text, Ink::Note);
+    }
+    fn note_style(&mut self, text: &str, style: Ink) {
         let lines = (text
             .chars()
             .map(|c| if c.is_ascii() { 8 } else { 15 })
@@ -139,7 +146,7 @@ impl Plan {
             / (self.w - 8)
             + 1)
         .max(1);
-        self.draw(rect(self.x, self.y, self.w, 23 * lines), Ink::Note, text);
+        self.draw(rect(self.x, self.y, self.w, 23 * lines), style, text);
         self.y += 23 * lines + 10;
     }
     fn heading(&mut self, name: &str) {
@@ -425,8 +432,8 @@ impl Plan {
                 self.heading("集成与阈值");
                 self.fields(
                     &[
-                        (17, "集成方法"),
-                        (53, "集成分组"),
+                        (17, "基础集成方法"),
+                        (53, "成员分组"),
                         (18, "二值阈值"),
                         (29, "最低 AUC，可留空"),
                         (75, ""),
@@ -452,14 +459,32 @@ impl Plan {
                 ]);
             }
             Results => {
-                self.title(
+                self.title_style(
                     "结果与报告",
-                    if d.ready {
+                    if d.maxnet_warning && d.selected_group {
+                        "所选集成组 · MAXNET 拟合达到上限，查看报告。"
+                    } else if d.maxnet_warning {
+                        "MAXNET 拟合达到上限，查看报告。"
+                    } else if d.selected_group {
+                        "所选集成组 · 本页仅显示该组的结果。成员、筛选依据和评分口径见该组报告。"
+                    } else if d.ready {
                         "当前任务已完成，可查看输出文件和诊断结果。"
                     } else {
                         "尚无可用结果。完成计算，或打开结果目录中的 project.json。"
                     },
+                    if d.maxnet_warning {
+                        Ink::Warning
+                    } else {
+                        Ink::Note
+                    },
                 );
+                if d.ready && d.ensemble_index {
+                    self.rows(&[(
+                        "独立集成结果",
+                        "按规则查看成员、评分和各组图层",
+                        &[(182, 152)],
+                    )]);
+                }
                 self.actions(&[
                     (49, 106),
                     (50, 148),
@@ -470,8 +495,15 @@ impl Plan {
                 ]);
                 self.rows(&[("结果位置", &d.output, &[(157, 124)])]);
                 if d.ready {
-                    self.heading("运行摘要");
-                    self.note(&d.summary);
+                    if d.ensemble_index
+                        && (d.has_map || !d.metrics.is_empty() || !d.summary.is_empty())
+                    {
+                        self.note("下方为基础集成，按规则筛选的结果见集成结果页。");
+                    }
+                    if !d.summary.is_empty() {
+                        self.heading("运行摘要");
+                        self.note(&d.summary);
+                    }
                     if d.has_map {
                         self.card(264);
                         self.draw(
@@ -480,11 +512,21 @@ impl Plan {
                             "",
                         );
                         self.y += 277;
-                        self.note("适生性预览从浅色到深色表示由低到高，灰色为无数据。点击“查看地图”读取具体像元。");
+                        self.note(if d.frequency_preview {
+                            "所选组为众数频率图。频率反映成员的一致程度，类别评价使用伴随的众数图。"
+                        } else if d.class_preview {
+                            "分类输出包含类别编号。请打开地图查看具体图层与像元值，灰色为无数据。"
+                        } else {
+                            "从浅色到深色表示预测值由低到高，灰色为无数据。点击“查看地图”读取具体像元。"
+                        });
                     }
                     if !d.metrics.is_empty() {
-                        self.heading(if d.batch {
+                        self.heading(if d.selected_group {
+                            "所选集成组 · 评分口径见报告"
+                        } else if d.batch {
                             "集成模型 · 各次有效评分均值"
+                        } else if d.ensemble_index {
+                            "基础集成 · 折外汇总（描述性）"
                         } else {
                             "集成模型 · 折外汇总（描述性）"
                         });
@@ -618,29 +660,56 @@ impl Plan {
             Ensemble => {
                 self.title(
                     "集成成员与筛选",
-                    "误差指标使用上限，BIAS 使用偏离 1 的最大距离，其余分数使用下限。",
+                    "每条规则独立筛选成员并集成。主投影和折外汇总仍使用基础集成方法。",
                 );
-                self.actions(&[(102, 206), (103, 148), (144, 111), (116, 167)]);
+                self.actions(&[(102, 206), (144, 111), (116, 167), (103, 148)]);
+                self.heading(&format!("独立规则　{} / 16", d.rule_count));
+                self.fields(
+                    &[
+                        (174, "筛选指标"),
+                        (177, "独立集成方法"),
+                        (176, "阈值模式"),
+                        (
+                            175,
+                            if d.reference_rule {
+                                "阈值或容差（必填）"
+                            } else {
+                                "阈值（可留空）"
+                            },
+                        ),
+                    ],
+                    2,
+                );
+                self.note(&d.rule_hint);
+                self.actions(&[(178, 117), (180, 142), (181, 117), (183, 142)]);
+                self.fields(&[(179, "已加入的规则 · 选择一项可回填上方设置")], 1);
+                self.note("仅已加入的规则参与计算。修改时移除原规则，再加入新设置。");
+                self.heading("单项筛选");
+                self.note(if d.rule_count>0 {
+                    "独立规则已生效，下方两项暂停使用。清空规则可恢复单项筛选。"
+                } else {
+                    "未添加独立规则时使用单项筛选。误差、FAR 和 POFD 用上限，BIAS 用与 1 的距离，其余用下限。"
+                });
+                self.fields(&[(96, "单项指标"), (98, "绝对阈值（可留空）")], 2);
+                self.heading("共用设置");
+                self.note("“优先验证集”对折模型使用验证分数，对全数据模型使用校准分数。用外部评估集筛选后，该集不再提供独立验证。");
                 self.fields(
                     &[
                         (95, "成员来源"),
-                        (96, "筛选指标"),
                         (97, "评分数据集"),
-                        (98, "筛选阈值"),
-                        (99, "权重衰减"),
+                        (53, "成员分组"),
+                        (99, "权重衰减（可留空）"),
                     ],
-                    3,
+                    2,
                 );
                 self.fields(
                     &[
                         (100, "成员名称，用逗号分隔，留空使用全部"),
-                        (101, "自定义评分 JSON"),
+                        (101, "自定义分数 · 成员名=分数，或填入 JSON 对象"),
                     ],
                     1,
                 );
-                self.note(
-                    "成员按拟合编号匹配，例如 PA1_RUN1_GLM。重组将读入已保存的拟合和指定的环境层。",
-                );
+                self.note("全数据示例 PA1_allRun_GLM=0.85, PA1_allRun_SRE=0.72。折模型使用 PA1_RUN1_GLM，多次重复使用 PA1_CV1_RUN1_GLM。自定义分数按成员编号匹配，不按数据集取值。");
             }
             Report => {
                 self.title(
@@ -872,6 +941,71 @@ mod tests {
         }
     }
     #[test]
+    fn maxnet_warnings_are_visible_above_the_fold_without_replacing_report_controls() {
+        for width in [456, 790, 1190, 1440] {
+            for selected_group in [false, true] {
+                let mut data = Facts {
+                    ready: true,
+                    selected_group,
+                    ensemble_index: !selected_group,
+                    ..Default::default()
+                };
+                let normal = Plan::make(width, 352, Page::Results, None, &data);
+                assert!(!normal.elements.iter().any(|e| matches!(e.1, Ink::Warning)));
+                data.maxnet_warning = true;
+                let page = Plan::make(width, 352, Page::Results, None, &data);
+                let warning = page
+                    .elements
+                    .iter()
+                    .find(|e| matches!(e.1, Ink::Warning))
+                    .unwrap();
+                assert!(warning.2.contains("MAXNET 拟合达到上限，查看报告"));
+                assert!(warning.0.bottom() <= page.bottom);
+                assert!(page.slot(50).is_some());
+                if selected_group {
+                    assert!(page.elements.iter().any(|e| e.2.contains("所选集成组")));
+                } else {
+                    assert!(page.slot(182).unwrap().r.bottom() <= page.bottom);
+                }
+            }
+        }
+    }
+    #[test]
+    fn ensemble_results_describe_the_viewed_product() {
+        let mut data = Facts {
+            ready: true,
+            ensemble_index: true,
+            metrics: vec!["AUCroc  0.7120".into()],
+            summary: "样本 20 条".into(),
+            ..Default::default()
+        };
+        for width in [456, 820, 1160, 1440] {
+            let p = Plan::make(width, 700, Page::Results, None, &data);
+            assert!(p.slot(182).is_some());
+            assert!(p.elements.iter().any(|e| e.2.contains("下方为基础集成")));
+            let compact = Plan::make(width, 352, Page::Results, None, &data);
+            assert!(compact.slot(182).unwrap().r.bottom() <= compact.bottom);
+        }
+        data.summary.clear();
+        data.metrics.clear();
+        let assembly = Plan::make(1440, 900, Page::Results, None, &data);
+        assert!(assembly.slot(182).is_some());
+        assert!(!assembly
+            .elements
+            .iter()
+            .any(|e| e.2.contains("运行摘要") || e.2.contains("折外")));
+        data.ensemble_index = false;
+        data.selected_group = true;
+        data.has_map = true;
+        data.frequency_preview = true;
+        data.metrics.push("ACCURACY  0.78".into());
+        let group = Plan::make(1000, 650, Page::Results, None, &data);
+        assert!(group.slot(182).is_none());
+        assert!(group.elements.iter().any(|e| e.2.contains("所选集成组")));
+        assert!(group.elements.iter().any(|e| e.2.contains("频率图")));
+        assert!(!group.elements.iter().any(|e| e.2.contains("折外")));
+    }
+    #[test]
     fn workspace_actions_are_reachable_at_all_breakpoints() {
         use Page::*;
         for width in [
@@ -900,6 +1034,8 @@ mod tests {
                     for busy in [false, true] {
                         let d = Facts {
                             busy,
+                            ready: !busy,
+                            ensemble_index: !busy,
                             csv: "资料.csv".into(),
                             mask: "mask.tif".into(),
                             evaluation: "外部.csv".into(),
@@ -947,7 +1083,7 @@ mod tests {
                     }
                 }
             }
-            for id in [167, 168, 169, 171, 172, 173] {
+            for id in [167, 168, 169, 171, 172, 173].into_iter().chain(174..=183) {
                 assert!(ids.contains(&id));
             }
             for id in (1..=144).filter(|i| !matches!(i, 105..=109 | 111)) {

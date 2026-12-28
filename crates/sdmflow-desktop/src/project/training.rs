@@ -283,6 +283,9 @@ pub(super) fn build(
             algo.clone(),
             json!({"class_weights":details["class_weights"],"base_settings":settings::snapshot(p,algo),"effective_settings":details["effective_settings"],"dnn_training":details["dnn_training"],"forest":details["forest"],"gbm_selection":details["gbm_selection"],"scaling":details["scaling"],"tuning":tuning,"folds":validation,"out_of_fold":pooled,"calibration":calibration,"evaluation":details["evaluation"],"selection":details["selection"],"training_optima":details["training_optima"]}),
         );
+        if let Some(status) = details.get("convergence") {
+            report.get_mut(algo).unwrap()["convergence"] = status.clone();
+        }
         fits.push(fit);
         oof.push(held);
         full.push(pred);
@@ -340,6 +343,7 @@ pub(super) fn build(
             fits,
             selected,
             reference: None,
+            comparison: None,
             cutoffs,
             weights,
             ranges,
@@ -434,6 +438,7 @@ fn calibrate(
         candidate.parameters.validate()?;
         let mut held = vec![0.; inner.len()];
         let mut failure = None;
+        let mut stops = Vec::new();
         for fold in 1..=k {
             progress.check()?;
             let training = train(&candidate, features, &inner, fold)?;
@@ -472,6 +477,9 @@ fn calibrate(
             };
             match model.and_then(|fit| candidate.postfit(algo, fit, &training)) {
                 Ok(model) => {
+                    if let Some(stat) = convergence::diagnostic(&model) {
+                        stops.push(json!({"fold":fold,"status":stat}));
+                    }
                     for (i, r) in inner.iter().enumerate().filter(|(_, r)| r.fold == fold) {
                         held[i] = model.predict(&r.x);
                     }
@@ -494,7 +502,11 @@ fn calibrate(
             );
             continue;
         };
-        candidates.push(json!({"value":value,"score":score}));
+        let mut candidate_score = json!({"value":value,"score":score});
+        if !stops.is_empty() {
+            candidate_score["convergence"] = json!(stops);
+        }
+        candidates.push(candidate_score);
         let utility = match key {
             "RMSE" | "MSE" | "MAE" | "Max_error" | "FAR" | "POFD" => -score,
             "BIAS" => -(score - 1.).abs(),

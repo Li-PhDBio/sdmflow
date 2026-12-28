@@ -29,11 +29,15 @@ pub(super) fn grouped(
     }
     let folder = root.join("ensembles");
     fs::create_dir(&folder)?;
+    let mut groups = Vec::new();
     for (key, pairs) in assignments {
+        let mut sources = vec![];
+        let mut member_ids = vec![];
         progress.step(format!("组合预测  {key}"))?;
         let mut combined = Bundle {
             version: 1,
             reference: None,
+            comparison: None,
             cutoffs: Vec::new(),
             names: Vec::new(),
             variables: Vec::new(),
@@ -70,6 +74,18 @@ pub(super) fn grouped(
                 }
                 combined.selected.push(combined.fits.len());
                 combined.fits.push(m.fits[idx].clone());
+                let (pa, rep) = directory.split_once("_RUN").ok_or("SDMFLOW_BAD_RUN")?;
+                let id = if p.cv_repetitions > 1 {
+                    format!("{pa}_CV{rep}_allRun_{}", m.names[idx])
+                } else {
+                    format!("{pa}_allRun_{}", m.names[idx])
+                };
+                member_ids.push(id);
+                sources.push(ensemble_review::Source {
+                    dir: root.join(&directory),
+                    algo: m.names[idx].clone(),
+                    fold: 0,
+                });
                 combined.names.push(format!("{directory}_{}", m.names[idx]));
                 combined
                     .cutoffs
@@ -87,21 +103,41 @@ pub(super) fn grouped(
                 dest.join("excluded.json"),
                 b"{\"reason\":\"no_selected_model\"}",
             )?;
+            fs::write(
+                dest.join("members.json"),
+                serde_json::to_vec_pretty(
+                    &json!({"active":false,"group":key,"members":[],"reason":"no_member"}),
+                )?,
+            )?;
+            groups.push(json!({"rule":0,"group":key,"path":key,"metric":p.keys().0,"method":p.ensemble,"member_count":0,"active":false,"reason":"no_member"}));
             continue;
         }
         fs::write(
             dest.join("members.json"),
             serde_json::to_vec_pretty(
-                &json!({"group":key,"members":combined.names,"weights":combined.weights,"basis":"full_refits"}),
+                &json!({"group":key,"members":combined.names,"weights":combined.weights,"basis":"full_refits","active":true,"method":p.ensemble,"member_ids":member_ids,"metric":p.keys().0}),
             )?,
         )?;
+        archive::write_model(&dest, p, &combined, "ensemble")?;
         let base = dest.join("current");
         project(p, &combined, &p.layers, &base, None, progress)?;
         for (name, set) in &p.scenarios {
             project(p, &combined, set, &dest.join(name), Some(&base), progress)?;
         }
+        let scores = ensemble_review::write(&dest, p, &combined, &sources, progress)?;
+        let primary = if table::csv(&p.layers) || p.layers.is_empty() {
+            "predictions.csv"
+        } else if p.ensemble == "EMfreq" {
+            "frequency.tif"
+        } else if p.binary() {
+            "probability.tif"
+        } else {
+            "prediction.tif"
+        };
+        groups.push(json!({"rule":0,"group":key,"path":key,"metric":p.keys().0,"method":p.ensemble,"member_count":combined.fits.len(),"primary":primary,"active":true,"scores":scores}));
+        archive::seal(&dest, "audit.json", progress)?;
     }
-    Ok(())
+    ensemble_review::index(&folder, &groups)
 }
 
 pub(super) fn independent(

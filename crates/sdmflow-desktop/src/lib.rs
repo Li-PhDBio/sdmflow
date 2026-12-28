@@ -1,6 +1,7 @@
 pub mod atlas;
 mod crs;
 pub mod example;
+mod gdal_scale;
 pub mod maxent_runner;
 pub mod project;
 use sdmflow_engine::{
@@ -81,6 +82,7 @@ struct Layer {
     decoder: Decoder<BufReader<File>>,
     grid: Grid,
     nodata: Option<f64>,
+    transform: gdal_scale::Transform,
     chunk: (u32, u32),
     band_y: Option<u32>,
     buffer: Vec<f64>,
@@ -193,6 +195,12 @@ impl Layer {
         } else {
             None
         };
+        let metadata = if d.find_tag(Tag::Unknown(42112))?.is_some() {
+            Some(d.get_tag_ascii_string(Tag::Unknown(42112))?)
+        } else {
+            None
+        };
+        let transform = gdal_scale::Transform::read(path, metadata.as_deref())?;
         let chunk = d.chunk_dimensions();
         if chunk.0 == 0 || chunk.1 == 0 || width as u64 * chunk.1.min(height) as u64 > 4_194_304 {
             return Err("栅格分块过大，请先切分为较小的条带或瓦片".into());
@@ -203,6 +211,7 @@ impl Layer {
             decoder: d,
             grid,
             nodata,
+            transform,
             chunk,
             band_y: None,
             buffer: Vec::new(),
@@ -303,7 +312,7 @@ impl Layer {
                                 + (col * cw) as usize
                                 + i % nw as usize;
                             let f = v as f64;
-                            self.buffer[x] = if Some(f) == $nd { f64::NAN } else { f };
+                            self.buffer[x] = self.transform.value(f, $nd)?;
                         }
                     }};
                 }

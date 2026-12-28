@@ -87,7 +87,7 @@ fn main() {
                 std::process::exit(2)
             };
             let paths = args.map(PathBuf::from).collect::<Vec<_>>();
-            let project = sdmflow_desktop::project::Project::load(settings.as_ref());
+            let project = sdmflow_desktop::project::Project::load_assembly(settings.as_ref());
             if let Err(e) = project.and_then(|p| {
                 sdmflow_desktop::project::reassemble(
                     source.as_ref(),
@@ -169,11 +169,13 @@ fn main() {
 mod native {
     mod controls;
     mod desk;
+    mod ensemble;
     mod layout;
     mod maps;
     mod overlay;
     mod protocol;
     mod render;
+    mod scenario;
     use sdmflow_desktop::Summary;
     use std::{
         cell::RefCell,
@@ -199,6 +201,7 @@ mod native {
     #[derive(Default)]
     struct Screen {
         ui: desk::Ui,
+        editor: ensemble::Editor,
         blank_form: Vec<u8>,
         locate: Option<std::sync::mpsc::Receiver<LocateRequest>>,
         form: Project,
@@ -364,7 +367,7 @@ mod native {
         ("EMmedian", "中位数"),
         ("EMca", "投票比例"),
         ("EMmode", "类别众数"),
-        ("EMfreq", "众数频率"),
+        ("EMfreq", "众数频率（附众数图）"),
     ];
 
     unsafe fn choose(hwnd: HWND, id: usize) -> Vec<PathBuf> {
@@ -472,6 +475,7 @@ mod native {
         });
         SendMessageW(GetDlgItem(hwnd, 117), CB_SETCURSEL, 0, 0);
         protocol::select(hwnd, 117);
+        ensemble::load(hwnd, p);
         sync_scores(
             hwnd,
             &p.response,
@@ -492,7 +496,6 @@ mod native {
             (15, PA, &p.pseudo_absence),
             (55, FORMULA, &p.formula),
             (57, FIXED, &p.curve_fixed),
-            (17, ENS, &p.ensemble),
             (53, GROUP, &p.em_by),
         ] {
             let selected = opts.iter().position(|s| s.0 == v).unwrap_or(usize::MAX);
@@ -695,7 +698,7 @@ mod native {
         p.cv = param(12, CV)?;
         p.weights = param(14, WEIGHT)?;
         p.pseudo_absence = param(15, PA)?;
-        p.ensemble = param(17, ENS)?;
+        p.ensemble = param(17, &ensemble::methods(&p.response))?;
         p.em_by = param(53, GROUP)?;
         let err = "参数含无效数字，请检查折数、阈值和采样设置";
         p.tree.cta_xval = text(112).parse().map_err(|_| err)?;
@@ -761,13 +764,19 @@ mod native {
         p.surface_points = text(115).parse().map_err(|_| err)?;
         p.member_source = param(95, SOURCES)?;
         p.selection_dataset = param(97, SUBSETS)?;
-        let score = param(96, &metric_options(&p.response, true))?;
-        p.selection_metric = (score != "auto").then_some(score);
-        p.score_threshold = if text(98).is_empty() {
-            None
+        p.ensemble_rules = APP.with(|a| a.borrow().editor.rules.clone());
+        if p.ensemble_rules.is_empty() {
+            let score = param(96, &metric_options(&p.response, true))?;
+            p.selection_metric = (score != "auto").then_some(score);
+            p.score_threshold = if text(98).is_empty() {
+                None
+            } else {
+                Some(text(98).parse().map_err(|_| err)?)
+            };
         } else {
-            Some(text(98).parse().map_err(|_| err)?)
-        };
+            p.selection_metric = None;
+            p.score_threshold = None;
+        }
         p.weight_decay = if text(99).is_empty() {
             None
         } else {
@@ -779,11 +788,7 @@ mod native {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .collect();
-        p.user_scores = if text(101).is_empty() {
-            Default::default()
-        } else {
-            serde_json::from_str(&text(101)).map_err(|e| format!("自定义分数格式错误 {e}"))?
-        };
+        p.user_scores = ensemble::parse_scores(&text(101))?;
         p.folds = text(13).parse().map_err(|_| err)?;
         p.background = text(16).parse().map_err(|_| err)?;
         p.cutoff = text(18).parse().map_err(|_| err)?;
@@ -913,6 +918,9 @@ mod native {
         if id == 172 || id == 173 {
             return open_example(hwnd, id == 173);
         }
+        if matches!(id, 178 | 180 | 181 | 183) {
+            return ensemble::edit(hwnd, id);
+        }
         if matches!(id, 54 | 76 | 94 | 116 | 121 | 127 | 150..=162 | 165..=169 | 171) {
             return desk::action(hwnd, id);
         }
@@ -950,7 +958,7 @@ mod native {
             let idx = SendMessageW(GetDlgItem(hwnd, 11), CB_GETCURSEL, 0, 0) as usize;
             let (kind, title) = RESPONSE.get(idx).ok_or("请选择响应类型")?;
             let mut info = String::from(
-                "指标目标与集成筛选阈值分别设置。BIAS 的筛选值是允许偏离 1 的最大距离。\n\n",
+                "绝对阈值包含边界。BIAS 按与 1 的距离筛选，误差、FAR、POFD 用上限，其余用下限。\n参考规则不含边界。RMSE、MSE、MAE、Max_error 使用组内最优值加容差，其余须大于阈值。\n\n",
             );
             for m in sdmflow_engine::analysis::metrics(kind)? {
                 info.push_str(&format!(
@@ -967,6 +975,7 @@ mod native {
             return Ok(());
         }
         if id == 103 {
+            ensemble::reset(hwnd);
             for ctrl in 95..=97 {
                 SendMessageW(GetDlgItem(hwnd, ctrl), CB_SETCURSEL, 0, 0);
             }
@@ -1177,12 +1186,18 @@ mod native {
             }
             return Ok(());
         }
-        if matches!(id, 49 | 50 | 164) {
+        if matches!(id, 49 | 50 | 164 | 182) {
             let Some(mut path) = APP.with(|a| a.borrow().output.clone()) else {
                 return Err("尚无结果".into());
             };
             if id == 164 {
                 path.push("statistics.html");
+            }
+            if id == 182 {
+                path.push("ensembles/index.html");
+                if !path.is_file() || !APP.with(|a| a.borrow().result.is_some()) {
+                    return Err("尚无可用的集成结果页。".into());
+                }
             }
             if id == 50 {
                 if !path.join("report.html").is_file() && path.join("runs.json").is_file() {
@@ -1481,6 +1496,15 @@ mod native {
                     .to_string()
             });
             info(format!("工程已保存至 {}", files[0].display()));
+        } else if id == 8 {
+            let key = APP.with(|a| scenario::next_name(&a.borrow().form.scenarios, &files))?;
+            APP.with(|a| {
+                let mut s = a.borrow_mut();
+                s.status = format!("已添加投影情景“{key}”。");
+                s.form.scenarios.insert(key, files);
+                s.result = None;
+                s.output = None;
+            });
         } else {
             APP.with(|a| {
                 let mut s = a.borrow_mut();
@@ -1505,26 +1529,6 @@ mod native {
                         s.form.scenarios.clear()
                     }
                     6 => s.form.mask = files.pop(),
-                    8 => {
-                        let prefix = files[0]
-                            .parent()
-                            .and_then(|d| d.file_name())
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .to_string();
-                        let key = if !prefix.is_empty()
-                            && prefix
-                                .chars()
-                                .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
-                            && prefix.to_lowercase() != "current"
-                        {
-                            prefix
-                        } else {
-                            format!("scenario_{}", s.form.scenarios.len() + 1)
-                        };
-                        s.status = format!("情景  {key}");
-                        s.form.scenarios.insert(key, files);
-                    }
                     _ => {}
                 }
             })
@@ -1579,12 +1583,16 @@ mod native {
             s.result.is_some() && s.output.is_some()
         });
         let idx = SendMessageW(GetDlgItem(hwnd, 11), CB_GETCURSEL, 0, 0) as usize;
-        for id in (1..=169).chain([171, 172, 173]) {
+        let (count, undo) = APP.with(|a| {
+            let s = a.borrow();
+            (s.editor.rules.len(), s.editor.can_undo())
+        });
+        for id in (1..=169).chain(171..=183) {
             let c = GetDlgItem(hwnd, id);
             if !c.is_null() {
                 EnableWindow(
                     c,
-                    if matches!(id, 49 | 50 | 104 | 164) {
+                    if matches!(id, 49 | 50 | 104 | 164 | 182) {
                         (ready
                             && !busy
                             && APP.with(|a| {
@@ -1598,6 +1606,7 @@ mod native {
                                             || path.join("runs.json").is_file()
                                     }
                                     164 => path.join("statistics.html").is_file(),
+                                    182 => path.join("ensembles/index.html").is_file(),
                                     104 => {
                                         s.result.as_ref().is_some_and(|r| r.width != 0)
                                             || path.join("ensembles").is_dir()
@@ -1605,6 +1614,14 @@ mod native {
                                     _ => true,
                                 }
                             })) as i32
+                    } else if matches!(id, 96 | 98) {
+                        (!busy && count == 0) as i32
+                    } else if matches!(id, 179..=181) {
+                        (!busy && count > 0) as i32
+                    } else if id == 183 {
+                        (!busy && undo) as i32
+                    } else if id == 178 {
+                        (!busy && count < 16) as i32
                     } else if id == 141 {
                         let legacy = SendMessageW(c, BM_GETCHECK, 0, 0) == 1;
                         SetWindowTextW(
@@ -1690,6 +1707,17 @@ mod native {
             WM_COMMAND if w >> 16 == EN_CHANGE as usize && w & 65535 == 118 => protocol::edit(hwnd),
             WM_COMMAND if w >> 16 == CBN_SELCHANGE as usize && w & 65535 == 105 => apply(hwnd, 105),
             WM_COMMAND
+                if w >> 16 == CBN_SELCHANGE as usize
+                    && matches!(w & 65535, 174 | 176 | 177 | 179) =>
+            {
+                if !APP.with(|a| a.borrow().task.is_some()) {
+                    if w & 65535 == 179 {
+                        ensemble::select_rule(hwnd);
+                    }
+                    desk::reflow(hwnd);
+                }
+            }
+            WM_COMMAND
                 if (w >> 16 == EN_CHANGE as usize
                     || w >> 16 == CBN_SELCHANGE as usize
                     || w >> 16 == 0)
@@ -1704,9 +1732,12 @@ mod native {
                 }
             }
             WM_COMMAND if w >> 16 == CBN_SELCHANGE as usize && w & 65535 == 11 => {
-                invalidate_results(hwnd);
                 let idx = SendMessageW(GetDlgItem(hwnd, 11), CB_GETCURSEL, 0, 0) as usize;
                 if let Some((response, _)) = RESPONSE.get(idx) {
+                    if !ensemble::change_response(hwnd, response) {
+                        return 0;
+                    }
+                    invalidate_results(hwnd);
                     sync_scores(hwnd, response, None, None);
                     SetWindowTextW(GetDlgItem(hwnd, 98), wide("").as_ptr());
                 }
@@ -1729,12 +1760,6 @@ mod native {
                     GetDlgItem(hwnd, 14),
                     CB_SETCURSEL,
                     if binary { 0 } else { 1 },
-                    0,
-                );
-                SendMessageW(
-                    GetDlgItem(hwnd, 17),
-                    CB_SETCURSEL,
-                    if factor { 4 } else { 0 },
                     0,
                 );
                 SendMessageW(GetDlgItem(hwnd, 15), CB_SETCURSEL, 0, 0);
@@ -1998,6 +2023,10 @@ mod native {
             let original = read_form(hwnd).unwrap();
             assert_eq!(original.alignment, "strict");
             assert_eq!(original.member_source, "full");
+            #[cfg(test)]
+            ensemble::exercise_window(hwnd, &original);
+            #[cfg(test)]
+            scenario::exercise_window(hwnd, &original);
             let mut chosen = original.clone();
             chosen.selection_metric = Some("TSS".into());
             chosen.tuning_metric = Some("FAR".into());

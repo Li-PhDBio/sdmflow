@@ -86,6 +86,7 @@ pub fn prepare(p: &Project, out: &Path, progress: &Progress) -> Result<Preparati
     p.validate_for(true)?;
     let species = splits::check_input(p)?;
     let mut plan = p.clone();
+    portable::absolute_inputs(&mut plan)?;
     plan.cv_repetitions = splits::count(&plan)?;
     background::resolve(&mut plan);
     plan.validate_for(true)?;

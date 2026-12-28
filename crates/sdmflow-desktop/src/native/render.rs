@@ -520,6 +520,7 @@ unsafe fn scene(dc: HDC, s: &Screen) {
                     0,
                 ),
                 Ink::Note => tx(dc, r, title, 14, false, MUTED, DT_WORDBREAK),
+                Ink::Warning => tx(dc, r, title, 14, true, 0x2c35ad, DT_WORDBREAK),
                 Ink::Rule => fill(dc, r, STROKE),
                 Ink::Card => round(dc, r, 13, PAPER, STROKE),
                 Ink::Hero => hero(dc, r),
@@ -640,8 +641,8 @@ pub(super) unsafe fn button(hwnd: HWND, param: LPARAM) -> LRESULT {
         let selected = nav && u.page.tab() == (id - 150) as usize
             || id == 159 && !u.facts.table
             || id == 160 && u.facts.table;
-        let primary = matches!(id, 3 | 156 | 133 | 102 | 172);
-        let accent = matches!(id, 1 | 2 | 8 | 51 | 162 | 164 | 157 | 171);
+        let primary = matches!(id, 3 | 156 | 133 | 178 | 172);
+        let accent = matches!(id, 1 | 2 | 8 | 51 | 102 | 162 | 164 | 157 | 171 | 182);
         let bg = if rail {
             RAIL
         } else if (fixed && s.atlas.is_none())
@@ -758,7 +759,7 @@ pub(super) unsafe fn button(hwnd: HWND, param: LPARAM) -> LRESULT {
 
 // 保留系统的选择、键盘和辅助技术接口，只接管折叠状态和复选框外观。
 pub(super) unsafe fn skin(hwnd: HWND) {
-    for id in 1..=144 {
+    for id in 1..=183 {
         if desk::combo(id) || matches!(id, 24 | 30..=43 | 47 | 58 | 75 | 122 | 125 | 128 | 141) {
             windows_sys::Win32::UI::Shell::SetWindowSubclass(
                 GetDlgItem(hwnd, id),

@@ -22,6 +22,14 @@ pub(super) struct Facts {
     pub summary: String,
     pub metrics: Vec<String>,
     pub batch: bool,
+    pub rule_count: usize,
+    pub rule_hint: String,
+    pub reference_rule: bool,
+    pub ensemble_index: bool,
+    pub selected_group: bool,
+    pub maxnet_warning: bool,
+    pub frequency_preview: bool,
+    pub class_preview: bool,
     pub filled: usize,
     pub table: bool,
     pub cito: bool,
@@ -194,6 +202,14 @@ unsafe fn collect(hwnd: HWND, s: &Screen) -> Facts {
             .unwrap_or_else(|| "自动使用输入网格".into()),
         busy: s.task.is_some(),
         ready: s.result.is_some() && s.output.is_some(),
+        rule_count: s.editor.rules.len(),
+        rule_hint: if s.ui.page == Page::Ensemble {
+            ensemble::hint(hwnd, &s.editor)
+        } else {
+            String::new()
+        },
+        reference_rule: SendMessageW(GetDlgItem(hwnd, 176), CB_GETCURSEL, 0, 0) == 1,
+        ensemble_index: IsWindowEnabled(GetDlgItem(hwnd, 182)) != 0,
         table: !p.table_columns.is_empty(),
         filled: p.odmap.len(),
         nvars: p.layers.len() + p.table_columns.len(),
@@ -261,7 +277,19 @@ unsafe fn collect(hwnd: HWND, s: &Screen) -> Facts {
     if let Some(r) = &s.result {
         d.has_map =
             r.width > 0 && r.height > 0 && r.width.checked_mul(r.height) == Some(r.preview.len());
-        d.summary = if r.presences + r.background == 0 {
+        d.selected_group = s
+            .output
+            .as_ref()
+            .is_some_and(|p| p.join("members.json").is_file());
+        d.maxnet_warning = s
+            .output
+            .as_ref()
+            .is_some_and(|p| p.join("convergence_warnings.csv").is_file());
+        d.class_preview = matches!(p.response.as_str(), "ordinal" | "multiclass");
+        d.frequency_preview = d.selected_group && d.class_preview && p.ensemble == "EMfreq";
+        d.summary = if d.selected_group || (d.ensemble_index && r.presences + r.background == 0) {
+            String::new()
+        } else if r.presences + r.background == 0 {
             "投影或重组已经完成。请在结果目录中查看输出。".into()
         } else if SendMessageW(GetDlgItem(hwnd, 11), CB_GETCURSEL, 0, 0) < 2 {
             format!(
@@ -624,7 +652,7 @@ pub(super) fn combo(id: i32) -> bool {
     matches!(
         id,
         11 | 12 | 14 | 15 | 17 | 53 | 55 | 57 | 89 | 90 | 93 | 95
-            ..=97 | 105 | 113 | 117 | 123 | 142 | 143
+            ..=97 | 105 | 113 | 117 | 123 | 142 | 143 | 174 | 176 | 177 | 179
     )
 }
 fn active() -> bool {
@@ -704,7 +732,7 @@ pub(super) unsafe fn reflow(hwnd: HWND) {
     if text(hwnd, 156) != next {
         SetWindowTextW(GetDlgItem(hwnd, 156), wide(next).as_ptr());
     }
-    for id in 1..=173 {
+    for id in 1..=183 {
         let c = GetDlgItem(hwnd, id);
         if c.is_null() {
             continue;
@@ -722,7 +750,12 @@ pub(super) unsafe fn reflow(hwnd: HWND) {
             }
             if combo(id) {
                 SendMessageW(c, CB_SETITEMHEIGHT, usize::MAX, px(24, font_dpi) as isize);
-                SendMessageW(c, CB_SETDROPPEDWIDTH, px(255, font_dpi) as usize, 0);
+                let drop_width = match id {
+                    179 => 444,
+                    90 | 96 | 174 | 177 => 345,
+                    _ => 255,
+                };
+                SendMessageW(c, CB_SETDROPPEDWIDTH, px(drop_width, font_dpi) as usize, 0);
             }
         }
         let slot = controls.iter().find(|t| t.id == id);

@@ -870,3 +870,67 @@ fn assembly_digests_follow_the_sorted_projection_layers() {
     .is_err());
     assert!(!root.join("wrong").exists());
 }
+
+#[test]
+fn packed_geo_tiff_is_scaled_before_prediction_and_resampling() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let base = root.join("x.tif");
+    let next = root.join("packed/x.tif");
+    fs::create_dir(root.join("packed")).unwrap();
+    let raw = (0..16)
+        .map(|i| if i == 15 { -9999. } else { i as f32 })
+        .collect::<Vec<_>>();
+    layer(&base, 100., &raw);
+    let pack = |xml: &str| {
+        let mut e = TiffEncoder::new(File::create(&next).unwrap()).unwrap();
+        let mut img = e.new_image::<Gray32Float>(4, 4).unwrap();
+        let d = img.encoder();
+        d.write_tag(Tag::ModelPixelScaleTag, &[1., 1., 0.][..])
+            .unwrap();
+        d.write_tag(Tag::ModelTiepointTag, &[0., 0., 0., 100., 4., 0.][..])
+            .unwrap();
+        d.write_tag(
+            Tag::GeoKeyDirectoryTag,
+            &[
+                1u16, 1, 0, 3, 1024, 0, 1, 2, 1025, 0, 1, 1, 2048, 0, 1, 4326,
+            ][..],
+        )
+        .unwrap();
+        d.write_tag(Tag::GdalNodata, "-9999").unwrap();
+        d.write_tag(Tag::Unknown(42112), xml).unwrap();
+        img.write_data(
+            &raw.iter()
+                .map(|v| if *v == -9999. { *v } else { (v + 4.) * 2. })
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+    };
+    pack(
+        r#"<GDALMetadata><Item name="SCALE" sample="0" role="scale">5e-1</Item><Item role="offset" sample="0" name="OFFSET">-4</Item></GDALMetadata>"#,
+    );
+    let obs = root.join("records.csv");
+    let mut text = String::from("species,longitude,latitude,response,fold\n");
+    for i in 0..15 {
+        text += &format!(
+            "S,{},{},{},{}\n",
+            100.5 + (i % 4) as f64,
+            3.5 - (i / 4) as f64,
+            usize::from(i > 6),
+            i % 3 + 1
+        );
+    }
+    fs::write(&obs, text).unwrap();
+    let p:sdmflow_desktop::project::Project=serde_json::from_value(serde_json::json!({
+        "observations":obs,"layers":[base],"scenarios":{"same":[next]},"cv":"user","response":"binary","models":["GLM"],"weights":"uniform","importance_reps":0
+    })).unwrap();
+    let out = root.join("model");
+    sdmflow_desktop::project::execute(&p, &out).unwrap();
+    assert_eq!(
+        fs::read(out.join("current/probability.tif")).unwrap(),
+        fs::read(out.join("same/probability.tif")).unwrap()
+    );
+    pack(r#"<GDALMetadata><Item name="SCALE" role="scale">NaN</Item></GDALMetadata>"#);
+    assert!(sdmflow_desktop::project::execute(&p, &root.join("invalid")).is_err());
+    assert!(!root.join("invalid").exists());
+}

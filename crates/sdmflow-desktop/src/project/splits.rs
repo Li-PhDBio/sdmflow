@@ -45,7 +45,11 @@ pub(super) fn check_input(p: &Project) -> Result<String> {
                 | "折号"
                 | "weight"
                 | "权重"
-        ) || col.starts_with("_alldata_run")
+        ) || p
+            .calibration_column
+            .as_ref()
+            .is_some_and(|s| s.eq_ignore_ascii_case(name))
+            || col.starts_with("_alldata_run")
             || col.starts_with("_pa")
             || ["pa", "fold"].iter().any(|prefix| {
                 col.strip_prefix(prefix)
