@@ -334,6 +334,7 @@ fn one(
         let mut counted = HashSet::new();
         let mut pool: Option<Pool> = None;
         let mut bundle = Bundle {
+            classes: 0,
             version: 1,
             variables: vec![],
             fits: vec![],
@@ -409,6 +410,7 @@ fn one(
                 return Err("SDMFLOW_BAD_MEMBER".into());
             }
             if bundle.variables.is_empty() {
+                bundle.classes = b.classes;
                 bundle.variables = b.variables.clone();
                 bundle.ranges = b.ranges.clone()
             } else if bundle.variables != b.variables {
@@ -546,19 +548,9 @@ fn one(
             stored.score_threshold = None;
         }
         archive::write_model(&path, &stored, &bundle, "ensemble")?;
-        let current = path.join("current");
-        project(p, &bundle, &p.layers, &current, None, progress)?;
-        for (name, paths) in &p.scenarios {
-            project(
-                p,
-                &bundle,
-                paths,
-                &path.join(name),
-                Some(&current),
-                progress,
-            )?;
-        }
+        projection::render_training(p, &bundle, &path, progress)?;
         let review = ensemble_review::write(&path, p, &bundle, &sources, progress)?;
+        projection::finish_training(p, &bundle, &path, Some(&sources), progress)?;
         entry["scores"] = review;
         results.push(entry);
         archive::seal(&path, "audit.json", progress)?;

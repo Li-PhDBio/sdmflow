@@ -337,6 +337,7 @@ pub(super) fn build(
         execution,
         members,
         bundle: Bundle {
+            classes: if p.factor() { classes } else { 0 },
             version: 1,
             variables: features.to_vec(),
             names: p.models.clone(),

@@ -74,6 +74,26 @@ pub(super) unsafe fn create(hwnd: HWND, module: HINSTANCE) {
         (181, "清空规则"),
         (182, "查看集成结果"),
         (183, "撤销规则操作"),
+        (184, "二值与过滤"),
+        (185, "变化配对"),
+        (186, "已有模型批量投影"),
+        (187, "查看投影结果"),
+        (188, "清空二值指标"),
+        (189, "清空过滤指标"),
+        (192, "交换方向"),
+        (193, "加入配对"),
+        (195, "移除配对"),
+        (196, "恢复自动比较"),
+        (197, "选择当前输入"),
+        (198, "清除当前输入"),
+        (236, "选择结果目录"),
+        (238, "加入成员"),
+        (240, "移除成员"),
+        (241, "恢复自动选择"),
+        (243, "添加预测栈"),
+        (245, "移除预测栈"),
+        (246, "清空预测栈"),
+        (247, "开始批量投影"),
     ] {
         let style = if matches!(id, 24 | 47 | 58 | 75 | 122 | 125 | 128 | 141) {
             BS_AUTOCHECKBOX
@@ -84,6 +104,19 @@ pub(super) unsafe fn create(hwnd: HWND, module: HINSTANCE) {
     }
     for (i, name) in MODELS.iter().enumerate() {
         create(30 + i as i32, "BUTTON", name, BS_AUTOCHECKBOX as u32);
+    }
+    for first in [200, 220] {
+        for (offset, metric) in sdmflow_desktop::project::PROJECTION_METRICS
+            .iter()
+            .enumerate()
+        {
+            create(
+                first + offset as i32,
+                "BUTTON",
+                metric,
+                BS_AUTOCHECKBOX as u32,
+            );
+        }
     }
     for (id, options) in [
         (11, RESPONSE),
@@ -110,6 +143,12 @@ pub(super) unsafe fn create(hwnd: HWND, module: HINSTANCE) {
         (176, ensemble::MODES),
         (177, &[]),
         (179, &[]),
+        (190, &[]),
+        (191, &[]),
+        (194, &[]),
+        (237, &[]),
+        (239, &[]),
+        (244, &[]),
     ] {
         let c = create(id, "COMBOBOX", "", CBS_DROPDOWNLIST as u32 | WS_VSCROLL);
         for (_, title) in options {
@@ -126,7 +165,7 @@ pub(super) unsafe fn create(hwnd: HWND, module: HINSTANCE) {
             }
         }
     }
-    for id in (1..=144).chain([175]) {
+    for id in (1..=144).chain([175, 242]) {
         if !is_edit(id) {
             continue;
         }
@@ -141,6 +180,7 @@ pub(super) unsafe fn create(hwnd: HWND, module: HINSTANCE) {
             118 => 8192,
             129 | 130 | 132 | 135 => 2048,
             59 | 91 => 1024,
+            242 => 96,
             _ => 48,
         };
         SendMessageW(c, EM_SETLIMITTEXT, max, 0);
@@ -157,5 +197,5 @@ pub(super) unsafe fn create(hwnd: HWND, module: HINSTANCE) {
     update(hwnd)
 }
 pub(super) fn is_edit(id: i32) -> bool {
-    matches!(id,13|16|18..=23|25..=29|44..=46|56|59..=74|77..=88|91|98..=101|112|114|115|118|124|129..=132|135|163|175)
+    matches!(id,13|16|18..=23|25..=29|44..=46|56|59..=74|77..=88|91|98..=101|112|114|115|118|124|129..=132|135|163|175|242)
 }

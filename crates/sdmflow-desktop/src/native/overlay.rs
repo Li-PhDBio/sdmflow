@@ -540,7 +540,7 @@ unsafe extern "system" fn proc(
     v
 }
 pub(super) unsafe fn install(hwnd: HWND) {
-    for id in 1..=183 {
+    for id in 1..=projection::LAST {
         let c = GetDlgItem(hwnd, id);
         if c.is_null() {
             continue;

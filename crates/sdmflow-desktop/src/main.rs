@@ -102,6 +102,36 @@ fn main() {
             }
             return;
         }
+        if flag == "--project-batch" || flag == "--projection-catalog" {
+            use sdmflow_desktop::project::{project_batch, projection_catalog, Project};
+            let (Some(root), Some(second)) = (args.next(), args.next()) else {
+                std::process::exit(2)
+            };
+            let run = || -> Result<(), Box<dyn std::error::Error>> {
+                if flag == "--projection-catalog" {
+                    if args.next().is_some() {
+                        return Err("SDMFLOW_ARGUMENTS".into());
+                    }
+                    let ids = projection_catalog(root.as_ref())?;
+                    use std::io::Write;
+                    std::fs::File::create_new(second)?
+                        .write_all(&serde_json::to_vec_pretty(&ids)?)?;
+                } else {
+                    let out = args.next().ok_or("SDMFLOW_OUTPUT_PATH")?;
+                    if args.next().is_some() {
+                        return Err("SDMFLOW_ARGUMENTS".into());
+                    }
+                    let p = Project::load_projection(second.as_ref())?;
+                    project_batch(root.as_ref(), &p, out.as_ref(), &Default::default())?;
+                }
+                Ok(())
+            };
+            if let Err(e) = run() {
+                eprintln!("{e}");
+                std::process::exit(1)
+            }
+            return;
+        }
         if flag == "--forecast" {
             let (Some(file), Some(out)) = (args.next(), args.next()) else {
                 std::process::exit(2)
@@ -173,6 +203,7 @@ mod native {
     mod layout;
     mod maps;
     mod overlay;
+    mod projection;
     mod protocol;
     mod render;
     mod scenario;
@@ -202,6 +233,7 @@ mod native {
     struct Screen {
         ui: desk::Ui,
         editor: ensemble::Editor,
+        projection: projection::Session,
         blank_form: Vec<u8>,
         locate: Option<std::sync::mpsc::Receiver<LocateRequest>>,
         form: Project,
@@ -375,8 +407,16 @@ mod native {
     }
     unsafe fn choose_named(hwnd: HWND, id: usize, original: Option<&Path>) -> Vec<PathBuf> {
         let mut buf = vec![0u16; 65536];
-        let multi = matches!(id, 2 | 8 | 140);
+        let multi = matches!(id, 2 | 8 | 140 | 197 | 243);
         let (pattern, caption) = match id {
+            197 => (
+                "环境变量\0*.tif;*.tiff;*.csv\0",
+                "选择当前环境变量图层，或一个包含预测变量的 CSV",
+            ),
+            243 => (
+                "已有预测\0*.tif;*.tiff;*.csv\0",
+                "选择同一情景的模型预测栅格（如 GLM.tif、SRE.tif），或一个模型列 CSV",
+            ),
             167 => (
                 "评分文件\0metrics.json\0JSON\0*.json\0",
                 "载入单次建模结果中的 metrics.json",
@@ -476,6 +516,7 @@ mod native {
         SendMessageW(GetDlgItem(hwnd, 117), CB_SETCURSEL, 0, 0);
         protocol::select(hwnd, 117);
         ensemble::load(hwnd, p);
+        projection::load(hwnd, p);
         sync_scores(
             hwnd,
             &p.response,
@@ -921,6 +962,12 @@ mod native {
         if matches!(id, 178 | 180 | 181 | 183) {
             return ensemble::edit(hwnd, id);
         }
+        if matches!(id, 184..=186) {
+            return desk::action(hwnd, id);
+        }
+        if matches!(id,188|189|192|193|195..=198|200..=215|220..=236|238|240|241|243|245..=247) {
+            return projection::action(hwnd, id as i32);
+        }
         if matches!(id, 54 | 76 | 94 | 116 | 121 | 127 | 150..=162 | 165..=169 | 171) {
             return desk::action(hwnd, id);
         }
@@ -1186,7 +1233,7 @@ mod native {
             }
             return Ok(());
         }
-        if matches!(id, 49 | 50 | 164 | 182) {
+        if matches!(id, 49 | 50 | 164 | 182 | 187) {
             let Some(mut path) = APP.with(|a| a.borrow().output.clone()) else {
                 return Err("尚无结果".into());
             };
@@ -1197,6 +1244,12 @@ mod native {
                 path.push("ensembles/index.html");
                 if !path.is_file() || !APP.with(|a| a.borrow().result.is_some()) {
                     return Err("尚无可用的集成结果页。".into());
+                }
+            }
+            if id == 187 {
+                path.push("projection/index.html");
+                if !path.is_file() || !APP.with(|a| a.borrow().result.is_some()) {
+                    return Err("尚无可用的投影结果页。".into());
                 }
             }
             if id == 50 {
@@ -1264,7 +1317,8 @@ mod native {
                 } else if id == 7 {
                     s.form.mask = None
                 } else {
-                    s.form.scenarios.clear()
+                    s.form.scenarios.clear();
+                    projection::prune(&mut s);
                 }
             })
         } else if id == 3 || id == 133 {
@@ -1312,7 +1366,7 @@ mod native {
         }
         Ok(())
     }
-    unsafe fn choose_example_parent(hwnd: HWND) -> Result<Option<PathBuf>, String> {
+    unsafe fn choose_folder(hwnd: HWND, prompt: &str) -> Result<Option<PathBuf>, String> {
         use windows_sys::Win32::{
             System::Com::{
                 CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
@@ -1322,7 +1376,7 @@ mod native {
                 BIF_RETURNONLYFSDIRS, BROWSEINFOW, GPFIDL_DEFAULT,
             },
         };
-        let title = wide("选择保存示例的文件夹，程序会在里面另建一个独立目录。");
+        let title = wide(prompt);
         let mut name = [0u16; 260];
         let browse = BROWSEINFOW {
             hwndOwner: hwnd,
@@ -1332,7 +1386,7 @@ mod native {
             ..Default::default()
         };
         if CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) < 0 {
-            return Err("无法打开目录选择器。可在命令行使用 --example 新目录。".into());
+            return Err("无法打开目录选择器。".into());
         }
         let pid = SHBrowseForFolderW(&browse);
         let selection = if pid.is_null() {
@@ -1388,7 +1442,9 @@ mod native {
         } else {
             None
         };
-        let Some(parent) = choose_example_parent(hwnd)? else {
+        let Some(parent) =
+            choose_folder(hwnd, "选择保存示例的文件夹，程序会在里面另建一个独立目录。")?
+        else {
             return Ok(());
         };
         let file = sdmflow_desktop::example::open_copy(&parent, local.as_deref())
@@ -1428,9 +1484,15 @@ mod native {
             let p = if dir.join("preparation.json").is_file() {
                 Project::load_for_preparation(&files[0])
             } else {
-                Project::load(&files[0])
+                let candidate = Project::load_projection(&files[0]).map_err(|e| e.to_string())?;
+                if projection::projection_only(&candidate) && !dir.join("audit.json").is_file() {
+                    Ok(candidate)
+                } else {
+                    Project::load(&files[0])
+                }
             }
             .map_err(|e| e.to_string())?;
+            let independent = projection::projection_only(&p);
             let saved = if files[0]
                 .file_name()
                 .is_some_and(|n| n.eq_ignore_ascii_case("project.json"))
@@ -1469,16 +1531,21 @@ mod native {
             });
             if ready {
                 desk::navigate(layout::Page::Results);
+            } else if independent {
+                desk::navigate(layout::Page::BatchProjection);
             }
             info(if ready {
                 "已恢复上次完成的结果。更改设置后需要重新建模。"
+            } else if independent {
+                "已载入投影设置。请选择原有训练或重组结果目录。"
             } else {
                 "工程已载入，运行前请核对输入和设置。"
             });
         } else if id == 5 {
             let p = read_form(hwnd)?;
-            if p.observations.as_os_str().is_empty()
-                || (p.layers.is_empty() && p.table_columns.is_empty())
+            if !projection::projection_only(&p)
+                && (p.observations.as_os_str().is_empty()
+                    || (p.layers.is_empty() && p.table_columns.is_empty()))
             {
                 return Err("请选择记录和环境层。".into());
             }
@@ -1538,6 +1605,9 @@ mod native {
             SetWindowTextW(GetDlgItem(hwnd, 163), wide("").as_ptr());
             desk::navigate(layout::Page::Data);
         }
+        if matches!(id, 1 | 2) {
+            APP.with(|a| projection::prune(&mut a.borrow_mut()));
+        }
         desk::scan(matches!(id, 1 | 4));
         Ok(())
     }
@@ -1587,12 +1657,13 @@ mod native {
             let s = a.borrow();
             (s.editor.rules.len(), s.editor.can_undo())
         });
-        for id in (1..=169).chain(171..=183) {
+        let response = RESPONSE.get(idx).map_or("presence", |r| r.0);
+        for id in (1..=169).chain(171..=projection::LAST) {
             let c = GetDlgItem(hwnd, id);
             if !c.is_null() {
                 EnableWindow(
                     c,
-                    if matches!(id, 49 | 50 | 104 | 164 | 182) {
+                    if matches!(id, 49 | 50 | 104 | 164 | 182 | 187) {
                         (ready
                             && !busy
                             && APP.with(|a| {
@@ -1607,6 +1678,7 @@ mod native {
                                     }
                                     164 => path.join("statistics.html").is_file(),
                                     182 => path.join("ensembles/index.html").is_file(),
+                                    187 => path.join("projection/index.html").is_file(),
                                     104 => {
                                         s.result.as_ref().is_some_and(|r| r.width != 0)
                                             || path.join("ensembles").is_dir()
@@ -1614,6 +1686,9 @@ mod native {
                                     _ => true,
                                 }
                             })) as i32
+                    } else if id >= 184 {
+                        (!busy && APP.with(|a| projection::allowed(&a.borrow(), id, response)))
+                            as i32
                     } else if matches!(id, 96 | 98) {
                         (!busy && count == 0) as i32
                     } else if matches!(id, 179..=181) {
@@ -2027,6 +2102,8 @@ mod native {
             ensemble::exercise_window(hwnd, &original);
             #[cfg(test)]
             scenario::exercise_window(hwnd, &original);
+            #[cfg(test)]
+            projection::exercise_window(hwnd, &original);
             let mut chosen = original.clone();
             chosen.selection_metric = Some("TSS".into());
             chosen.tuning_metric = Some("FAR".into());

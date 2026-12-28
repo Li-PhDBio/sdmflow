@@ -1,6 +1,15 @@
 # Sdmflow 桌面架构
 
-本文描述 Sdmflow 0.23.0 的 Rust 桌面应用。历史命令行原型单独保留在文末。
+本文描述 Sdmflow 0.24.0 的 Rust 桌面应用。历史命令行原型单独保留在文末。
+
+## 投影与变化分析
+
+[投影入口](../crates/sdmflow-desktop/src/project/projection.rs)供训练、分组重组、单模型重载及批量投影使用。环境层按训练变量名匹配。已有预测栈按成员编号或模型名读取，使用归档的组合方法，跳过模型预测和环境范围计算。独立批次的输入和结果使用不同目录。
+
+- [batch.rs](../crates/sdmflow-desktop/src/project/projection/batch.rs) 从 catalog.json、runs.json 和 ensembles/index.json 构造已保存成员清单。用户输入的编号只能匹配清单。读取任务前校验工程、归档和输出清单，发布前再比较源文件摘要。单独的分折或全量成员返回本身预测。
+- [thresholds.rs](../crates/sdmflow-desktop/src/project/projection/thresholds.rs) 从全量训练行、折内训练行或组的共同训练行标定。批次优先读取已有的训练阈值，旧版用可核验的训练记录重建。独立二值与过滤列复用同一组阈值。栅格按行读写，表格用临时文件替换。
+- [ranges.rs](../crates/sdmflow-desktop/src/project/projection/ranges.rs) 按两个有序情景的共同有效像元计算变化和面积，分别输出逐项 JSON、GeoTIFF 与汇总 CSV/HTML。归档、子任务和报告间使用相对链接。基础集成与所选组分别记录，不能从组名推断所用的拟合。
+- [窗口交互](../crates/sdmflow-desktop/src/native/projection.rs)管理两个独立指标列表、方向选择、批量成员与已有栈。工作线程完成后显示新结果入口。UI 和 CLI 共同调用 project_batch。
 
 ## 应用边界
 

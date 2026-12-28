@@ -8,6 +8,9 @@ pub(super) enum Page {
     Sampling,
     Models,
     Projection,
+    OutputOptions,
+    RangePairs,
+    BatchProjection,
     Results,
     Trees,
     Learning,
@@ -27,7 +30,7 @@ impl Page {
         match self {
             Sampling | AdvancedSampling => 1,
             Models | Trees | Learning | Ensemble | Report | Method => 2,
-            Projection => 3,
+            Projection | OutputOptions | RangePairs | BatchProjection => 3,
             Results | Scores => 4,
             _ => 0,
         }
@@ -223,6 +226,27 @@ impl Plan {
             x += w + 10;
         }
         self.y += 48;
+    }
+    fn output_metrics(&mut self, first: i32, clear: i32, name: &str, count: usize) {
+        self.heading(&format!("{name}　{count} / 16"));
+        self.item(clear, rect(self.x + self.w - 140, self.y - 39, 140, 33));
+        let cols = ((self.w - 20) / 130).clamp(2, 8);
+        let n = sdmflow_desktop::project::PROJECTION_METRICS.len() as i32;
+        let height = 22 + ((n + cols - 1) / cols) * 36;
+        self.card(height);
+        let width = (self.w - 20) / cols;
+        for i in 0..n {
+            self.item(
+                first + i,
+                rect(
+                    self.x + 16 + i % cols * width,
+                    self.y + 11 + i / cols * 36,
+                    width - 4,
+                    32,
+                ),
+            );
+        }
+        self.y += height + 12;
     }
     fn models(&mut self) {
         let cols = (self.w / 116).clamp(3, 7);
@@ -442,10 +466,18 @@ impl Plan {
                 );
             }
             Projection => {
-                self.title(
-                    "情景投影",
-                    "添加与训练变量同名的环境层。仅在网格一致时计算范围变化。",
-                );
+                self.title("情景投影", "选择投影输出与变化方向，或重用模型及预测栈。");
+                self.actions(&[(184, 112), (185, 104), (186, 158)]);
+                let o = &d.projection;
+                let pairs = if o.pair_count == 0 {
+                    "自动".into()
+                } else {
+                    format!("{} 组", o.pair_count)
+                };
+                self.note(&format!(
+                    "附加二值 {} 项　·　附加过滤 {} 项　·　变化配对 {pairs}",
+                    o.binary_count, o.filter_count
+                ));
                 self.rows(&[
                     ("投影情景", &d.scenarios, &[(8, 112), (9, 95)]),
                     ("输出网格模板", &d.template, &[(137, 122), (138, 60)]),
@@ -458,6 +490,99 @@ impl Plan {
                     ("重新组合成员", "筛选已有拟合并重新投影", &[(94, 158)]),
                 ]);
             }
+            OutputOptions => {
+                let o = &d.projection;
+                self.title(
+                    "二值与过滤输出",
+                    "两类指标分别选择，均不勾选时仍保留原有二值与过滤输出。",
+                );
+                if !o.binary {
+                    self.note("仅出现点与背景、实测有无支持附加指标。当前响应不适用。");
+                }
+                self.output_metrics(200, 188, "附加二值", o.binary_count);
+                self.note("达到阈值输出 1，低于阈值输出 0。每个二值指标可单独比较情景变化。");
+                self.output_metrics(220, 189, "附加过滤", o.filter_count);
+                self.note("达到阈值保留原预测值，低于阈值输出 0。附加图层使用训练期标定的截断值。");
+            }
+            RangePairs => {
+                let o = &d.projection;
+                self.title(
+                    "变化配对",
+                    if o.using_stacks {
+                        "使用本批预测栈中的栅格。起点 → 终点决定变化方向。"
+                    } else {
+                        "使用环境栅格。起点 → 终点决定变化方向。"
+                    },
+                );
+                if !o.change {
+                    self.note("仅二元和有序分类响应支持范围变化。");
+                } else if o.period_count < 2 {
+                    self.note("请先添加至少两个不同的栅格时段。CSV 表格不参与空间比较。");
+                }
+                self.fields(&[(190, "起点"), (191, "终点")], 2);
+                self.actions(&[(192, 120), (193, 120)]);
+                self.heading(&format!("指定配对　{} / 256", o.pair_count));
+                self.fields(&[(194, "仅计算列出的方向，反向可另行加入")], 1);
+                self.actions(&[(195, 120), (196, 144)]);
+                self.note("未指定配对时，默认从当前期比较到其他栅格情景。需有可对齐的网格和共同有效像元。");
+                self.note("二元响应按主阈值和各项附加二值指标分别比较。有序分类按等级变化比较。");
+            }
+            BatchProjection => {
+                let o = &d.projection;
+                self.title(
+                    "已有模型批量投影",
+                    "选择训练或重组结果目录，按归档设置投影。",
+                );
+                self.rows(&[(
+                    "来源目录",
+                    if o.root.is_empty() {
+                        "尚未选择训练或重组结果"
+                    } else {
+                        &o.root
+                    },
+                    &[(236, 148)],
+                )]);
+                self.actions(&[(247, 148), (184, 112), (185, 104)]);
+                self.note(if o.stack_count > 0 {
+                    "本批只用已有预测栈，沿用归档集成公式，不再读取环境层。"
+                } else {
+                    "本批使用下方环境输入。可以只给其他情景，无需重新训练。"
+                });
+                self.heading(&format!("投影成员　{} / 128", o.member_count));
+                self.fields(&[(237, "归档中的可用成员"), (239, "本批已选成员")], 1);
+                self.actions(&[(238, 110), (240, 110), (241, 144)]);
+                self.note(if o.root.is_empty() {
+                    "选择来源目录后，归档中的主模型、单个拟合和有效集成组将列在上方。"
+                } else if !o.members_valid {
+                    "当前归档无法匹配部分已选编号，请移除无效成员或恢复自动选择。"
+                } else {
+                    "自动选择使用根模型或各批次主模型。重组目录使用全部有效集成组。"
+                });
+                self.heading("环境输入");
+                self.rows(&[
+                    (
+                        "当前环境",
+                        if o.current_environment {
+                            &d.layers
+                        } else {
+                            "可选，支持只提供其他情景"
+                        },
+                        &[(197, 132), (198, 132)],
+                    ),
+                    ("其他情景", &d.scenarios, &[(8, 112), (9, 95)]),
+                ]);
+                self.note("当前环境和其他情景与主工程共用。选择同名环境图层，或一个含预测变量的 CSV 文件。");
+                self.heading(&format!("已有预测栈　{} 个", o.stack_count));
+                self.fields(
+                    &[(242, "预测栈名称 · 当前期填 current，其他时段填写情景名")],
+                    1,
+                );
+                self.actions(&[(243, 136)]);
+                self.note("同一时段可多选预测栅格或选择一个预测表 CSV。单任务按模型命名，如 GLM.tif。多任务用完整成员编号，如 PA1_RUN1_GLM.tif。");
+                self.fields(&[(244, "已添加的预测栈")], 1);
+                self.actions(&[(245, 132), (246, 132)]);
+                self.note("成员编号与文件路径可另存到工程。打开工程后需再次选择来源目录。成员选择与预测栈只用于批量投影。");
+            }
             Results => {
                 self.title_style(
                     "结果与报告",
@@ -467,6 +592,10 @@ impl Plan {
                         "MAXNET 拟合达到上限，查看报告。"
                     } else if d.selected_group {
                         "所选集成组 · 本页仅显示该组的结果。成员、筛选依据和评分口径见该组报告。"
+                    } else if d.projection.batch_result && d.ready {
+                        "批量投影已完成。各任务的图层和变化统计见投影结果页。"
+                    } else if d.busy {
+                        "计算进行中，可在任务详情中查看当前进度。"
                     } else if d.ready {
                         "当前任务已完成，可查看输出文件和诊断结果。"
                     } else {
@@ -478,7 +607,12 @@ impl Plan {
                         Ink::Note
                     },
                 );
-                if d.ready && d.ensemble_index {
+                if d.ready && d.projection_index && d.ensemble_index {
+                    self.actions(&[(182, 156), (187, 156)]);
+                    self.note("集成结果列出各组的成员和评分。投影结果列出各时段图层和变化统计。");
+                } else if d.ready && d.projection_index {
+                    self.rows(&[("投影结果", "查看各时段图层与变化统计", &[(187, 152)])]);
+                } else if d.ready && d.ensemble_index {
                     self.rows(&[(
                         "独立集成结果",
                         "按规则查看成员、评分和各组图层",
@@ -1006,6 +1140,29 @@ mod tests {
         assert!(!group.elements.iter().any(|e| e.2.contains("折外")));
     }
     #[test]
+    fn projection_settings_and_results_are_accessible_before_scrolling() {
+        for width in [456, 485, 796, 820, 1180, 1440] {
+            let data = Facts {
+                ready: true,
+                ensemble_index: true,
+                projection_index: true,
+                ..Default::default()
+            };
+            let p = Plan::make(width, 352, Page::Projection, None, &data);
+            for id in 184..=186 {
+                assert!(p.slot(id).unwrap().r.bottom() <= p.bottom);
+            }
+            let results = Plan::make(width, 352, Page::Results, None, &data);
+            for id in [182, 187] {
+                assert!(results.slot(id).unwrap().r.bottom() <= results.bottom);
+            }
+            let before = Plan::make(width, 352, Page::Results, None, &Facts::default());
+            assert!(before.slot(187).is_none());
+            let batch = Plan::make(width, 352, Page::BatchProjection, None, &data);
+            assert!(batch.slot(236).unwrap().r.bottom() <= batch.bottom);
+        }
+    }
+    #[test]
     fn workspace_actions_are_reachable_at_all_breakpoints() {
         use Page::*;
         for width in [
@@ -1018,6 +1175,9 @@ mod tests {
                     Sampling,
                     Models,
                     Projection,
+                    OutputOptions,
+                    RangePairs,
+                    BatchProjection,
                     Results,
                     Trees,
                     Learning,
@@ -1036,6 +1196,7 @@ mod tests {
                             busy,
                             ready: !busy,
                             ensemble_index: !busy,
+                            projection_index: !busy,
                             csv: "资料.csv".into(),
                             mask: "mask.tif".into(),
                             evaluation: "外部.csv".into(),
@@ -1085,6 +1246,12 @@ mod tests {
             }
             for id in [167, 168, 169, 171, 172, 173].into_iter().chain(174..=183) {
                 assert!(ids.contains(&id));
+            }
+            for id in (184..=196).chain(200..=215).chain(220..=247) {
+                assert!(
+                    ids.contains(&id),
+                    "missing projection control {id} at {width}"
+                );
             }
             for id in (1..=144).filter(|i| !matches!(i, 105..=109 | 111)) {
                 assert!(ids.contains(&id), "missing {id} at {width}");

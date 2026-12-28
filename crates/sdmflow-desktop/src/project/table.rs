@@ -98,13 +98,23 @@ pub(super) fn project(
     dest: &Path,
     progress: &Progress,
 ) -> Result<Preview> {
+    render(p, b, csvfile, dest, progress, None)
+}
+pub(super) fn render(
+    p: &Project,
+    b: &Bundle,
+    csvfile: &Path,
+    dest: &Path,
+    progress: &Progress,
+    stack: Option<&[String]>,
+) -> Result<Preview> {
     if csvfile.metadata()?.len() > 128 * 1024 * 1024 {
         return Err("预测表超过 128 MiB".into());
     }
     let mut input = csv::ReaderBuilder::new()
         .trim(csv::Trim::All)
         .from_path(csvfile)?;
-    let indices = columns(&b.variables, input.headers()?)?;
+    let indices = columns(stack.unwrap_or(&b.variables), input.headers()?)?;
     fs::create_dir(dest)?;
     let mut out = csv::Writer::from_path(dest.join("predictions.csv"))?;
     let mut header = vec!["row".to_string()];
@@ -124,14 +134,22 @@ pub(super) fn project(
             progress.check()?
         }
         let x = read(&row?, &indices)?;
-        let pred = b.fits.iter().map(|fit| fit.predict(&x)).collect::<Vec<_>>();
-        if pred.iter().any(|x| !x.is_finite()) {
-            return Err("投影产生非有限值".into());
+        let pred = if stack.is_some() {
+            x
+        } else {
+            b.fits.iter().map(|fit| fit.predict(&x)).collect::<Vec<_>>()
+        };
+        archive::verify_values(p, &pred)?;
+        if stack.is_some() {
+            projection::check_stack(p, b, &pred)?;
         }
         let kept = b.selected.iter().map(|&j| pred[j]).collect::<Vec<_>>();
         let value = match (&b.reference, p.ensemble.as_str()) {
             (Some(weights), "EMwmean") if !weights.is_empty() => {
                 ensemble::weighted_prediction(&kept, weights, p.binary())?
+            }
+            _ if p.binary() && p.ensemble == "EMwmean" => {
+                ensemble::weighted_prediction(&kept, &b.weights, true)?
             }
             _ => p.aggregate(&kept, &b.weights, &thresholds)?,
         };

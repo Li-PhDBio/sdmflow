@@ -33,6 +33,7 @@ fn paths(p: &mut Project) -> impl Iterator<Item = &mut PathBuf> {
         .chain(p.template.iter_mut())
         .chain(p.evaluation.iter_mut())
         .chain(p.scenarios.values_mut().flatten())
+        .chain(p.prediction_stacks.values_mut().flatten())
 }
 
 pub(super) fn absolute_inputs(p: &mut Project) -> Result<()> {
@@ -353,7 +354,13 @@ fn export(
         return Err("SDMFLOW_OUTPUT_EXISTS".into());
     }
     let source = source.canonicalize()?;
-    let parent = out.parent().ok_or("SDMFLOW_OUTPUT_PATH")?.canonicalize()?;
+    let parent = out.parent().ok_or("SDMFLOW_OUTPUT_PATH")?;
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    }
+    .canonicalize()?;
     if parent.starts_with(&source) {
         return Err("SDMFLOW_PORTABLE_NESTED".into());
     }

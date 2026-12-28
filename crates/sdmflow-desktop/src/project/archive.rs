@@ -173,7 +173,7 @@ pub(super) fn retain(
         }
     };
     let optima = if p.binary() {
-        Some(evaluation::optimized(&train_y, &train_p, 100)?)
+        Some(evaluation::projection_optima(&train_y, &train_p, 100)?)
     } else {
         None
     };
@@ -311,6 +311,7 @@ pub(super) fn retain(
         cfg.chosen_members.clear();
         cfg.member_source = "full".into();
         let bundle = Bundle {
+            classes: if p.factor() { classes } else { 0 },
             version: 1,
             variables: features.to_vec(),
             names: vec![algo.into()],
@@ -554,6 +555,33 @@ pub fn restore(dir: &Path) -> Result<Option<Summary>> {
     }
     single(dir)
 }
+fn scenario_preview(dir: &Path, view: &mut Summary) -> Result<()> {
+    if view.width > 0 || !dir.join("projection/index.json").is_file() {
+        return Ok(());
+    }
+    let info = json_file(&dir.join("projection/index.json"))?;
+    for scene in info["scenarios"].as_array().into_iter().flatten() {
+        if scene["raster"] != true {
+            continue;
+        }
+        let name = scene["name"].as_str().ok_or("SDMFLOW_PROJECTION_INDEX")?;
+        if name != "current" {
+            validate_scenario_name(name)?;
+        }
+        let key = scene["primary"]
+            .as_str()
+            .ok_or("SDMFLOW_PROJECTION_INDEX")?;
+        if !matches!(key, "probability.tif" | "frequency.tif" | "prediction.tif") {
+            return Err("SDMFLOW_PROJECTION_INDEX".into());
+        }
+        let frame = crate::atlas::Viewport::default().read(&dir.join(name).join(key), 480, 256)?;
+        view.width = frame.width;
+        view.height = frame.height;
+        view.preview = frame.pixels;
+        break;
+    }
+    Ok(())
+}
 fn single(dir: &Path) -> Result<Option<Summary>> {
     let file = dir.join("audit.json");
     if !file.try_exists()? {
@@ -600,6 +628,7 @@ fn single(dir: &Path) -> Result<Option<Summary>> {
                 break;
             }
         }
+        scenario_preview(dir, &mut summary)?;
         return Ok(Some(summary));
     }
     if audit["summary_sha256"].is_null() {
@@ -641,6 +670,7 @@ fn single(dir: &Path) -> Result<Option<Summary>> {
             break;
         }
     }
+    scenario_preview(dir, &mut view)?;
     Ok(Some(view))
 }
 

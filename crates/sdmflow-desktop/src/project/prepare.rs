@@ -84,8 +84,11 @@ pub fn prepare(p: &Project, out: &Path, progress: &Progress) -> Result<Preparati
     }
     progress.step("检查记录表与环境变量")?;
     p.validate_for(true)?;
+    projection::preflight(p)?;
     let species = splits::check_input(p)?;
     let mut plan = p.clone();
+    plan.prediction_stacks.clear();
+    plan.projection_members.clear();
     portable::absolute_inputs(&mut plan)?;
     plan.cv_repetitions = splits::count(&plan)?;
     background::resolve(&mut plan);

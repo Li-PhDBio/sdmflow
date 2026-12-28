@@ -262,10 +262,29 @@ pub(super) unsafe fn change_response(hwnd: HWND, response: &str) -> bool {
             s.task.is_some(),
         )
     });
-    if busy || (!compatible && MessageBoxW(hwnd,
-        wide("当前独立集成规则与新响应类型不兼容。继续会清空全部独立规则并切换响应类型。取消会保留原响应和设置。").as_ptr(),
-        wide("清空规则并切换响应类型？").as_ptr(),MB_OKCANCEL|MB_ICONWARNING|MB_DEFBUTTON2)!=IDOK) {
-        select(hwnd,11,RESPONSE.iter().position(|&(key,_)|key==old).unwrap_or(0));
+    let incompatible_output = APP.with(|a| projection::incompatible(&a.borrow().form, response));
+    let warning=match (compatible,incompatible_output) {
+        (false,true)=>"继续将清空独立集成规则和不兼容的投影选项。取消会保留原响应和设置。",
+        (true,true)=>"继续将清除与新响应不兼容的二值、过滤或变化配对选项。取消会保留原设置。",
+        _=>"当前独立集成规则与新响应类型不兼容。继续会清空全部独立规则并切换响应类型。取消会保留原响应和设置。",
+    };
+    if busy
+        || ((!compatible || incompatible_output)
+            && MessageBoxW(
+                hwnd,
+                wide(warning).as_ptr(),
+                wide("确认切换响应类型").as_ptr(),
+                MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2,
+            ) != IDOK)
+    {
+        select(
+            hwnd,
+            11,
+            RESPONSE
+                .iter()
+                .position(|&(key, _)| key == old)
+                .unwrap_or(0),
+        );
         return false;
     }
     APP.with(|a| {
@@ -277,6 +296,7 @@ pub(super) unsafe fn change_response(hwnd: HWND, response: &str) -> bool {
         s.editor.history.clear();
     });
     fill(hwnd, 17, &methods(response), "");
+    projection::change_response(hwnd, response);
     fill_list(hwnd, 0);
     select_rule(hwnd);
     true

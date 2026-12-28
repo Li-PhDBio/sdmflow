@@ -432,6 +432,14 @@ pub struct Optimum {
 }
 
 pub fn optimized(y: &[f64], p: &[f64], steps: usize) -> Result<BTreeMap<String, Optimum>> {
+    optimize(y, p, steps, false)
+}
+
+/// 并列最优点可能位于互不相交的区间。实际投影只选取确实达到最优分数的候选。
+pub fn projection_optima(y: &[f64], p: &[f64], steps: usize) -> Result<BTreeMap<String, Optimum>> {
+    optimize(y, p, steps, true)
+}
+fn optimize(y: &[f64], p: &[f64], steps: usize, deploy: bool) -> Result<BTreeMap<String, Optimum>> {
     check(y, p)?;
     if !(2..=10000).contains(&steps) {
         return Err("SDMFLOW_BAD_STEPS".into());
@@ -509,7 +517,25 @@ pub fn optimized(y: &[f64], p: &[f64], steps: usize) -> Result<BTreeMap<String, 
             if key == "KAPPA" && low == high {
                 thresholds[0]
             } else {
-                quantile(&thresholds, 0.5)
+                let middle = quantile(&thresholds, 0.5);
+                if deploy {
+                    let i = thresholds.len() / 2;
+                    let miss = pos.partition_point(|&s| s < middle);
+                    let tn = neg.partition_point(|&s| s < middle);
+                    if [thresholds[i], thresholds[i.saturating_sub(1)]]
+                        .into_iter()
+                        .any(|v| {
+                            pos.partition_point(|&s| s < v) == miss
+                                && neg.partition_point(|&s| s < v) == tn
+                        })
+                    {
+                        middle
+                    } else {
+                        thresholds[(thresholds.len() - 1) / 2]
+                    }
+                } else {
+                    middle
+                }
             }
         });
         report.insert(

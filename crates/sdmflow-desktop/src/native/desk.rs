@@ -26,6 +26,8 @@ pub(super) struct Facts {
     pub rule_hint: String,
     pub reference_rule: bool,
     pub ensemble_index: bool,
+    pub projection_index: bool,
+    pub projection: projection::Display,
     pub selected_group: bool,
     pub maxnet_warning: bool,
     pub frequency_preview: bool,
@@ -183,6 +185,8 @@ pub(super) fn valid(idx: usize, name: &str) -> bool {
 }
 unsafe fn collect(hwnd: HWND, s: &Screen) -> Facts {
     let p = &s.form;
+    let idx = SendMessageW(GetDlgItem(hwnd, 11), CB_GETCURSEL, 0, 0) as usize;
+    let kind = RESPONSE.get(idx).map_or("presence", |r| r.0);
     let checked = |id| SendMessageW(GetDlgItem(hwnd, id), BM_GETCHECK, 0, 0) == 1;
     let models = MODELS
         .iter()
@@ -201,6 +205,8 @@ unsafe fn collect(hwnd: HWND, s: &Screen) -> Facts {
             .map(file)
             .unwrap_or_else(|| "自动使用输入网格".into()),
         busy: s.task.is_some(),
+        projection_index: IsWindowEnabled(GetDlgItem(hwnd, 187)) != 0,
+        projection: projection::inspect(s, kind),
         ready: s.result.is_some() && s.output.is_some(),
         rule_count: s.editor.rules.len(),
         rule_hint: if s.ui.page == Page::Ensemble {
@@ -287,7 +293,10 @@ unsafe fn collect(hwnd: HWND, s: &Screen) -> Facts {
             .is_some_and(|p| p.join("convergence_warnings.csv").is_file());
         d.class_preview = matches!(p.response.as_str(), "ordinal" | "multiclass");
         d.frequency_preview = d.selected_group && d.class_preview && p.ensemble == "EMfreq";
-        d.summary = if d.selected_group || (d.ensemble_index && r.presences + r.background == 0) {
+        d.summary = if d.selected_group
+            || d.projection.batch_result
+            || (d.ensemble_index && r.presences + r.background == 0)
+        {
             String::new()
         } else if r.presences + r.background == 0 {
             "投影或重组已经完成。请在结果目录中查看输出。".into()
@@ -412,6 +421,7 @@ pub(super) fn navigate(p: Page) {
         if p.detail() && !s.ui.page.detail() {
             s.ui.back = s.ui.page;
         }
+        projection::navigate(&mut s, p);
         s.ui.page = p;
         s.ui.scroll = 0;
         s.ui.rem = 0;
@@ -438,10 +448,13 @@ pub(super) unsafe fn action(hwnd: HWND, id: usize) -> Result<(), String> {
     use Page::*;
     let (p, back) = APP.with(|a| {
         let s = a.borrow();
-        (s.ui.page, s.ui.back)
+        (s.ui.page, projection::return_page(&s))
     });
     let page = match id {
         171 => Example,
+        184 => OutputOptions,
+        185 => RangePairs,
+        186 => BatchProjection,
         150..=154 => Page::tab_page(id - 150),
         156 => Page::tab_page(p.tab() + 1),
         165 => back,
@@ -535,6 +548,7 @@ pub(super) unsafe fn action(hwnd: HWND, id: usize) -> Result<(), String> {
                     s.form.template = None;
                     s.form.scenarios.clear();
                     s.form.table_columns = fields;
+                    projection::prune(&mut s);
                 });
             }
             return Ok(());
@@ -594,6 +608,7 @@ pub(super) unsafe fn action(hwnd: HWND, id: usize) -> Result<(), String> {
     };
     overlay::reset(hwnd);
     navigate(page);
+    projection::refresh_page(hwnd, page);
     if page == Report {
         protocol::select(hwnd, 117);
     }
@@ -652,7 +667,23 @@ pub(super) fn combo(id: i32) -> bool {
     matches!(
         id,
         11 | 12 | 14 | 15 | 17 | 53 | 55 | 57 | 89 | 90 | 93 | 95
-            ..=97 | 105 | 113 | 117 | 123 | 142 | 143 | 174 | 176 | 177 | 179
+            ..=97
+                | 105
+                | 113
+                | 117
+                | 123
+                | 142
+                | 143
+                | 174
+                | 176
+                | 177
+                | 179
+                | 190
+                | 191
+                | 194
+                | 237
+                | 239
+                | 244
     )
 }
 fn active() -> bool {
@@ -732,7 +763,7 @@ pub(super) unsafe fn reflow(hwnd: HWND) {
     if text(hwnd, 156) != next {
         SetWindowTextW(GetDlgItem(hwnd, 156), wide(next).as_ptr());
     }
-    for id in 1..=183 {
+    for id in 1..=projection::LAST {
         let c = GetDlgItem(hwnd, id);
         if c.is_null() {
             continue;
@@ -751,7 +782,7 @@ pub(super) unsafe fn reflow(hwnd: HWND) {
             if combo(id) {
                 SendMessageW(c, CB_SETITEMHEIGHT, usize::MAX, px(24, font_dpi) as isize);
                 let drop_width = match id {
-                    179 => 444,
+                    179 | 190 | 191 | 194 | 237 | 239 | 244 => 444,
                     90 | 96 | 174 | 177 => 345,
                     _ => 255,
                 };

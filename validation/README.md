@@ -210,3 +210,15 @@ check_portable.py 接收主程序路径、real_data.R 输出目录和可写工�
 3. 运行 fold_workflows.py，依次传入完整程序路径、含 observations.csv 及 current 和 future 的二元基准目录、空白运行目录。固定 GuloGulo 数据和折表，使用 fold_reference.R 已生成的对照目录。保留单次与多次筛选的所有配置。
 4. 将二元基准目录、参考目录、运行目录依次传给 check_folds.R，默认对照正式图层，产生 comparison.csv。0.23.0 在此口径有 18 项未通过，脚本按设计非零退出。第二次在最后附加 --reference-layers，只将 EMca 与 EMwmean 的比较目标分别改为 reference_committee 和 reference_weighted，另存 reference-comparison.csv。两份结果均须留存，误差门槛和缺失值规则相同。两套检查的其余项目重复，不要相加为 380 个独立对照。
 5. 对 MAXNET 核对 metrics.json、convergence_warnings.csv 和报告中列出的迭代状态。用于重组的旧模型没有末次参数变化时为 legacy_unknown。另运行 windows_gui.ps1 和 windows_offline.ps1，独立检查窗口、完整安装、重载与归档。外部验证数据用于筛选时不得报告成独立测试结果。
+
+## 0.24.0 投影复核
+
+运行工作区 Rust 测试以及 [projection.rs](../crates/sdmflow-desktop/tests/projection.rs) 专项回归。输入包含已知变化码的人工格网、同一变量的校准并列、重复情景名、归档校验、成员编号碰撞、单折及多批次模型和预测栈缺失掩膜。
+
+[verify_projection.py](verify_projection.py) 接收桌面程序完整路径和一个尚不存在的验收目录。需 NumPy 与 Rasterio，仅供开发验证。程序首先导出内置欧洲冷杉 CHELSA 工程并训练，然后仅在独立副本上给 BIO1 增加 1°C、2°C。两套人工情景用于软件测试，不能作为气候预估。复用主模型、单折 GLM、全量 SRE，并用已生成的单模型预测栈再次计算。独立复算二值、过滤、各方向变化图与共同掩膜，核对 SHA-256。示例命令在仓库根目录运行。
+
+```powershell
+python -B validation/verify_projection.py <Sdmflow.exe完整路径> <新的验收目录>
+```
+
+继续保留上一版的分折数值比较。不改变阈值容差，不合并正式输出和参考图层的通过数。命令行安装验证、非二元矩阵以及实际窗口测试分别执行。

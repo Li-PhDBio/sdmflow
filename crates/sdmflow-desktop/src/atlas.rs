@@ -16,6 +16,8 @@ impl Kind {
     pub fn for_path(path: &Path) -> Self {
         match path.file_stem().and_then(|v| v.to_str()).unwrap_or("") {
             "change" => Self::Change,
+            t if t.starts_with("binary_") || t.contains("_binary_") => Self::Binary,
+            t if t.starts_with("filtered_") || t.contains("_filtered_") => Self::Probability,
             "binary" => Self::Binary,
             t if t.ends_with("_binary") => Self::Binary,
             "probability" | "committee" | "frequency" | "filtered" | "SRE" => Self::Probability,
@@ -99,7 +101,7 @@ impl Atlas {
                 }
                 continue;
             }
-            if depth >= 5 {
+            if depth >= 10 {
                 continue;
             }
             for item in fs::read_dir(&dir)? {

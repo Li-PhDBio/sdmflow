@@ -17,6 +17,8 @@ mod groups;
 mod partitions;
 mod portable;
 mod prepare;
+mod projection;
+pub use projection::{project_batch, projection_catalog, projection_response, PROJECTION_METRICS};
 mod settings;
 mod statistics;
 pub use statistics::export_metric_guide;
@@ -108,6 +110,32 @@ fn score_map<'de, D: serde::Deserializer<'de>>(
     }
     d.deserialize_map(Scores)
 }
+fn scene_map<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<BTreeMap<String, Vec<PathBuf>>, D::Error> {
+    struct Scenes;
+    impl<'de> serde::de::Visitor<'de> for Scenes {
+        type Value = BTreeMap<String, Vec<PathBuf>>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("情景名和文件列表")
+        }
+        fn visit_map<M: serde::de::MapAccess<'de>>(
+            self,
+            mut m: M,
+        ) -> std::result::Result<Self::Value, M::Error> {
+            let mut result = BTreeMap::new();
+            while let Some((key, value)) = m.next_entry::<String, Vec<PathBuf>>()? {
+                if result.insert(key.clone(), value).is_some() {
+                    return Err(serde::de::Error::custom(format!(
+                        "SDMFLOW_DUPLICATE_SCENARIO: {key}"
+                    )));
+                }
+            }
+            Ok(result)
+        }
+    }
+    d.deserialize_map(Scenes)
+}
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub struct Project {
@@ -140,7 +168,19 @@ pub struct Project {
     pub table_columns: Vec<String>,
     pub mask: Option<PathBuf>,
     pub template: Option<PathBuf>,
+    #[serde(deserialize_with = "scene_map")]
     pub scenarios: BTreeMap<String, Vec<PathBuf>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub binary_metrics: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filter_metrics: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub range_pairs: Vec<[String; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projection_members: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(deserialize_with = "scene_map")]
+    pub prediction_stacks: BTreeMap<String, Vec<PathBuf>>,
     pub models: Vec<String>,
     pub tree: sdmflow_engine::trees::TreeOptions,
     pub response: String,
@@ -219,6 +259,12 @@ impl Default for Project {
             mask: None,
             template: None,
             scenarios: BTreeMap::new(),
+            binary_metrics: Default::default(),
+            filter_metrics: Default::default(),
+            range_pairs: Default::default(),
+            projection_members: Default::default(),
+            prediction_stacks: Default::default(),
+
             tree: Default::default(),
             models: vec!["GLM".into(), "SRE".into()],
             response: "presence".into(),
@@ -478,9 +524,15 @@ impl Project {
             return Err("SDMFLOW_PROJECT_SIZE".into());
         }
         let mut p: Self = serde_json::from_slice(&fs::read(file)?)?;
-        if let Some(path) = p.template.as_mut() {
+        let abs = std::path::absolute(file)?;
+        let parent = abs.parent().ok_or("SDMFLOW_PROJECT_PATH")?;
+        for path in p
+            .template
+            .iter_mut()
+            .chain(p.scenarios.values_mut().flatten())
+        {
             if path.is_relative() {
-                *path = file.parent().ok_or("SDMFLOW_PROJECT_PATH")?.join(&*path);
+                *path = parent.join(&*path);
             }
         }
         Ok(p)
@@ -509,6 +561,7 @@ impl Project {
             .chain(p.template.iter_mut())
             .chain(p.evaluation.iter_mut())
             .chain(p.scenarios.values_mut().flatten())
+            .chain(p.prediction_stacks.values_mut().flatten())
         {
             if path.is_relative() {
                 *path = base.join(&*path)
@@ -533,6 +586,7 @@ impl Project {
         if self.reference_options && self.bigboss_options {
             return Err("SDMFLOW_OPTION_STRATEGY: 参考参数和 Bigboss 只能选一项".into());
         }
+        projection::validate_options(self)?;
         self.parameters.validate()?;
         diagnostics::validate(self)?;
         background::validate(self)?;
@@ -803,6 +857,7 @@ pub fn validate_scenario_name(name: &str) -> std::result::Result<(), String> {
                 | "AUX"
                 | "NUL"
                 | "CURRENT"
+                | "PROJECTION"
                 | "FOLDS"
                 | "ENSEMBLES"
                 | "MAXENT"
@@ -825,6 +880,9 @@ struct Data {
 }
 impl Data {
     fn open(paths: &[PathBuf], p: &Project) -> Result<Self> {
+        Self::read_layers(paths, p, 24)
+    }
+    fn read_layers(paths: &[PathBuf], p: &Project, limit: usize) -> Result<Self> {
         let names = paths
             .iter()
             .map(|p| {
@@ -835,7 +893,7 @@ impl Data {
             })
             .collect::<Vec<_>>();
         if names.is_empty()
-            || names.len() > 24
+            || names.len() > limit
             || names.iter().enumerate().any(|(i, n)| {
                 n.is_empty()
                     || n.starts_with(['=', '+', '-', '@'])
@@ -1429,6 +1487,8 @@ fn validation_check(p: &Project, rows: &[Record], k: usize) -> Result<()> {
 #[derive(Serialize, Deserialize)]
 struct Bundle {
     version: usize,
+    #[serde(default)]
+    classes: usize,
     variables: Vec<String>,
     names: Vec<String>,
     fits: Vec<Fitted>,
@@ -1533,8 +1593,21 @@ fn project(
     if paths.is_empty() && !p.table_columns.is_empty() {
         return table::project(p, model, &p.observations, out, progress);
     }
-    let mut stack = Data::open(paths, p)?;
-    if stack.names != model.variables {
+    render_grid(p, model, paths, out, now, progress, false)
+}
+fn render_grid(
+    p: &Project,
+    model: &Bundle,
+    paths: &[PathBuf],
+    out: &Path,
+    now: Option<&Path>,
+    progress: &Progress,
+    from_stack: bool,
+) -> Result<Preview> {
+    let mut stack = Data::read_layers(paths, p, if from_stack { 128 } else { 24 })?;
+    if (!from_stack && stack.names != model.variables)
+        || (from_stack && stack.names.len() != model.names.len())
+    {
         return Err("环境变量名称或顺序与训练时不同".into());
     }
     let g = &stack.grid;
@@ -1605,6 +1678,9 @@ fn project(
             products.push("difference".into())
         }
     }
+    if from_stack {
+        products.retain(|v| v != "clamping");
+    }
     let mem = g.width as u64 * g.height as u64 * products.len() as u64 * 4;
     if mem > 128 * 1024u64.pow(3) {
         return Err("输出估算超过 128 GiB，请缩小研究区".into());
@@ -1644,6 +1720,17 @@ fn project(
     let mut change = Range::default();
     let mut areas = [0.; 4];
     let mut valid = 0u64;
+    let mut valid_members = vec![0u64; model.names.len()];
+    let mut source_columns: Vec<Option<usize>> = vec![None; products.len()];
+    if from_stack {
+        for (i, prod) in products.iter().enumerate() {
+            source_columns[i] = model.names.iter().position(|name| {
+                prod == name
+                    || prod == &format!("{name}_binary")
+                    || prod == &format!("{name}_filtered")
+            });
+        }
+    }
     let cuts = model.cuts(p.cutoff);
     let ci = ensemble::critical(model.selected.len(), p.alpha)?;
     let ref_ci = ensemble::biomod_critical(model.selected.len(), p.alpha)?;
@@ -1665,23 +1752,57 @@ fn project(
         } else {
             true
         };
-        if keep && x.iter().all(|v| v.is_finite()) {
-            valid += 1;
+        if keep && (from_stack || x.iter().all(|v| v.is_finite())) {
+            let complete = !from_stack || model.selected.iter().all(|&i| x[i].is_finite());
+            let weights = model.reference.as_ref().unwrap_or(&model.weights);
+            let weighted = complete
+                || (!weights.is_empty()
+                    && model
+                        .selected
+                        .iter()
+                        .zip(weights)
+                        .all(|(&i, &w)| w == 0. || x[i].is_finite()));
+            let active = if p.ensemble == "EMwmean" {
+                weighted
+            } else {
+                complete
+            };
+            if active {
+                valid += 1
+            }
             scores.clear();
             kept.clear();
-            for fit in &model.fits {
-                scores.push(fit.predict(x))
+            if from_stack {
+                // 缺失位置的临时零值仅供向量运算。按每个输出的实际贡献者分别写入无数据。
+                for (i, &value) in x.iter().enumerate() {
+                    if value.is_finite() {
+                        valid_members[i] += 1;
+                        scores.push(value)
+                    } else {
+                        scores.push(0.)
+                    }
+                }
+            } else {
+                for fit in &model.fits {
+                    scores.push(fit.predict(x))
+                }
             }
             for &i in &model.selected {
                 kept.push(scores[i])
             }
 
-            let clamped = x
-                .iter()
-                .zip(&model.ranges)
-                .filter(|(v, (a, b))| *v < a || *v > b)
-                .count() as f64;
+            let clamped = if from_stack {
+                -9999.
+            } else {
+                x.iter()
+                    .zip(&model.ranges)
+                    .filter(|(v, (a, b))| *v < a || *v > b)
+                    .count() as f64
+            };
             archive::verify_values(p, &scores)?;
+            if from_stack {
+                projection::check_stack(p, model, &scores)?;
+            }
             let probability = if p.factor() {
                 let (cls, frequency) =
                     ensemble::vote(&kept.iter().map(|v| *v as usize).collect::<Vec<_>>())?;
@@ -1712,6 +1833,8 @@ fn project(
                         clamped,
                     ]);
                 } else {
+                    // 栅格按已保存的 Float32 概率判定，旧栈重读时阈值边界保持一致。
+                    let probability = f64::from(probability as f32);
                     let binary = evaluation::threshold(probability, p.cutoff, false);
                     scores.extend([
                         e.mean,
@@ -1765,7 +1888,7 @@ fn project(
                     if model.names.len() <= 24 {
                         for i in 0..model.names.len() {
                             let t = model.cutoffs.get(i).copied().unwrap_or(p.cutoff);
-                            let score = scores[i];
+                            let score = f64::from(scores[i] as f32);
                             scores.extend([
                                 evaluation::threshold(score, t, false),
                                 evaluation::threshold(score, t, true),
@@ -1800,13 +1923,37 @@ fn project(
                         * (north.sin() - south.sin()).abs();
                 }
             }
+            if from_stack {
+                let clamp_col = model.names.len()
+                    + if p.factor() {
+                        3
+                    } else if p.binary() {
+                        10
+                    } else {
+                        7
+                    };
+                scores.remove(clamp_col);
+            }
             for (i, &s) in scores.iter().enumerate() {
+                if from_stack {
+                    let keep = match source_columns[i] {
+                        Some(j) => x[j].is_finite(),
+                        None => match products[i].as_str() {
+                            "weighted" => weighted,
+                            "binary" | "filtered" | "probability" | "prediction" => active,
+                            _ => complete,
+                        },
+                    };
+                    if !keep {
+                        continue;
+                    }
+                }
                 if !(s as f32).is_finite() {
                     return Err("SDMFLOW_NONFINITE_PROJECTION".into());
                 }
                 rows[i][col] = s as f32
             }
-            if y % stride == 0 && col % stride as usize == 0 {
+            if active && y % stride == 0 && col % stride as usize == 0 {
                 let probability = if p.binary() {
                     probability
                 } else if p.factor() {
@@ -1827,7 +1974,7 @@ fn project(
         }
         Ok(())
     })?;
-    if valid == 0 {
+    if valid == 0 && !valid_members.iter().any(|&v| v > 0) {
         return Err("投影情景没有有效像元".into());
     }
     for img in imgs {
@@ -1838,15 +1985,14 @@ fn project(
         f.flush()?
     }
     if compare {
-        let mut stats = json!(change.report());
-        stats["km2"] = json!({"loss":areas[0],"stable_presence":areas[1],"stable_absence":areas[2],"gain":areas[3],"sphere_radius_km":6371.0088});
+        let stats = projection::describe(&change, areas, ordinal);
         fs::write(out.join("range.json"), serde_json::to_vec_pretty(&stats)?)?;
     }
     fs::write(
         out.join("layers.json"),
         serde_json::to_vec_pretty(
             &json!({"outputs":products,"valid_pixels":valid,"input_layers":paths,"physical_transforms":stack.layers.iter().map(|l|json!({"scale":l.transform.scale,"offset":l.transform.offset})).collect::<Vec<_>>(),"extent":[g.x,g.y-g.height as f64*g.dy,g.x+g.width as f64*g.dx,g.y],"grid_template":p.template,"output_epsg":4326,"input_epsg":stack.layers.iter().map(|l|l.projection.as_ref().map_or(4326,|c|c.epsg)).collect::<Vec<_>>(),
-        "range_comparison":if compare{"aligned"}else if now.is_some(){"different_grid"}else{"baseline"}}),
+        "prediction_stack":from_stack,"member_valid_pixels":from_stack.then_some(valid_members),"range_comparison":if compare&&change.loss+change.stable_pres+change.stable_abs+change.gain==0{"no_common_cells"}else if compare{"aligned"}else if now.is_some(){"different_grid"}else{"baseline"}}),
         )?,
     )?;
     Ok(Preview {
@@ -1862,11 +2008,14 @@ pub fn execute(p: &Project, out: &Path) -> Result<Summary> {
 pub fn run_with(p: &Project, out: &Path, progress: &Progress) -> Result<Summary> {
     let _precision = execution::numeric_context();
     p.validate()?;
+    projection::preflight(p)?;
     progress.step("核对输入与文件摘要")?;
     if out.try_exists()? {
         return Err("结果目录已存在，请选择新位置".into());
     }
     let mut job = p.clone();
+    job.prediction_stacks.clear();
+    job.projection_members.clear();
     portable::absolute_inputs(&mut job)?;
     splits::check_input(&job)?;
     job.cv_repetitions = splits::count(&job)?;
@@ -2029,18 +2178,8 @@ fn run_one(p: &Project, out: &Path, cache_location: &Path, progress: &Progress) 
     background::write_rows(&stage, &rows, p, &protected)?;
     groups::independent(p, &stage, &external, &rows, &trained.bundle)?;
     analysis(p, &stage, &rows, &trained, progress)?;
-    let current = stage.join("current");
-    let preview = project(p, &trained.bundle, &p.layers, &current, None, progress)?;
-    for (key, scenario) in &p.scenarios {
-        project(
-            p,
-            &trained.bundle,
-            scenario,
-            &stage.join(key),
-            Some(&current),
-            progress,
-        )?;
-    }
+    let preview = projection::render_training(p, &trained.bundle, &stage, progress)?;
+    projection::finish_training(p, &trained.bundle, &stage, None, progress)?;
     progress.step("生成模型诊断与图表")?;
     diagnostics::write_rows(&stage, &rows, &trained, p)?;
     statistics::write_single(&stage, p, &species, &trained, progress)?;
@@ -2079,6 +2218,7 @@ fn run_one(p: &Project, out: &Path, cache_location: &Path, progress: &Progress) 
     )?;
     if cache_location == out && p.wants_blends() {
         blends::generate(p, &stage, &stage, &[], progress)?;
+        projection::children(&stage, vec![])?;
     }
     progress.check()?;
     archive::seal(&stage, "audit.json", progress)?;
@@ -2400,23 +2540,23 @@ fn repeats(p: &Project, out: &Path, progress: &Progress) -> Result<Summary> {
         ensemble_review::link(&stage)?;
     }
     convergence::batch(&stage, &index)?;
+    projection::children(
+        &stage,
+        index
+            .iter()
+            .map(|v| {
+                let id = v["directory"].as_str().unwrap().to_owned();
+                (id.clone(), id)
+            })
+            .collect(),
+    )?;
     archive::seal(&stage, "batch-audit.json", progress)?;
     progress.check()?;
     fs::rename(stage, out)?;
     Ok(s)
 }
 
-pub fn forecast(
-    previous: &Path,
-    layers: &[PathBuf],
-    out: &Path,
-    progress: &Progress,
-) -> Result<Summary> {
-    let _precision = execution::numeric_context();
-    progress.step("检查已保存的模型和变量顺序")?;
-    if out.try_exists()? {
-        return Err("输出文件夹已存在".into());
-    }
+fn load_bundle(previous: &Path) -> Result<(Project, Bundle, serde_json::Value)> {
     let audit_file = previous.join("audit.json");
     let model_file = previous.join("models.json");
     let project_file = previous.join("project.json");
@@ -2433,8 +2573,13 @@ pub fn forecast(
         return Err("SDMFLOW_CHECKSUM: 模型或工程文件发生改变".into());
     }
     let mut p = Project::load(&project_file)?;
+    if audit["kind"] == "fold" && !p.factor() {
+        p.ensemble = "EMmean".into()
+    }
     let model: Bundle = serde_json::from_slice(&fs::read(model_file)?)?;
     if model.version != 1
+        || model.cutoffs.iter().any(|v| !(0.0..=1.).contains(v))
+        || model.weights.iter().any(|v| !v.is_finite() || *v < 0.)
         || (!model.cutoffs.is_empty() && model.cutoffs.len() != model.names.len())
         || !blends::valid_names(&p, &model, &audit)
         || model.names.len() != model.fits.len()
@@ -2454,6 +2599,20 @@ pub fn forecast(
     {
         return Err("SDMFLOW_MODEL_FORMAT".into());
     }
+    Ok((p, model, audit))
+}
+pub fn forecast(
+    previous: &Path,
+    layers: &[PathBuf],
+    out: &Path,
+    progress: &Progress,
+) -> Result<Summary> {
+    let _precision = execution::numeric_context();
+    progress.step("检查已保存的模型和变量顺序")?;
+    if out.try_exists()? {
+        return Err("输出文件夹已存在".into());
+    }
+    let (mut p, model, audit) = load_bundle(previous)?;
     let transaction = tempfile::Builder::new()
         .prefix(".partial-forecast-")
         .tempdir_in(out.parent().ok_or("SDMFLOW_OUTPUT_PATH")?)?;
@@ -2512,6 +2671,9 @@ pub fn forecast(
         has_baseline.then_some(base.as_path()),
         progress,
     )?;
+    if !p.binary_metrics.is_empty() || !p.filter_metrics.is_empty() {
+        projection::finish_forecast(previous, &mut p, &model, &path, &sorted, progress)?;
+    }
     if baseline_sha != baseline()?
         || template_sha != p.template.as_deref().map(checksum).transpose()?
         || digests
@@ -2581,6 +2743,9 @@ pub fn reassemble(
     original.score_threshold = p.score_threshold;
     original.weight_decay = p.weight_decay;
     original.alpha = p.alpha;
+    original.binary_metrics = p.binary_metrics.clone();
+    original.filter_metrics = p.filter_metrics.clone();
+    original.range_pairs = p.range_pairs.clone();
     original.cutoff = p.cutoff;
     original.auto_threshold = p.auto_threshold;
     original.alignment = p.alignment.clone();
@@ -2591,7 +2756,7 @@ pub fn reassemble(
     } else {
         p.template.clone()
     };
-    original.scenarios.clear();
+    original.scenarios = p.scenarios.clone();
     let runs = previous.join("runs.json");
     let index: Vec<serde_json::Value> = if runs.try_exists()? {
         let info: serde_json::Value =
@@ -2640,6 +2805,7 @@ pub fn reassemble(
     }
     original.table_columns.clear();
     portable::absolute_inputs(&mut original)?;
+    projection::preflight(&original)?;
     let temp = tempfile::Builder::new()
         .prefix(".partial-ensemble-")
         .tempdir_in(out.parent().ok_or("无效路径")?)?;
@@ -2647,6 +2813,7 @@ pub fn reassemble(
     let inputs = original
         .layers
         .iter()
+        .chain(original.scenarios.values().flatten())
         .map(|p| checksum(p))
         .collect::<Result<Vec<_>>>()?;
     blends::generate(&original, previous, temp.path(), &index, progress)?;
@@ -2655,6 +2822,7 @@ pub fn reassemble(
             != original
                 .layers
                 .iter()
+                .chain(original.scenarios.values().flatten())
                 .map(|p| checksum(p))
                 .collect::<Result<Vec<_>>>()?
     {
@@ -2667,6 +2835,7 @@ pub fn reassemble(
         )?,
     )?;
     progress.check()?;
+    projection::children(temp.path(), vec![])?;
     archive::seal(temp.path(), "assembly.json", progress)?;
     progress.check()?;
     fs::rename(temp.path(), out)?;

@@ -309,7 +309,9 @@ unsafe fn inspector(dc: HDC, s: &Screen) {
     tx(
         dc,
         rect(left, p.top + 17, w - 32, 24),
-        if u.page == Page::Example {
+        if d.projection.batch_context {
+            "批量投影检查器"
+        } else if u.page == Page::Example {
             "当前工程 · 示例未载入"
         } else {
             "工程检查器"
@@ -320,15 +322,52 @@ unsafe fn inspector(dc: HDC, s: &Screen) {
         0,
     );
     let mut y = p.top + if p.bottom - p.top < 235 { 45 } else { 54 };
-    let rows = [
-        ("响应类型", d.response.clone()),
-        ("样本数", d.rows.clone()),
-        ("环境变量", d.nvars.to_string()),
-        ("参数来源", d.source.clone()),
-        ("基础模型", d.models.clone()),
-        ("并行上限", d.workers.clone()),
-        ("情景数", d.nscenarios.to_string()),
-    ];
+    let batch = &d.projection;
+    let rows = if batch.batch_context {
+        [
+            ("归档响应", batch.archive_response.clone()),
+            ("可用成员", batch.available.to_string()),
+            (
+                "本批选择",
+                if batch.member_count == 0 {
+                    "自动".into()
+                } else {
+                    format!("{} 个", batch.member_count)
+                },
+            ),
+            (
+                "输入来源",
+                if batch.using_stacks {
+                    "预测栈".into()
+                } else {
+                    "环境变量".into()
+                },
+            ),
+            ("输入时段", batch.input_count.to_string()),
+            (
+                "附加图层",
+                format!("二值 {} · 过滤 {}", batch.binary_count, batch.filter_count),
+            ),
+            (
+                "变化配对",
+                if batch.pair_count == 0 {
+                    "自动".into()
+                } else {
+                    format!("{} 组", batch.pair_count)
+                },
+            ),
+        ]
+    } else {
+        [
+            ("响应类型", d.response.clone()),
+            ("样本数", d.rows.clone()),
+            ("环境变量", d.nvars.to_string()),
+            ("参数来源", d.source.clone()),
+            ("基础模型", d.models.clone()),
+            ("并行上限", d.workers.clone()),
+            ("情景数", d.nscenarios.to_string()),
+        ]
+    };
     let step = ((p.bottom - y - 9) / 7).clamp(16, 32);
     for (name, value) in rows {
         tx(dc, rect(left, y, 80, step), name, 14, false, MUTED, 0);
@@ -351,12 +390,22 @@ unsafe fn inspector(dc: HDC, s: &Screen) {
     y += 19;
     tx(dc, rect(left, y, w, 24), "准备进度", 15, true, INK, 0);
     y += 32;
-    for (title, done) in [
-        ("观测记录", !d.csv.is_empty()),
-        ("环境变量", d.nvars > 0),
-        ("算法选择", !d.models.is_empty()),
-        ("计算结果", d.ready),
-    ] {
+    let tasks = if batch.batch_context {
+        [
+            ("来源目录", !batch.root.is_empty()),
+            ("成员匹配", batch.members_valid),
+            ("投影输入", batch.input_count > 0),
+            ("批量结果", batch.batch_result && d.ready),
+        ]
+    } else {
+        [
+            ("观测记录", !d.csv.is_empty()),
+            ("环境变量", d.nvars > 0),
+            ("算法选择", !d.models.is_empty()),
+            ("计算结果", d.ready),
+        ]
+    };
+    for (title, done) in tasks {
         if y + 25 >= p.bottom {
             break;
         }
@@ -481,6 +530,8 @@ unsafe fn scene(dc: HDC, s: &Screen) {
         rect(l + 17, 35, tw, 20),
         if d.busy {
             "任务运行中"
+        } else if d.projection.batch_context {
+            d.projection.subtitle(d.ready)
         } else if d.ready {
             "已生成结果"
         } else if d.csv.is_empty() {
@@ -641,8 +692,11 @@ pub(super) unsafe fn button(hwnd: HWND, param: LPARAM) -> LRESULT {
         let selected = nav && u.page.tab() == (id - 150) as usize
             || id == 159 && !u.facts.table
             || id == 160 && u.facts.table;
-        let primary = matches!(id, 3 | 156 | 133 | 178 | 172);
-        let accent = matches!(id, 1 | 2 | 8 | 51 | 102 | 162 | 164 | 157 | 171 | 182);
+        let primary = matches!(id, 3 | 156 | 133 | 178 | 172 | 193 | 238 | 247);
+        let accent = matches!(
+            id,
+            1 | 2 | 8 | 51 | 102 | 162 | 164 | 157 | 171 | 182 | 184..=187 | 197 | 236 | 243
+        );
         let bg = if rail {
             RAIL
         } else if (fixed && s.atlas.is_none())
@@ -759,8 +813,11 @@ pub(super) unsafe fn button(hwnd: HWND, param: LPARAM) -> LRESULT {
 
 // 保留系统的选择、键盘和辅助技术接口，只接管折叠状态和复选框外观。
 pub(super) unsafe fn skin(hwnd: HWND) {
-    for id in 1..=183 {
-        if desk::combo(id) || matches!(id, 24 | 30..=43 | 47 | 58 | 75 | 122 | 125 | 128 | 141) {
+    for id in 1..=projection::LAST {
+        if desk::combo(id)
+            || projection::metric_control(id)
+            || matches!(id, 24 | 30..=43 | 47 | 58 | 75 | 122 | 125 | 128 | 141)
+        {
             windows_sys::Win32::UI::Shell::SetWindowSubclass(
                 GetDlgItem(hwnd, id),
                 Some(field_proc),

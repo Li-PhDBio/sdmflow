@@ -35,6 +35,7 @@ pub(super) fn grouped(
         let mut member_ids = vec![];
         progress.step(format!("组合预测  {key}"))?;
         let mut combined = Bundle {
+            classes: 0,
             version: 1,
             reference: None,
             comparison: None,
@@ -61,6 +62,7 @@ pub(super) fn grouped(
             }
             let m = current.as_ref().ok_or("缺少组模型")?;
             if combined.variables.is_empty() {
+                combined.classes = m.classes;
                 combined.variables = m.variables.clone();
                 combined.ranges = m.ranges.clone();
             }
@@ -119,12 +121,9 @@ pub(super) fn grouped(
             )?,
         )?;
         archive::write_model(&dest, p, &combined, "ensemble")?;
-        let base = dest.join("current");
-        project(p, &combined, &p.layers, &base, None, progress)?;
-        for (name, set) in &p.scenarios {
-            project(p, &combined, set, &dest.join(name), Some(&base), progress)?;
-        }
+        projection::render_training(p, &combined, &dest, progress)?;
         let scores = ensemble_review::write(&dest, p, &combined, &sources, progress)?;
+        projection::finish_training(p, &combined, &dest, Some(&sources), progress)?;
         let primary = if table::csv(&p.layers) || p.layers.is_empty() {
             "predictions.csv"
         } else if p.ensemble == "EMfreq" {
