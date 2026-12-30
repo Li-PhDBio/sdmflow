@@ -1,0 +1,23 @@
+[package]
+name = "sdmflow-server"
+edition = "2024"
+version = "0.28.0"
+publish = false
+
+[dependencies]
+sdmflow-desktop = { path = "../sdmflow-desktop" }
+sdmflow-engine = { path = "../sdmflow-engine" }
+axum = { version = "0.8", default-features = false, features = ["http1","json","tokio","query"] }
+tokio = { version = "1", features = ["macros","rt-multi-thread","fs","net","io-util","signal","sync","time"] }
+tokio-util = { version = "0.7", features = ["io"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+base64 = "0.22"
+csv = "1"
+getrandom = "0.3"
+png = "0.18"
+sha2 = "0.10"
+tempfile = "3"
+zip = { version = "8", default-features = false }
+subtle = "2"
+futures-util = { version="0.3", default-features = false, features=["std"] }

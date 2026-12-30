@@ -150,6 +150,7 @@ struct Criterion<'a> {
     capped: bool,
     min_mass: f64,
     bounds: Option<&'a [Vec<f64>]>,
+    strict_cut: bool,
     lambda: f64,
     gamma: f64,
 }
@@ -175,6 +176,18 @@ fn quality(s: f64, w: f64, lambda: f64) -> f64 {
     }
 }
 impl Criterion<'_> {
+    fn midpoint(&self, lo: f64, hi: f64) -> f64 {
+        let mid = lo * 0.5 + hi * 0.5;
+        // gbm 左枝使用严格小于。训练时转换边界，保留已有模型的 <= 语义。
+        if self.strict_cut {
+            mid.next_down().max(lo)
+        } else if mid >= hi {
+            lo
+        } else {
+            mid
+        }
+    }
+
     fn fit(&self, rng: &mut Rng, ids: &mut [usize], depth: usize) -> Node {
         let sum = ids.iter().map(|&i| self.sum[i]).sum::<f64>();
         let mass = ids.iter().map(|&i| self.mass[i]).sum::<f64>();
@@ -270,12 +283,7 @@ impl Criterion<'_> {
                         }
                         limit
                     } else {
-                        let mid = lo * 0.5 + hi * 0.5;
-                        if mid >= hi {
-                            lo
-                        } else {
-                            mid
-                        }
+                        self.midpoint(lo, hi)
                     };
                     improvement = gain;
                     best = Some((feature, cut));
@@ -408,6 +416,7 @@ impl Trees {
                 capped: false,
                 min_mass: 0.,
                 bounds: None,
+                strict_cut: false,
                 mtry,
                 depth: if cta { opt.cta_depth } else { opt.depth },
                 min: if cta { opt.cta_min_leaf } else { opt.min_leaf },
@@ -465,7 +474,14 @@ impl Trees {
             } else {
                 opt.gbm_shrinkage
             };
-            let count = ((fraction * n as f64).round() as usize).clamp(1, n);
+            let mut bag_rng = (!second && !numeric).then(|| crate::sampling::Sampler::new(seed));
+            let size = fraction * n as f64;
+            let count = if bag_rng.is_some() {
+                size.floor()
+            } else {
+                size.round()
+            };
+            let count = (count as usize).clamp(1, n);
             let cuts = if second && opt.xgb_histogram {
                 Some(histogram::cuts(&d.features, &weights, p)?)
             } else {
@@ -504,7 +520,11 @@ impl Trees {
                         weights[i] * (mu * (1. - mu)).max(1e-8)
                     });
                 }
-                rng.shuffle(&mut rows);
+                if let Some(bag_rng) = &mut bag_rng {
+                    gbm::sample(bag_rng, &mut rows, count);
+                } else {
+                    rng.shuffle(&mut rows);
+                }
                 let criterion = Criterion {
                     x: &d.features,
                     sum: &gradient,
@@ -514,6 +534,7 @@ impl Trees {
                     log_link,
                     capped: log_link && second,
                     bounds: cuts.as_deref(),
+                    strict_cut: bag_rng.is_some(),
                     min_mass: if (log_link || opt.xgb_histogram) && second {
                         1.
                     } else {
@@ -657,6 +678,7 @@ impl ClassBoost {
                     capped: false,
                     min_mass: 1.,
                     bounds: None,
+                    strict_cut: false,
                     lambda: o.lambda,
                     gamma: 2. * o.gamma,
                 };

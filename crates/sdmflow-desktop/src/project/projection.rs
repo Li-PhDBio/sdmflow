@@ -5,6 +5,8 @@ mod batch;
 mod ranges;
 pub(super) use batch::finish_forecast;
 pub(super) use ranges::describe;
+pub(crate) use ranges::grid;
+pub(super) mod contrast;
 mod thresholds;
 pub use batch::{project_batch, projection_catalog, projection_response};
 pub const PROJECTION_METRICS: &[&str] = &[
@@ -205,6 +207,7 @@ fn finish(
         }
         scenes.push(json!({"name":name,"raster":grid,"primary":if !grid{"predictions.csv"}else if p.binary(){"probability.tif"}else if p.ensemble=="EMfreq"{"frequency.tif"}else{"prediction.tif"}}));
     }
+    contrast::write(dir, b, inputs, progress)?;
     let rows = ranges::compare(p, b, dir, &raster, &cols, progress)?;
     let index = json!({"schema":1,"response":p.response,"method":p.ensemble,"scenarios":scenes,"binary_metrics":p.binary_metrics,"filter_metrics":p.filter_metrics,
     "default_cutoff":p.binary().then_some(p.cutoff),"products":cols,"unavailable":missing,"ranges":rows,"comparison":if p.range_pairs.is_empty(){"automatic"}else{"explicit"}});

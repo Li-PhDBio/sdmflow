@@ -7,25 +7,37 @@ pub(crate) fn archive_member_method(root: &Path) -> Result<String> {
         .unwrap_or_default()
         .to_owned())
 }
+mod applicability;
+mod climate;
+pub use applicability::AoaOptions;
+pub use climate::ClimateGroup;
 mod archive;
 mod background;
 mod blends;
 mod ensemble_review;
 mod execution;
 mod figures;
+mod group_diagnostics;
 mod groups;
+pub use group_diagnostics::GroupDiagnostics;
 mod partitions;
 mod portable;
 mod prepare;
 mod projection;
+pub(super) use projection::grid as geography_grid;
 pub use projection::{project_batch, projection_catalog, projection_response, PROJECTION_METRICS};
 mod settings;
 mod statistics;
 pub use statistics::export_metric_guide;
+mod environment;
+mod screening;
 mod thinning;
+pub use environment::Axis as EnvironmentalBin;
 mod training;
 pub use portable::{export_portable, recover_portable};
 pub use prepare::{prepare, Preparation};
+pub use training::{evaluate_folds, FoldEvaluation, Search};
+mod spatial_cv;
 mod splits;
 mod table;
 use super::{
@@ -41,6 +53,7 @@ use sdmflow_engine::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashSet;
+pub use table::StackValueError;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -146,6 +159,10 @@ pub struct Project {
     pub selection_metric: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ensemble_rules: Vec<EnsembleRule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_diagnostics: Option<GroupDiagnostics>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<sdmflow_engine::screen::Screen>,
     pub selection_dataset: String,
     pub score_threshold: Option<f64>,
     pub weight_decay: Option<f64>,
@@ -162,6 +179,12 @@ pub struct Project {
     pub interactions: usize,
     pub curve_fixed: String,
     pub bivariate: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub aoa: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub climate_groups: Vec<ClimateGroup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aoa_options: Option<AoaOptions>,
     pub curve_points: usize,
     pub surface_points: usize,
     pub odmap: BTreeMap<usize, String>,
@@ -185,6 +208,12 @@ pub struct Project {
     pub tree: sdmflow_engine::trees::TreeOptions,
     pub response: String,
     pub cv: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cv_group: Option<String>,
+    #[serde(skip_serializing_if = "spatial_cv::zero")]
+    pub cv_block_km: f64,
+    #[serde(skip_serializing_if = "spatial_cv::zero")]
+    pub cv_buffer_km: f64,
     pub balance: String,
     pub folds: usize,
     pub seed: u64,
@@ -199,6 +228,8 @@ pub struct Project {
     pub factor_priority: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub priority_masks: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bias_layer: Option<PathBuf>,
     pub pseudo_absence: String,
     pub min_km: f64,
     pub max_km: Option<f64>,
@@ -216,6 +247,12 @@ pub struct Project {
     pub ensemble: String,
     pub min_auc: Option<f64>,
     pub alpha: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_filter: Vec<EnvironmentalBin>,
+    #[serde(skip_serializing_if = "environment::is_first")]
+    pub env_keep: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_seed: Option<u64>,
     pub thin_km: f64,
     pub deduplicate: bool,
     pub importance_reps: usize,
@@ -226,6 +263,8 @@ pub struct Project {
     pub tune: bool,
     pub parameters: sdmflow_engine::options::Parameters,
     pub grid: BTreeMap<String, Vec<f64>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub search: BTreeMap<String, Search>,
     pub tuning_metric: Option<String>,
 }
 impl Default for Project {
@@ -237,6 +276,8 @@ impl Default for Project {
             member_source: "full".into(),
             selection_metric: None,
             ensemble_rules: vec![],
+            group_diagnostics: None,
+            screen: None,
             selection_dataset: "auto".into(),
             score_threshold: None,
             weight_decay: None,
@@ -252,6 +293,9 @@ impl Default for Project {
             interactions: 0,
             curve_fixed: "mean".into(),
             bivariate: false,
+            aoa: false,
+            climate_groups: Vec::new(),
+            aoa_options: None,
             curve_points: 100,
             surface_points: 25,
             odmap: Default::default(),
@@ -269,6 +313,9 @@ impl Default for Project {
             models: vec!["GLM".into(), "SRE".into()],
             response: "presence".into(),
             cv: "kfold".into(),
+            cv_group: None,
+            cv_block_km: 0.,
+            cv_buffer_km: 0.,
             balance: "presences".into(),
             folds: 5,
             seed: 42,
@@ -281,6 +328,7 @@ impl Default for Project {
             aggregation: 1,
             factor_priority: vec![],
             priority_masks: vec![],
+            bias_layer: None,
             pseudo_absence: "random".into(),
             min_km: 0.,
             max_km: None,
@@ -297,6 +345,9 @@ impl Default for Project {
             ensemble: "EMmean".into(),
             min_auc: None,
             alpha: 0.05,
+            env_filter: Vec::new(),
+            env_keep: "first".into(),
+            env_seed: None,
             thin_km: 0.,
             deduplicate: false,
             importance_reps: 1,
@@ -307,6 +358,7 @@ impl Default for Project {
             tune: false,
             parameters: Default::default(),
             grid: Default::default(),
+            search: Default::default(),
             tuning_metric: None,
         }
     }
@@ -325,7 +377,20 @@ impl Project {
         if (self.reference_options || boss) && q.binary() && q.weights == "balanced" {
             q.prevalence = Some(q.prevalence.unwrap_or(0.5));
         }
-        if algo == "DNN" && self.dnn_recipe != "inherit" {
+        if algo == "DNN" && self.dnn_recipe == "cito_matched" {
+            let p = &mut q.parameters;
+            q.tune = false;
+            p.torch_cpu = true;
+            p.dnn_layers = vec![16, 8];
+            p.dnn_activation = "tanh".into();
+            p.dnn_optimizer = "adam".into();
+            p.dnn_sample_sd = true;
+            p.dnn_auto_batch = false;
+            p.batch = 32;
+            p.epochs = Some(80);
+            p.decay = 0.;
+            p.learning_rate = 0.01;
+        } else if algo == "DNN" && self.dnn_recipe != "inherit" {
             let p = &mut q.parameters;
             p.dnn_activation = if self.dnn_recipe == "tanh_sgd" {
                 "tanh"
@@ -468,7 +533,11 @@ impl Project {
         }
     }
     fn wants_blends(&self) -> bool {
-        !self.ensemble_rules.is_empty()
+        // Preserve the existing full-refit grouping path for repeated jobs.
+        let needs_group = self.group_diagnostics.is_some()
+            && (self.em_by == "PA+run" || (self.pa_repetitions == 1 && self.cv_repetitions == 1));
+        needs_group
+            || !self.ensemble_rules.is_empty()
             || self.member_source != "full"
             || self.selection_dataset != "auto"
             || self.selection_metric.is_some()
@@ -557,6 +626,7 @@ impl Project {
         for path in std::iter::once(&mut p.observations)
             .chain(p.layers.iter_mut())
             .chain(p.priority_masks.iter_mut())
+            .chain(p.bias_layer.iter_mut())
             .chain(p.mask.iter_mut())
             .chain(p.template.iter_mut())
             .chain(p.evaluation.iter_mut())
@@ -579,7 +649,13 @@ impl Project {
         }
         if !matches!(
             self.dnn_recipe.as_str(),
-            "inherit" | "cito_default" | "cito_lower" | "selu_adam" | "selu_sgd" | "tanh_sgd"
+            "inherit"
+                | "cito_matched"
+                | "cito_default"
+                | "cito_lower"
+                | "selu_adam"
+                | "selu_sgd"
+                | "tanh_sgd"
         ) {
             return Err("SDMFLOW_DNN_RECIPE: 无效的 DNN 训练方式".into());
         }
@@ -587,9 +663,31 @@ impl Project {
             return Err("SDMFLOW_OPTION_STRATEGY: 参考参数和 Bigboss 只能选一项".into());
         }
         projection::validate_options(self)?;
+        applicability::validate(self)?;
+        climate::validate(self)?;
         self.parameters.validate()?;
+        if self.dnn_recipe == "cito_matched"
+            && self.models.iter().any(|v| v == "DNN")
+            && !self.binary()
+        {
+            return Err("SDMFLOW_DNN_RECIPE: cito 对照仅用于二元或出现点响应".into());
+        }
+        if self.parameters.maxnet_solver == "glmnet" && self.models.iter().any(|v| v == "MAXNET") {
+            if self.weights != "uniform" || self.prevalence.is_some() {
+                return Err(
+                    "SDMFLOW_MAXNET_WEIGHTS: maxnet 参考路径仅支持等权样本，请关闭流行率加权"
+                        .into(),
+                );
+            }
+            if !self.categorical.is_empty() {
+                return Err("SDMFLOW_MAXNET_CONTINUOUS: maxnet 参考路径仅支持连续环境变量".into());
+            }
+        }
         diagnostics::validate(self)?;
+        group_diagnostics::validate(self)?;
         background::validate(self)?;
+        spatial_cv::validate(self)?;
+        environment::validate(self)?;
         if self
             .cv_series_length
             .is_some_and(|v| !(1..=50).contains(&v))
@@ -684,6 +782,7 @@ impl Project {
         if !matches!(self.alignment.as_str(), "strict" | "nearest" | "bilinear") {
             return Err("栅格对齐方式错误".into());
         }
+        training::validate_search(self)?;
         if self.grid.iter().any(|(key, v)| {
             !self.models.contains(key)
                 || v.is_empty()
@@ -740,6 +839,8 @@ impl Project {
                     self.cv.as_str(),
                     "random"
                         | "kfold"
+                        | "group"
+                        | "grid"
                         | "biomod_kfold"
                         | "biomod_random"
                         | "biomod_sample"
@@ -857,6 +958,7 @@ pub fn validate_scenario_name(name: &str) -> std::result::Result<(), String> {
                 | "AUX"
                 | "NUL"
                 | "CURRENT"
+                | "UNCERTAINTY"
                 | "PROJECTION"
                 | "FOLDS"
                 | "ENSEMBLES"
@@ -941,6 +1043,11 @@ impl Data {
     }
 }
 
+pub(super) fn geography_layers(p: &Project) -> Result<(Grid, Vec<String>, Vec<Layer>)> {
+    let d = Data::open(&p.layers, p)?;
+    Ok((d.grid, d.names, d.layers))
+}
+
 #[derive(Clone)]
 struct Record {
     id: u32,
@@ -997,7 +1104,8 @@ fn input(
             && (grid.is_some()
                 || p.thin_km > 0.
                 || p.pseudo_absence == "disk"
-                || matches!(p.cv.as_str(), "strat_x" | "strat_y" | "block")
+                || p.cv_buffer_km > 0.
+                || matches!(p.cv.as_str(), "strat_x" | "strat_y" | "block" | "grid")
                 || p.models.iter().any(|s| s == "MAXENT"))
     {
         return Err("当前计算需要完整的经纬度列".into());
@@ -1189,6 +1297,7 @@ fn sample(
     dropped: &mut Vec<(usize, &'static str)>,
     progress: &Progress,
     reserved: &HashSet<u32>,
+    env_audit: &mut environment::Audit,
 ) -> Result<Vec<Record>> {
     let g = &data.grid;
     let mut input = input(p, Some(g), progress, dropped)?;
@@ -1221,7 +1330,25 @@ fn sample(
         }
     }
     let mut rows = thinning::filter(input.values().cloned(), p.thin_km, dropped, progress)?;
+    *env_audit = environment::raster(
+        p,
+        &data.names,
+        g,
+        &mut data.layers,
+        &mut mask,
+        &mut rows,
+        dropped,
+        progress,
+    )?;
     if p.response == "presence" && p.pseudo_absence != "user" {
+        if p.bias_layer.is_some() {
+            let unavailable = input
+                .keys()
+                .copied()
+                .chain(reserved.iter().copied())
+                .collect();
+            return background::biased(p, data, rows, mask, &unavailable, progress);
+        }
         if p.reference_sampling {
             if rows.iter().any(|r| r.y == 0.) {
                 if p.aggregation > 1 {
@@ -1319,7 +1446,7 @@ fn sample(
 }
 
 fn folds(p: &Project, names: &[String], rows: &mut [Record]) -> Result<usize> {
-    let k = assign_folds(p, names, rows)?;
+    let (k, _) = spatial_cv::split(p, names, rows)?;
     validation_check(p, rows, k)?;
     Ok(k)
 }
@@ -1459,6 +1586,15 @@ fn assign_folds(p: &Project, names: &[String], rows: &mut [Record]) -> Result<us
 }
 
 fn validation_check(p: &Project, rows: &[Record], k: usize) -> Result<()> {
+    validate_roles(p, rows, k).map_err(|err| {
+        if p.cv_buffer_km > 0. && !spatial_cv::per_fold(p) {
+            return format!("SDMFLOW_CV_BUFFER_EMPTY: {err}。缓冲排除行不进入训练、验证或本次全量拟合，请检查距离与样本构成").into();
+        }
+        err
+    })
+}
+
+fn validate_roles(p: &Project, rows: &[Record], k: usize) -> Result<()> {
     let stratified = p.binary() || p.factor();
     let groups = if p.binary() {
         2
@@ -1467,6 +1603,9 @@ fn validation_check(p: &Project, rows: &[Record], k: usize) -> Result<()> {
     } else {
         1
     };
+    if stratified && !(2..=64).contains(&groups) {
+        return Err("响应列至少需要两个类别".into());
+    }
     if p.cv == "calibration" {
         return splits::check_mask(rows, groups, stratified, p.binary()).map(|_| ());
     }
@@ -2029,6 +2168,8 @@ pub fn run_with(p: &Project, out: &Path, progress: &Progress) -> Result<Summary>
     run_one(&job, out, out, progress)
 }
 struct PreparedData {
+    env_audit: environment::Audit,
+    design: spatial_cv::Design,
     rows: Vec<Record>,
     external: Vec<Record>,
     names: Vec<String>,
@@ -2045,6 +2186,7 @@ fn collect_samples(p: &Project, progress: &Progress) -> Result<PreparedData> {
         Some(Data::open(&p.layers, p)?)
     };
     let mut dropped = Vec::new();
+    let mut env_audit = environment::Audit::default();
     let external = if let Some(path) = &p.evaluation {
         let mut ev = p.clone();
         ev.observations = path.clone();
@@ -2055,22 +2197,32 @@ fn collect_samples(p: &Project, progress: &Progress) -> Result<PreparedData> {
         }
         ev.pseudo_absence = "random".into();
         ev.thin_km = 0.;
+        ev.env_filter.clear();
+        ev.env_keep = "first".into();
+        ev.env_seed = None;
         ev.deduplicate = false;
         ev.cv = "kfold".into();
         ev.weights = "uniform".into();
         if let Some(d) = data.as_mut() {
-            sample(&ev, d, &mut vec![], progress, &HashSet::new())?
+            sample(
+                &ev,
+                d,
+                &mut vec![],
+                progress,
+                &HashSet::new(),
+                &mut Default::default(),
+            )?
         } else {
-            table::observations(&ev, &mut vec![], progress)?
+            table::observations(&ev, &mut vec![], progress, &mut Default::default())?
         }
     } else {
         Vec::new()
     };
     let occupied = external.iter().map(|r| r.id).collect::<HashSet<_>>();
     let mut rows = if let Some(d) = data.as_mut() {
-        sample(p, d, &mut dropped, progress, &occupied)?
+        sample(p, d, &mut dropped, progress, &occupied, &mut env_audit)?
     } else {
-        let rows = table::observations(p, &mut dropped, progress)?;
+        let rows = table::observations(p, &mut dropped, progress, &mut env_audit)?;
         if !external.is_empty() {
             // Both partitions must use the same identity, even when just one CSV has coordinates.
             let spatial = rows
@@ -2112,17 +2264,21 @@ fn collect_samples(p: &Project, progress: &Progress) -> Result<PreparedData> {
             })
         });
     }
+    let names = data.as_ref().map_or(&p.table_columns, |d| &d.names);
+    let (k, mut design) = spatial_cv::split(p, names, &mut rows)?;
+    design.check_external(p, &external)?;
+    let names = names.clone();
+    let mut protected = background::protect_levels(p, &names, &mut rows)?;
+    drop(data);
+    design.exclude(p, &mut rows, &mut dropped, &mut protected, k, progress)?;
     let n_pres = if p.binary() {
         rows.iter().filter(|r| r.y == 1.).count()
     } else {
         0
     };
-    let names = data.as_ref().map_or(&p.table_columns, |d| &d.names);
-    let k = assign_folds(p, names, &mut rows)?;
-    let names = names.clone();
-    let protected = background::protect_levels(p, &names, &mut rows)?;
-    drop(data);
     Ok(PreparedData {
+        env_audit,
+        design,
         rows,
         external,
         names,
@@ -2139,6 +2295,8 @@ fn run_one(p: &Project, out: &Path, cache_location: &Path, progress: &Progress) 
     let hashes = sources(p)?;
     let cache = Cache::new(cache_location, p, &hashes)?;
     let PreparedData {
+        env_audit,
+        design,
         rows,
         external,
         names,
@@ -2147,13 +2305,18 @@ fn run_one(p: &Project, out: &Path, cache_location: &Path, progress: &Progress) 
         k,
         protected,
     } = collect_samples(p, progress)?;
-    validation_check(p, &rows, k)?;
+    design.check(p, &names, &rows, k)?;
     background::check_levels(p, &names, &rows, &external)?;
     let transaction = tempfile::Builder::new()
         .prefix(".partial-")
         .tempdir_in(out.parent().ok_or("SDMFLOW_OUTPUT_PATH")?)?;
     let stage = transaction.path().to_path_buf();
-    let mut trained = training::build(&stage, &external, p, &rows, &names, k, progress, &cache)?;
+    env_audit.write(&stage)?;
+    screening::export(&stage, p, &names, &rows, k, true, &design)?;
+    let support = applicability::fit(p, &names, &rows, progress)?;
+    let mut trained = training::build(
+        &stage, &external, p, &rows, &names, k, progress, &cache, &design,
+    )?;
     fs::write(stage.join("project.json"), serde_json::to_vec_pretty(&p)?)?;
     fs::write(
         stage.join("metrics.json"),
@@ -2174,12 +2337,15 @@ fn run_one(p: &Project, out: &Path, cache_location: &Path, progress: &Progress) 
     }
     trained.bundle = bundle;
     write_samples(&stage, &rows, &trained)?;
-    prepare::masks(&stage.join("calibration.csv"), p, &rows, k)?;
+    prepare::masks(&stage.join("calibration.csv"), p, &rows, k, &design)?;
+    design.write(&stage, p, &rows, k, progress)?;
     background::write_rows(&stage, &rows, p, &protected)?;
     groups::independent(p, &stage, &external, &rows, &trained.bundle)?;
     analysis(p, &stage, &rows, &trained, progress)?;
     let preview = projection::render_training(p, &trained.bundle, &stage, progress)?;
     projection::finish_training(p, &trained.bundle, &stage, None, progress)?;
+    applicability::publish(p, &names, &stage, support.as_ref(), progress)?;
+    climate::publish(p, &stage, progress)?;
     progress.step("生成模型诊断与图表")?;
     diagnostics::write_rows(&stage, &rows, &trained, p)?;
     statistics::write_single(&stage, p, &species, &trained, progress)?;
@@ -2271,16 +2437,19 @@ impl Progress {
     }
 }
 
-fn sources(p: &Project) -> Result<BTreeMap<PathBuf, String>> {
-    let mut map = BTreeMap::new();
-    for path in std::iter::once(&p.observations)
+fn fitting_files(p: &Project) -> impl Iterator<Item = &PathBuf> {
+    std::iter::once(&p.observations)
         .chain(p.layers.iter())
         .chain(p.priority_masks.iter())
+        .chain(p.bias_layer.iter())
         .chain(p.mask.iter())
         .chain(p.template.iter())
         .chain(p.evaluation.iter())
-        .chain(p.scenarios.values().flatten())
-    {
+}
+
+fn sources(p: &Project) -> Result<BTreeMap<PathBuf, String>> {
+    let mut map = BTreeMap::new();
+    for path in fitting_files(p).chain(p.scenarios.values().flatten()) {
         map.insert(path.clone(), checksum(path)?);
     }
     Ok(map)
@@ -2290,14 +2459,50 @@ struct Cache {
     path: PathBuf,
     key: String,
 }
-const CACHE_INPUTS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/cache_inputs.rs"));
+// Defaults are conservative: a new setting invalidates a fit unless explicitly excluded.
+fn fit_identity(p: &Project, hashes: &BTreeMap<PathBuf, String>) -> Result<Vec<u8>> {
+    let mut model = p.clone();
+    model.workers = 1;
+    model.scenarios.clear();
+    model.binary_metrics.clear();
+    model.filter_metrics.clear();
+    model.range_pairs.clear();
+    model.projection_members.clear();
+    model.prediction_stacks.clear();
+    model.odmap.clear();
+    model.ensemble_rules.clear();
+    model.group_diagnostics = None;
+    model.user_scores.clear();
+    model.chosen_members.clear();
+    model.curve_fixed.clear();
+    model.curve_points = 0;
+    model.surface_points = 0;
+    model.bivariate = false;
+    model.aoa = false;
+    model.climate_groups.clear();
+    model.aoa_options = None;
+    model.importance_reps = 0;
+    let inputs = fitting_files(&model)
+        .map(|path| hashes.get(path).ok_or("SDMFLOW_MISSING_FIT_INPUT"))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    for path in std::iter::once(&mut model.observations)
+        .chain(&mut model.layers)
+        .chain(&mut model.priority_masks)
+        .chain(&mut model.bias_layer)
+        .chain(&mut model.mask)
+        .chain(&mut model.template)
+        .chain(&mut model.evaluation)
+    {
+        *path = path.components().collect();
+    }
+    Ok(serde_json::to_vec(&(&model, inputs))?)
+}
+
+const CACHE_INPUTS: &[(&str, [u8; 32])] = include!(concat!(env!("OUT_DIR"), "/cache_inputs.rs"));
 impl Cache {
     fn new(out: &Path, p: &Project, hashes: &BTreeMap<PathBuf, String>) -> Result<Self> {
         let mut digest = Sha256::new();
-        // Scheduling affects throughput but never the estimator or its random stream.
-        let mut scientific = p.clone();
-        scientific.workers = 1;
-        digest.update(serde_json::to_vec(&(&scientific, hashes))?);
+        digest.update(fit_identity(p, hashes)?);
         digest.update(env!("CARGO_PKG_VERSION").as_bytes());
         for &(path, code) in CACHE_INPUTS {
             digest.update((path.len() as u64).to_le_bytes());
@@ -2438,6 +2643,9 @@ fn analysis(
 
 fn replicate(p: &Project, pa: usize, cv: usize) -> Project {
     let mut job = p.clone();
+    if p.env_keep == "seeded" {
+        job.env_seed = Some(p.env_seed.unwrap_or(p.seed));
+    }
     job.cv_repetitions = 1;
     job.cv_column = cv + 1;
     job.pa_column = pa + 1;
@@ -2449,6 +2657,7 @@ fn replicate(p: &Project, pa: usize, cv: usize) -> Project {
         });
         job.models_pa.clear();
         job.grid.retain(|algo, _| job.models.contains(algo));
+        job.search.retain(|algo, _| job.models.contains(algo));
     }
     if p.cv_repetitions > 1
         || p.response == "presence" && (p.reference_sampling || !p.background_sizes.is_empty())
@@ -2633,6 +2842,7 @@ pub fn forecast(
         return Err("变量个数不匹配".into());
     }
     p.priority_masks.clear();
+    p.bias_layer = None;
     p.mask = None;
     if table::csv(&sorted) {
         p.template = None;
@@ -2712,6 +2922,9 @@ pub fn reassemble(
     progress: &Progress,
 ) -> Result<()> {
     let _precision = execution::numeric_context();
+    if !p.climate_groups.is_empty() {
+        return Err("SDMFLOW_CLIMATE_REUSE: 多气候模式方差分解需与单模型共同训练并投影".into());
+    }
     progress.step("核对已保存的模型目录和项目参数")?;
     if out.try_exists()? || layers.is_empty() {
         return Err("需要新的输出目录和预测变量".into());
@@ -2732,11 +2945,13 @@ pub fn reassemble(
     }
     archive::verify_outputs(previous, &audit)?;
     let mut original = Project::load(&previous.join("project.json"))?;
+    original.climate_groups.clear();
     original.ensemble = p.ensemble.clone();
     original.member_source = p.member_source.clone();
     original.em_by = p.em_by.clone();
     original.selection_metric = p.selection_metric.clone();
     original.ensemble_rules = p.ensemble_rules.clone();
+    original.group_diagnostics = p.group_diagnostics.clone();
     original.selection_dataset = p.selection_dataset.clone();
     original.chosen_members = p.chosen_members.clone();
     original.user_scores = p.user_scores.clone();
@@ -2750,6 +2965,7 @@ pub fn reassemble(
     original.auto_threshold = p.auto_threshold;
     original.alignment = p.alignment.clone();
     original.priority_masks.clear();
+    original.bias_layer = None;
     original.mask = None;
     original.template = if table::csv(layers) {
         None
@@ -2844,6 +3060,19 @@ pub fn reassemble(
 
 #[cfg(test)]
 mod cache_coverage {
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn checkpoint_fingerprint_excludes_views_and_command_dispatch() {
+        for (path, _) in super::CACHE_INPUTS {
+            assert!(!path.starts_with("src/native/"));
+            assert!(!matches!(
+                *path,
+                "src/main.rs" | "src/atlas.rs" | "src/commands.rs"
+            ));
+        }
+    }
+
     #[test]
     fn nested_tree_sources_are_part_of_the_cache_key() {
         for name in ["forest.rs", "gbm.rs", "histogram.rs", "poisson.rs"] {
@@ -2854,12 +3083,14 @@ mod cache_coverage {
                 .expect("missing tree source");
             assert_eq!(
                 *bytes,
-                std::fs::read(
-                    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                        .join("..")
-                        .join(suffix)
-                )
-                .unwrap()
+                <[u8; 32]>::from(Sha256::digest(
+                    std::fs::read(
+                        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                            .join("..")
+                            .join(suffix)
+                    )
+                    .unwrap()
+                ))
             );
         }
     }

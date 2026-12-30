@@ -1,6 +1,7 @@
 use super::*;
 use std::fmt::Write as _;
-pub(super) fn grid(
+mod centroid;
+pub(crate) fn grid(
     file: &Path,
     g: &Grid,
     progress: &Progress,
@@ -37,7 +38,7 @@ pub(super) fn grid(
 pub(in crate::project) fn describe(r: &Range, areas: [f64; 4], ordinal: bool) -> Value {
     let total = r.loss + r.stable_pres + r.stable_abs + r.gain;
     let mut data = json!(r.report());
-    data["km2"] = json!({"loss":areas[0],"stable_presence":areas[1],"stable_absence":areas[2],"gain":areas[3],"sphere_radius_km":6371.0088});
+    data["km2"] = json!({"loss":areas[0],"stable_presence":areas[1],"stable_absence":areas[2],"gain":areas[3],"sphere_radius_km":centroid::RADIUS_KM});
     data["common_cells"] = json!(total);
     data["status"] = json!(if total == 0 { "no_common_cells" } else { "ok" });
     data["basis"] = json!(if ordinal {
@@ -66,27 +67,42 @@ fn pair(
     let mut first = Layer::open(&dir.join(a).join(format!("{name}.tif")))?;
     let mut last = Layer::open(&dir.join(b).join(format!("{name}.tif")))?;
     if first.grid != last.grid {
-        return Ok(json!({"status":"different_grid"}));
+        return Ok(
+            json!({"status":"different_grid","centroid":centroid::Pair::default().report(ordinal,None)}),
+        );
     }
     let g = first.grid.clone();
     let mut r = Range::default();
     let mut occupancy = Range::default();
+    let mut centers = centroid::Pair::new(&g);
     let mut areas = [0.; 4];
     fs::create_dir_all(folder)?;
     grid(&folder.join("change.tif"), &g, progress, |y, row| {
         let top = (g.y - y as f64 * g.dy).to_radians();
-        let km = 6371.0088_f64.powi(2)
+        let km = centroid::RADIUS_KM.powi(2)
             * g.dx.to_radians()
             * (top.sin() - (top - g.dy.to_radians()).sin()).abs();
-        for ((out, &x), &z) in row.iter_mut().zip(first.row(y)?).zip(last.row(y)?) {
+        let mut observe = centers.row(g.y - (f64::from(y) + 0.5) * g.dy, km);
+        for (col, ((out, &x), &z)) in row
+            .iter_mut()
+            .zip(first.row(y)?)
+            .zip(last.row(y)?)
+            .enumerate()
+        {
             if !x.is_finite() || !z.is_finite() {
                 continue;
             }
+            let (from, to) = if ordinal {
+                (x > 0., z > 0.)
+            } else {
+                (x >= 0.5, z >= 0.5)
+            };
+            observe(col, from, to);
             let delta = if ordinal {
-                occupancy.observe(x > 0., z > 0.);
+                occupancy.observe(from, to);
                 r.ordinal(x as usize, z as usize)
             } else {
-                r.observe(x >= 0.5, z >= 0.5)
+                r.observe(from, to)
             };
             *out = delta as f32;
             areas[(delta + 2) as usize] += km;
@@ -94,6 +110,7 @@ fn pair(
         Ok(())
     })?;
     let mut stats = describe(&r, areas, ordinal);
+    stats["centroid"] = centers.report(ordinal, stats["common_cells"].as_u64());
     let mut layers = vec!["change"];
     if ordinal {
         stats["nonzero_occupancy"] = json!(occupancy.report());
@@ -159,6 +176,18 @@ pub(super) fn compare(
             if v["status"] != "different_grid" {
                 v["folder"] = json!(rel);
                 save(&folder.join("range.json"), &v)?;
+                // The automatic base comparison can also have a legacy per-scene summary.
+                if p.range_pairs.is_empty()
+                    && a == "current"
+                    && matches!(metric, "default" | "ordinal")
+                {
+                    let file = dir.join(&b).join("range.json");
+                    if file.is_file() {
+                        let mut legacy = archive::json_file(&file)?;
+                        legacy["centroid"] = v["centroid"].clone();
+                        save(&file, &legacy)?;
+                    }
+                }
             }
             rows.push(v);
         }
@@ -341,6 +370,10 @@ pub(super) fn index(dest: &Path, v: &Value) -> Result<()> {
         html.push_str("</table></div>")
     }
     csv.flush()?;
+    if !ranges.is_empty() {
+        centroid::export(dest, ranges)?;
+        html.push_str(r#"<p><a href="centroids.csv">下载适生区质心位移表</a>　仅对共同有效像元，按球面像元面积加权计算单位向量均值。有序等级按非零占据计算。位移为大圆距离（km），初始方位角从真北顺时针计。没有可用质心时距离留空，质心重合时距离为 0，方位角留空。</p>"#);
+    }
     html.push_str("</section></html>");
     fs::write(dest.join("index.html"), html)?;
     Ok(())

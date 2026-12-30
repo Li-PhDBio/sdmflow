@@ -1,5 +1,5 @@
 use super::*;
-use sdmflow_desktop::atlas::{Atlas, Frame, Kind, Viewport};
+use sdmflow_desktop::atlas::{Atlas, Frame, Viewport};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 
 use super::layout::{rect, Rect};
@@ -210,18 +210,7 @@ impl Browser {
             ink,
             0,
         );
-        let legend = match view.kind {
-            Kind::Change => {
-                "红  丧失      绿  持续适生      米色  持续不适生      黄  新增".to_string()
-            }
-            Kind::Binary => "浅黄  0      深绿  1".to_string(),
-            _ => match (view.min, view.max) {
-                (Some(lo), Some(hi)) => {
-                    format!("浅黄  {lo:.4}         深绿  {hi:.4}     /     灰色为无数据")
-                }
-                _ => "窗口中没有有效像元".to_string(),
-            },
-        };
+        let legend = view.legend();
         let line = if narrow {
             rect(18, y + 24, g.width - 36, 22)
         } else {
@@ -243,7 +232,10 @@ impl Browser {
         let hint = if let Some(q) = probe {
             let v = q
                 .value
-                .map(|v| format!("{v:.7}"))
+                .map(|v| match view.kind.label(v) {
+                    Some(label) => format!("{v:.0}（{label}）"),
+                    None => format!("{v:.7}"),
+                })
                 .unwrap_or_else(|| "NoData".into());
             format!(
                 "行 {}　列 {}　经度 {:.6}　纬度 {:.6}　像元值 {v}",

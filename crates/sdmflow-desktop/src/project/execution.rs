@@ -72,6 +72,8 @@ pub(super) const MAX_WORKERS: usize = 8;
 
 #[derive(Debug, Serialize)]
 pub(super) struct Plan {
+    #[serde(skip)]
+    include_full: bool,
     workers_requested: usize,
     available: usize,
     pub worker_limit: usize,
@@ -84,9 +86,18 @@ pub(super) struct Plan {
 
 impl Plan {
     pub fn for_job(p: &Project, n: usize, variables: usize, k: usize) -> Self {
-        let jobs = p.models.len() * (k + 1);
+        Self::new(p, n, variables, k, true)
+    }
+
+    pub fn folds_only(p: &Project, n: usize, variables: usize, k: usize) -> Self {
+        Self::new(p, n, variables, k, false)
+    }
+
+    fn new(p: &Project, n: usize, variables: usize, k: usize, include_full: bool) -> Self {
+        let tasks_per_model = k + usize::from(include_full);
+        let jobs = p.models.len() * tasks_per_model;
         let serial_maxent_jobs = if p.models.iter().any(|m| m == "MAXENT") {
-            k + 1
+            tasks_per_model
         } else {
             0
         };
@@ -110,6 +121,7 @@ impl Plan {
             .min(memory_workers)
             .min(native_jobs.max(1));
         Self {
+            include_full,
             workers_requested: p.workers,
             available,
             worker_limit,
@@ -133,7 +145,7 @@ pub(super) fn ordered<T: Send>(
 ) -> Result<Vec<T>> {
     let mut tasks = Vec::with_capacity(plan.jobs);
     for (id, algo) in p.models.iter().enumerate() {
-        for fold in (1..=k).chain(std::iter::once(0)) {
+        for fold in (1..=k).chain(plan.include_full.then_some(0)) {
             tasks.push((id, fold, algo == "MAXENT"));
         }
     }

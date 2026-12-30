@@ -2,12 +2,58 @@ use super::figures::CSS;
 use super::*;
 use std::fmt::Write as _;
 
+mod predictor_qc;
+
 #[derive(Clone, Debug)]
 pub struct Preparation {
     pub validation_ready: bool,
+    pub issues: Vec<String>,
     pub jobs: usize,
     pub records: usize,
     pub presences: usize,
+}
+
+impl Preparation {
+    fn block(&mut self, name: &str, issue: &str) {
+        self.validation_ready = false;
+        self.issues.push(format!("{name} · {issue}"));
+    }
+
+    /// Return a verified check, preserving the latest job's counts and every blocker.
+    pub fn load(dir: &Path) -> Result<Option<Self>> {
+        let file = dir.join("preparation.json");
+        if !file.try_exists()? {
+            return Ok(None);
+        }
+        let audit = archive::json_file(&file)?;
+        if audit["status"] != "prepared" || !audit["artifacts_sha256"].is_string() {
+            return Err("SDMFLOW_BAD_PREPARATION".into());
+        }
+        archive::verify_outputs(dir, &audit)?;
+        let jobs = audit["jobs"].as_array().ok_or("SDMFLOW_BAD_PREPARATION")?;
+        let last = jobs.last().ok_or("SDMFLOW_BAD_PREPARATION")?;
+        let mut check = Self {
+            validation_ready: audit["validation_ready"] == true,
+            issues: Vec::new(),
+            jobs: jobs.len(),
+            records: last["n"].as_u64().ok_or("SDMFLOW_BAD_PREPARATION")? as usize,
+            presences: last["presences"].as_u64().unwrap_or(0) as usize,
+        };
+        if check.presences > check.records {
+            return Err("SDMFLOW_BAD_PREPARATION".into());
+        }
+        for job in jobs {
+            if let Some(issue) = job["validation_issue"].as_str() {
+                check.block(job["name"].as_str().unwrap_or("未知任务"), issue);
+            }
+        }
+        if !check.validation_ready && check.issues.is_empty() {
+            check
+                .issues
+                .push("归档无法确认训练条件，请重新核查分折".into());
+        }
+        Ok(Some(check))
+    }
 }
 
 fn rows_csv(file: &Path, names: &[String], rows: &[Record]) -> Result<()> {
@@ -47,7 +93,13 @@ fn rows_csv(file: &Path, names: &[String], rows: &[Record]) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn masks(file: &Path, p: &Project, rows: &[Record], k: usize) -> Result<()> {
+pub(super) fn masks(
+    file: &Path,
+    p: &Project,
+    rows: &[Record],
+    k: usize,
+    design: &spatial_cv::Design,
+) -> Result<()> {
     let mut table = csv::Writer::from_path(file)?;
     let group = if p.response == "presence" {
         format!("_PA{}", p.pa_column)
@@ -58,13 +110,15 @@ pub(super) fn masks(file: &Path, p: &Project, rows: &[Record], k: usize) -> Resu
     headers.extend((1..=k).map(|i| format!("{group}_RUN{i}")));
     headers.push(format!("{group}_allRun"));
     table.write_record(headers)?;
-    for row in rows {
+    for (index, row) in rows.iter().enumerate() {
         let mut line = vec![
             row.id.to_string(),
             row.source.map(|s| s.to_string()).unwrap_or_default(),
         ];
         line.extend((1..=k).map(|i| {
-            if row.fold == i {
+            if design.omitted(index, i) {
+                "NA".into()
+            } else if row.fold == i {
                 "FALSE".to_string()
             } else {
                 "TRUE".to_string()
@@ -103,6 +157,7 @@ pub fn prepare(p: &Project, out: &Path, progress: &Progress) -> Result<Preparati
     let mut result = Preparation {
         jobs: count,
         validation_ready: true,
+        issues: Vec::new(),
         records: 0,
         presences: 0,
     };
@@ -133,14 +188,27 @@ pub fn prepare(p: &Project, out: &Path, progress: &Progress) -> Result<Preparati
                 fs::create_dir(&folder)?;
             }
             let data = collect_samples(&job, progress)?;
-            let issue = validation_check(&job, &data.rows, data.k)
+            let issue = data
+                .design
+                .check(&job, &data.names, &data.rows, data.k)
                 .and_then(|_| {
                     background::check_levels(&job, &data.names, &data.rows, &data.external)
                 })
+                .and_then(|_| {
+                    screening::export(
+                        &folder,
+                        &job,
+                        &data.names,
+                        &data.rows,
+                        data.k,
+                        true,
+                        &data.design,
+                    )
+                })
                 .err()
                 .map(|e| e.to_string());
-            if issue.is_some() {
-                result.validation_ready = false;
+            if let Some(reason) = issue.as_deref() {
+                result.block(&name, reason);
             }
             result.records = data.rows.len();
             result.presences = data.n_pres;
@@ -148,7 +216,18 @@ pub fn prepare(p: &Project, out: &Path, progress: &Progress) -> Result<Preparati
             if !data.external.is_empty() {
                 rows_csv(&folder.join("evaluation.csv"), &data.names, &data.external)?;
             }
-            masks(&folder.join("calibration.csv"), &job, &data.rows, data.k)?;
+            masks(
+                &folder.join("calibration.csv"),
+                &job,
+                &data.rows,
+                data.k,
+                &data.design,
+            )?;
+            progress.step(format!("核查 {name} 各折训练样本的环境预测变量"))?;
+            predictor_qc::write(&folder, &name, &job, &data, progress)?;
+            data.design
+                .write(&folder, &job, &data.rows, data.k, progress)?;
+            data.env_audit.write(&folder)?;
             background::write_rows(&folder, &data.rows, &job, &data.protected)?;
             let mut table = csv::Writer::from_path(folder.join("partitions.csv"))?;
             table.write_record([
@@ -165,11 +244,17 @@ pub fn prepare(p: &Project, out: &Path, progress: &Progress) -> Result<Preparati
                     .iter()
                     .filter(|r| r.fold == k && r.y == 1.)
                     .count();
+                let (training, training_positive) = data
+                    .design
+                    .training(&data.rows, k)
+                    .fold((0usize, 0usize), |(n, pos), r| {
+                        (n + 1, pos + usize::from(r.y == 1.))
+                    });
                 table.serialize((
                     k,
-                    result.records - held,
+                    training,
                     held,
-                    job.binary().then(|| data.n_pres - positive),
+                    job.binary().then_some(training_positive),
                     job.binary().then_some(positive),
                 ))?;
             }
@@ -191,19 +276,21 @@ pub fn prepare(p: &Project, out: &Path, progress: &Progress) -> Result<Preparati
                 .unwrap_or_else(|| "通过".into());
             let _ = write!(
                 doc,
-                r#"<tr><td>{name}</td><td>{}</td><td>{held}</td><td>{}</td><td>{status}</td><td><a href="{prefix}samples.csv">记录</a>　<a href="{prefix}calibration.csv">训练掩码</a>　<a href="{prefix}partitions.csv">折统计</a></td></tr>"#,
+                r#"<tr><td>{name}</td><td>{}</td><td>{held}</td><td>{}</td><td>{status}</td><td><a href="{prefix}samples.csv">记录</a>　<a href="{prefix}calibration.csv">训练掩码</a>　<a href="{prefix}partitions.csv">折统计</a>　<a href="{prefix}predictor_summary.csv">变量与 VIF</a>　<a href="{prefix}predictor_correlations.csv">相关性</a></td></tr>"#,
                 result.records,
                 data.external.len()
             );
             index.push(json!({"name":name,"cv":job.cv,"folds":data.k,"n":result.records,"held_out":held,"evaluation":data.external.len(),
-                "presences":job.binary().then_some(data.n_pres),"excluded":data.dropped,"training_only_for_levels":data.protected,"validation_issue":issue}));
+                "presences":job.binary().then_some(data.n_pres),"excluded":data.dropped,"training_only_for_levels":data.protected,"validation_issue":issue,
+                "predictor_qc":{"partition":"training","summary":format!("{prefix}predictor_summary.csv"),"correlations":format!("{prefix}predictor_correlations.csv")}}));
         }
     }
     doc.push_str("</table><p>分折检查评估训练与验证记录数量及必要类别。此步骤不拟合模型，也不会生成适生性图或评估分数。</p>");
+    doc.push_str("<section><h2>训练折内的变量诊断</h2><p>各折只使用实际训练行，包含训练专用记录。留出、缓冲排除和外部评估记录不参与。每行等权，标准差的分母为样本数减一。Pearson 相关系数和方差膨胀因子（VIF）仅针对非常量连续变量。每个 VIF 以其他合格变量和截距为参照。</p><p>categorical 为分类变量，constant 为常量。insufficient_rows 表示样本不足，collinear 表示检测到线性依赖，numerical_issue 表示数值计算不可靠。空值不作零解释。诊断不会自动删减变量。</p></section>");
     if count > 1 {
         background::join(root, &plan)?;
         joined_masks(root, &plan, progress)?;
-        doc.push_str("<p><a href=\"calibration.csv\">全部分折训练掩码</a>。NA 表示该记录不属于相应的背景组。</p>");
+        doc.push_str("<p><a href=\"calibration.csv\">全部分折训练掩码</a>。NA 表示该记录未进入相应任务。</p>");
         if plan.response == "presence" {
             doc.push_str("<p><a href=\"pa_table.csv\">各背景组的联合掩码</a></p>");
         }
@@ -262,19 +349,27 @@ pub(super) fn joined_masks(root: &Path, p: &Project, progress: &Progress) -> Res
                     return Err("SDMFLOW_PA_INCONSISTENT".into());
                 }
                 let mut bits = 0u32;
+                let mut missing = 0u32;
                 for i in 0..len {
                     match &row[i + 2] {
                         "TRUE" => bits |= 1 << i,
                         "FALSE" => {}
+                        "NA" if p.cv_buffer_km > 0. && len > 1 => missing |= 1 << i,
                         _ => return Err("SDMFLOW_BAD_MASK_CELL".into()),
                     }
                 }
-                entries.push((id, bits));
+                entries.push((id, bits, missing));
             }
             entries.sort_unstable_by_key(|r| r.0);
-            columns.push((len, cv == p.cv_repetitions, entries.into_iter().peekable()));
+            let append_full = p.cv_buffer_km > 0. || cv == p.cv_repetitions;
+            columns.push((len, append_full, entries.into_iter().peekable()));
+            if p.cv_buffer_km > 0. {
+                headers.push(format!("{name}_RUN{cv}_allRun"));
+            }
         }
-        headers.push(format!("{name}_allRun"));
+        if p.cv_buffer_km == 0. {
+            headers.push(format!("{name}_allRun"));
+        }
     }
     let mut table = csv::Writer::from_path(root.join("calibration.csv"))?;
     table.write_record(headers)?;
@@ -286,9 +381,13 @@ pub(super) fn joined_masks(root: &Path, p: &Project, progress: &Progress) -> Res
         table.write_field(source)?;
         for (width, last, iter) in &mut columns {
             let present = iter.peek().is_some_and(|r| r.0 == id);
-            let bits = if present { iter.next().unwrap().1 } else { 0 };
+            let (_, bits, missing) = if present {
+                iter.next().unwrap()
+            } else {
+                (id, 0, u32::MAX)
+            };
             for j in 0..*width {
-                table.write_field(if !present {
+                table.write_field(if missing & (1 << j) != 0 {
                     "NA"
                 } else if (bits & (1 << j)) != 0 {
                     "TRUE"

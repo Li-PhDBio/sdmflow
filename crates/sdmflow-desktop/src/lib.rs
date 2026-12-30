@@ -2,8 +2,10 @@ pub mod atlas;
 mod crs;
 pub mod example;
 mod gdal_scale;
+pub mod geography;
 pub mod maxent_runner;
 pub mod project;
+pub mod regions;
 use sdmflow_engine::{
     model_glm::{GlmConfig, GlmModel},
     model_trait::{compute_metrics, SdmModel, TrainingData},
@@ -89,6 +91,21 @@ struct Layer {
     target: Option<(Grid, bool)>,
     aligned: Vec<f64>,
     aligned_y: Option<u32>,
+}
+
+/// Inspect a file with the same CRS and physical-unit checks used for training.
+/// For a projected source, bounds describe the derived longitude/latitude grid.
+pub fn raster_metadata(path: &Path) -> Result<serde_json::Value> {
+    let layer = Layer::open(path)?;
+    let grid = &layer.grid;
+    let epsg = layer.projection.as_ref().map_or(4326, |crs| crs.epsg);
+    Ok(json!({
+        "width": grid.width, "height": grid.height, "epsg": epsg,
+        "bounds_epsg": 4326, "west": grid.x, "east": grid.x + grid.dx * f64::from(grid.width),
+        "north": grid.y, "south": grid.y - grid.dy * f64::from(grid.height),
+        "dx": grid.dx, "dy": grid.dy, "scale": layer.transform.scale,
+        "offset": layer.transform.offset, "nodata": layer.nodata
+    }))
 }
 
 impl Layer {

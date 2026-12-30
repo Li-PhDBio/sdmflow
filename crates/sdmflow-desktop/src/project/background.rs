@@ -1,8 +1,11 @@
 use super::*;
 use sdmflow_engine::background::{level_sample, plan, BackgroundRng, NearestPresence};
 use std::collections::BTreeSet;
+mod bias;
+pub(super) use bias::biased;
 
 pub(super) fn validate(p: &Project) -> Result<()> {
+    bias::validate(p)?;
     if !p.background_sizes.is_empty()
         && (p.response != "presence"
             || p.pseudo_absence == "user"
@@ -523,6 +526,7 @@ pub(super) fn write_rows(
     if p.response != "presence" {
         return Ok(());
     }
+    bias::audit(dir, p, rows)?;
     let mut report = csv::Writer::from_path(dir.join("background.csv"))?;
     report.write_record([
         "pixel_id",
@@ -548,6 +552,8 @@ pub(super) fn write_rows(
                 "user"
             } else if row.source.is_some() {
                 "candidate"
+            } else if p.bias_layer.is_some() {
+                "biased_grid"
             } else {
                 "grid"
             },

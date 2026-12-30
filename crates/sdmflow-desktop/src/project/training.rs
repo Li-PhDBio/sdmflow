@@ -1,10 +1,34 @@
 //! Training, parameter search and deterministic reduction of model results.
 use super::*;
 
+mod search;
+mod tuning;
+mod validation;
+pub(super) use search::validate_search;
+pub use search::Search;
+pub use validation::{evaluate_folds, FoldEvaluation};
+
+pub(super) fn chosen_settings(
+    p: &Project,
+    algo: &str,
+    tuning: Option<&serde_json::Value>,
+) -> Result<Option<Project>> {
+    let Some(value) = tuning
+        .and_then(|t| t.get("chosen"))
+        .filter(|v| v.is_object())
+    else {
+        return Ok(None);
+    };
+    let mut out = p.clone();
+    search::configure(&mut out, algo, value)?;
+    Ok(Some(out))
+}
+
 struct Training<'a> {
     stage: &'a Path,
     external: &'a [Record],
     rows: &'a [Record],
+    units: Option<Vec<usize>>,
     features: &'a [String],
     classes: usize,
     progress: &'a Progress,
@@ -26,29 +50,23 @@ struct Finished {
 }
 
 impl Training<'_> {
-    fn learn(&self, p: &Project, algo: &str, fold: usize) -> Result<archive::Fold> {
-        let (progress, cache, features, rows) =
-            (self.progress, self.cache, self.features, self.rows);
-        if let Some(record) = cache.read_fit(algo, fold) {
-            if fold != 0 {
-                progress.reused.fetch_add(1, Ordering::Relaxed);
-            } else {
-                progress.reused_full.fetch_add(1, Ordering::Relaxed);
-            }
-            return Ok(record);
+    // Inner and outer fits must use the same weights, transforms and scoring backend.
+    fn fit_one(
+        &self,
+        p: &Project,
+        algo: &str,
+        rows: &[Record],
+        fold: usize,
+        seed: u64,
+    ) -> Result<Fitted> {
+        self.progress.check()?;
+        let mut data = train(p, self.features, rows, fold)?;
+        let selection = screening::select(p, self.features, rows, fold)?;
+        if let Some(kept) = &selection {
+            kept.reduce(&mut data)?;
         }
-        let mut tuning_record = None;
-        let chosen;
-        let p = if p.tune {
-            let (params, record) = calibrate(p, algo, features, rows, fold, progress, cache)?;
-            chosen = params;
-            tuning_record = Some(record);
-            &chosen
-        } else {
-            p
-        };
-        let data = train(p, features, rows, fold)?;
-        let model: Result<Fitted> = if algo == "MAXENT" {
+
+        let fit = if algo == "MAXENT" {
             if p.weights == "user" {
                 return Err("MAXENT 不支持用户指定样本权重".into());
             }
@@ -57,36 +75,117 @@ impl Training<'_> {
                 .filter(|r| fold == 0 || r.fold != fold)
                 .map(|r| (r.lon, r.lat))
                 .collect::<Vec<_>>();
-            crate::maxent_runner::train(&data, &coords, &cache.path, progress, &p.parameters)
+            crate::maxent_runner::train(
+                &data,
+                &coords,
+                &self.cache.path,
+                self.progress,
+                &p.parameters,
+            )?
         } else {
-            Ok(sdmflow_engine::design::fit(
+            sdmflow_engine::design::fit(
                 algo,
                 &data,
                 &p.response,
                 p.ridge,
                 p.sre_quantile,
                 &p.tree,
-                if algo == "CTA" || (matches!(algo, "RF" | "RFd") && p.tree.rf_reference) {
-                    p.seed
-                } else {
-                    p.seed.wrapping_add(fold as u64)
-                },
+                seed,
                 &p.formula,
                 p.interactions,
                 &p.categorical,
                 &p.parameters,
-            )?)
+            )?
         };
+        let fit = p.postfit(algo, fit, &data)?;
+        Ok(match selection {
+            Some(selection) => Fitted::Selected {
+                selection,
+                fit: Box::new(fit),
+            },
+            None => fit,
+        })
+    }
+
+    fn learn(&self, p: &Project, algo: &str, fold: usize) -> Result<archive::Fold> {
+        // Candidate evidence needs all internal predictions and cannot be
+        // reconstructed from the checkpoint that only stores the winning fit.
+        if let Some(rule) = p.search.get(algo).and_then(|s| s.selection.as_ref()) {
+            return tuning::choice::choose(self, p, fold, rule);
+        }
+        if let Some(record) = self.cache.read_fit(algo, fold) {
+            if p.tune && self.units.is_some() {
+                tuning::restore_assignment(self, p, algo, fold, record.tuning.as_ref())?;
+            }
+            let reused = if fold != 0 {
+                &self.progress.reused
+            } else {
+                &self.progress.reused_full
+            };
+            reused.fetch_add(1, Ordering::Relaxed);
+            return Ok(record);
+        }
+        let tuned = p
+            .tune
+            .then(|| tuning::calibrate(self, p, algo, fold))
+            .transpose()?;
+        let config = tuned.as_ref().map_or(p, |(chosen, _)| chosen);
+        let seed = if algo == "CTA" || (matches!(algo, "RF" | "RFd") && p.tree.rf_reference) {
+            p.seed
+        } else {
+            p.seed.wrapping_add(fold as u64)
+        };
+        let model = self.fit_one(config, algo, self.rows, fold, seed)?;
         let record = archive::Fold {
-            model: p.postfit(algo, model?, &data)?,
-            tuning: tuning_record,
+            model,
+            tuning: tuned.map(|(_, log)| log),
         };
-        progress.check()?;
-        cache.store_fit(algo, fold, &record)?;
+        self.progress.check()?;
+        self.cache.store_fit(algo, fold, &record)?;
         Ok(record)
     }
 
-    fn task(&self, p: &Project, algo: &str, id: usize, fold: usize) -> Result<Finished> {
+    fn task(
+        &self,
+        p: &Project,
+        algo: &str,
+        id: usize,
+        fold: usize,
+        design: &spatial_cv::Design,
+    ) -> Result<Finished> {
+        if fold == 0 || !design.buffered() {
+            return self.fit_task(p, algo, id, fold);
+        }
+        // Materialize one subset per worker so tuning, calibration, scoring and
+        // archives receive the same rows. Do not relabel the validation fold.
+        let original: Vec<_> = (0..self.rows.len())
+            .filter(|&i| !design.omitted(i, fold))
+            .collect();
+        if original.len() == self.rows.len() {
+            return self.fit_task(p, algo, id, fold);
+        }
+        self.progress.check()?;
+        let rows: Vec<_> = original.iter().map(|&i| self.rows[i].clone()).collect();
+        let units = self
+            .units
+            .as_ref()
+            .map(|v| original.iter().map(|&i| v[i]).collect());
+        let work = Training {
+            rows: &rows,
+            units,
+            ..*self
+        };
+        let mut finished = work.fit_task(p, algo, id, fold)?;
+        let Payload::Held(values) = &mut finished.payload else {
+            return Err("SDMFLOW_CV_BUFFER_ALIGNMENT".into());
+        };
+        for (index, _) in values {
+            *index = original[*index];
+        }
+        Ok(finished)
+    }
+
+    fn fit_task(&self, p: &Project, algo: &str, id: usize, fold: usize) -> Result<Finished> {
         let checkpoint = self.learn(p, algo, fold)?;
         self.progress.check()?;
         let values = self
@@ -185,6 +284,7 @@ pub(super) fn build(
     k: usize,
     progress: &Progress,
     cache: &Cache,
+    design: &spatial_cv::Design,
 ) -> Result<Trained> {
     let ys = rows.iter().map(|r| r.y).collect::<Vec<_>>();
     let classes = if p.factor() {
@@ -199,6 +299,7 @@ pub(super) fn build(
         .collect::<Vec<_>>();
     let mut execution = execution::Plan::for_job(p, rows.len(), features.len(), k);
     let work = Training {
+        units: spatial_cv::tuning_units(p, rows)?,
         stage,
         external,
         rows,
@@ -208,7 +309,7 @@ pub(super) fn build(
         cache,
     };
     let mut jobs = execution::ordered(p, &mut execution, k, progress, |id, fold| {
-        work.task(&planned[id], &p.models[id], id, fold)
+        work.task(&planned[id], &p.models[id], id, fold, design)
     })?
     .into_iter();
     let mut members = Vec::new();
@@ -283,6 +384,12 @@ pub(super) fn build(
             algo.clone(),
             json!({"class_weights":details["class_weights"],"base_settings":settings::snapshot(p,algo),"effective_settings":details["effective_settings"],"dnn_training":details["dnn_training"],"forest":details["forest"],"gbm_selection":details["gbm_selection"],"scaling":details["scaling"],"tuning":tuning,"folds":validation,"out_of_fold":pooled,"calibration":calibration,"evaluation":details["evaluation"],"selection":details["selection"],"training_optima":details["training_optima"]}),
         );
+        if let Some(info) = details.get("nnet") {
+            report[algo]["nnet"] = info.clone();
+        }
+        if let Some(selection) = details.get("variable_selection") {
+            report[algo]["variable_selection"] = selection.clone();
+        }
         if let Some(status) = details.get("convergence") {
             report.get_mut(algo).unwrap()["convergence"] = status.clone();
         }
@@ -354,175 +461,4 @@ pub(super) fn build(
         full,
         metrics,
     })
-}
-
-fn calibrate(
-    p: &Project,
-    algo: &str,
-    features: &[String],
-    rows: &[Record],
-    excluded: usize,
-    progress: &Progress,
-    cache: &Cache,
-) -> Result<(Project, serde_json::Value)> {
-    let defaults = match algo {
-        "GLM" => vec![0.01, 0.1, 1., 10.],
-        "SRE" => vec![0., 0.025, 0.05, 0.1],
-        "CTA" => vec![0.001, 0.01, 0.05],
-        "GBM" => vec![1., 2., 4.],
-        "RF" | "RFd" | "XGBOOST" => vec![3., 6., 10.],
-        "GAM" => vec![0.1, 1., 10.],
-        "MARS" | "FDA" => vec![0.5, 1.5, 3.],
-        "MAXENT" | "MAXNET" => vec![0.5, 1., 2.],
-        "ANN" => vec![2., 6., 12.],
-        "DNN" => vec![8., 16., 32.],
-        _ => return Err("未知调参算法".into()),
-    };
-    let values = p.grid.get(algo).cloned().unwrap_or(defaults);
-    let mut inner = rows
-        .iter()
-        .filter(|r| excluded == 0 || r.fold != excluded)
-        .cloned()
-        .collect::<Vec<_>>();
-    let mut cfg = p.clone();
-    let groups = if p.factor() || p.binary() {
-        1 + inner.iter().map(|r| r.y as usize).max().unwrap_or(0)
-    } else {
-        1
-    };
-    let smallest = (0..groups)
-        .map(|i| {
-            inner
-                .iter()
-                .filter(|r| groups == 1 || r.y as usize == i)
-                .count()
-        })
-        .min()
-        .unwrap_or(0);
-    if smallest < 2 {
-        return Err("无法在训练折内形成至少两组样本，请关闭调参或补充数据".into());
-    }
-    cfg.folds = 3.min(smallest);
-    cfg.cv = "kfold".into();
-    cfg.seed = p.seed.wrapping_add(31 * excluded as u64).max(1);
-    let k = folds(&cfg, features, &mut inner)?;
-    let mut candidates = Vec::new();
-    let mut best = None;
-    let mut quality = f64::NEG_INFINITY;
-    for value in values {
-        progress.step(format!("内层调参 {algo}  外折 {excluded}  参数值 {value}"))?;
-        let mut candidate = cfg.clone();
-        if matches!(algo, "GBM" | "RF" | "RFd" | "XGBOOST" | "ANN" | "DNN") && value.fract() != 0. {
-            return Err("候选数值需要整数".into());
-        }
-        match algo {
-            "GAM" => candidate.parameters.smoothing = value,
-            "MARS" => candidate.parameters.mars_penalty = value,
-            "FDA" => candidate.parameters.fda_penalty = value,
-            "MAXENT" => candidate.parameters.maxent_penalty = value,
-            "MAXNET" => candidate.parameters.maxnet_penalty = value,
-            "ANN" => candidate.parameters.ann_units = value as usize,
-            "DNN" => {
-                candidate.parameters.dnn_layers =
-                    vec![value as usize, ((value as usize) / 2).max(1)]
-            }
-            "GLM" => candidate.ridge = value,
-            "SRE" => candidate.sre_quantile = value,
-            "CTA" => candidate.tree.cta_cp = value,
-            "GBM" => candidate.tree.gbm_depth = value as usize,
-            "RF" | "RFd" if candidate.tree.rf_reference => {
-                candidate.tree.rf_depth_limit = Some(value as usize);
-                candidate.tree.depth = value as usize;
-            }
-            _ => candidate.tree.depth = value as usize,
-        }
-        candidate.parameters.validate()?;
-        let mut held = vec![0.; inner.len()];
-        let mut failure = None;
-        let mut stops = Vec::new();
-        for fold in 1..=k {
-            progress.check()?;
-            let training = train(&candidate, features, &inner, fold)?;
-            let model = if algo == "MAXENT" {
-                let xy = inner
-                    .iter()
-                    .filter(|r| r.fold != fold)
-                    .map(|r| (r.lon, r.lat))
-                    .collect::<Vec<_>>();
-                crate::maxent_runner::train(
-                    &training,
-                    &xy,
-                    &cache.path,
-                    progress,
-                    &candidate.parameters,
-                )
-                .map_err(|e| e.to_string())
-            } else {
-                sdmflow_engine::design::fit(
-                    algo,
-                    &training,
-                    &candidate.response,
-                    candidate.ridge,
-                    candidate.sre_quantile,
-                    &candidate.tree,
-                    if matches!(algo, "RF" | "RFd") && candidate.tree.rf_reference {
-                        cfg.seed
-                    } else {
-                        cfg.seed.wrapping_add(fold as u64)
-                    },
-                    &candidate.formula,
-                    candidate.interactions,
-                    &candidate.categorical,
-                    &candidate.parameters,
-                )
-            };
-            match model.and_then(|fit| candidate.postfit(algo, fit, &training)) {
-                Ok(model) => {
-                    if let Some(stat) = convergence::diagnostic(&model) {
-                        stops.push(json!({"fold":fold,"status":stat}));
-                    }
-                    for (i, r) in inner.iter().enumerate().filter(|(_, r)| r.fold == fold) {
-                        held[i] = model.predict(&r.x);
-                    }
-                }
-                Err(e) => {
-                    failure = Some(e);
-                    break;
-                }
-            }
-        }
-        if let Some(error) = failure {
-            candidates.push(json!({"value":value,"error":error}));
-            continue;
-        }
-        let actual = inner.iter().map(|v| v.y).collect::<Vec<_>>();
-        let key = p.tuning_metric.as_deref().unwrap_or(p.keys().0);
-        let Some(score) = p.measure(&actual, &held, groups)?["raw"][key].as_f64() else {
-            candidates.push(
-                json!({"value":value,"error":format!("SDMFLOW_TUNING_UNDEFINED: {key} 无法计算")}),
-            );
-            continue;
-        };
-        let mut candidate_score = json!({"value":value,"score":score});
-        if !stops.is_empty() {
-            candidate_score["convergence"] = json!(stops);
-        }
-        candidates.push(candidate_score);
-        let utility = match key {
-            "RMSE" | "MSE" | "MAE" | "Max_error" | "FAR" | "POFD" => -score,
-            "BIAS" => -(score - 1.).abs(),
-            _ => score,
-        };
-        if utility > quality + 1e-12 {
-            best = Some((value, candidate));
-            quality = utility;
-        }
-    }
-    let (chosen, mut config) = best.ok_or("内层候选模型全部失败")?;
-    config.seed = p.seed;
-    let applied = settings::snapshot(&config, algo);
-    Ok((
-        config,
-        json!({"holdout":excluded,"n_train":inner.len(),"folds":k,"metric":p.tuning_metric.as_deref().unwrap_or(p.keys().0),"candidates":candidates,"chosen":chosen,"effective_settings":applied}),
-    ))
 }

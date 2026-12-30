@@ -248,6 +248,17 @@ pub fn project_batch(
     progress: &Progress,
 ) -> Result<Summary> {
     let _precision = execution::numeric_context();
+    if !settings.climate_groups.is_empty() {
+        return Err(
+            "SDMFLOW_CLIMATE_ARCHIVE: 气候不确定性分解需要本次训练及完整单模型环境投影".into(),
+        );
+    }
+    if settings.aoa {
+        return Err(
+            "SDMFLOW_AOA_ARCHIVE: 模型适用范围需要原始训练数据与折表，仅支持训练时指定环境情景"
+                .into(),
+        );
+    }
     progress.step("读取投影清单并校验已保存模型")?;
     let root = std::path::absolute(previous)?;
     let out = std::path::absolute(out)?;
@@ -310,6 +321,7 @@ pub fn project_batch(
         p.range_pairs = plan.range_pairs.clone();
         p.mask = None;
         p.priority_masks.clear();
+        p.bias_layer = None;
         let template = if stacks || inputs.values().all(|v| table::csv(v)) {
             p.template = None;
             None

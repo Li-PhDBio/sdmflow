@@ -1,5 +1,6 @@
+mod adaptive;
+mod binomial;
 mod categories;
-use crate::evaluation::quantile;
 use crate::model_trait::TrainingData;
 use crate::models::Standard;
 use nalgebra::{DMatrix, DVector};
@@ -41,6 +42,8 @@ pub struct Spline {
     #[serde(rename = "spline_type")]
     kind: String,
     family: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    binomial_fit: Option<binomial::Diagnostics>,
 }
 
 fn dot(a: &[f64], b: &[f64]) -> f64 {
@@ -91,110 +94,15 @@ fn solve(
     Ok(b)
 }
 
-fn mars(
-    x: &[Vec<f64>],
-    y: &[f64],
-    weight: &[f64],
-    discriminant: bool,
-    penalty: f64,
-) -> Result<Vec<Term>> {
-    let n = x.len();
-    let p = x[0].len();
-    let mut candidates = Vec::new();
-    for j in 0..p {
-        let mut v = x.iter().map(|r| r[j]).collect::<Vec<_>>();
-        v.sort_by(f64::total_cmp);
-        candidates.push(Term::Linear(j));
-        for q in 1..20 {
-            let k = quantile(&v, q as f64 / 20.);
-            if k <= v[0] || k >= v[n - 1] {
-                continue;
-            }
-            candidates.push(Term::Hinge(j, k, 1.));
-        }
-    }
-    let mut chosen = vec![Term::Constant];
-    let mut ortho = vec![];
-    let roots: Vec<_> = weight.iter().map(|w| w.sqrt()).collect();
-    let target = y.iter().zip(&roots).map(|(v, w)| v * w).collect::<Vec<_>>();
-    ortho.push(orthogonal(roots.clone(), &[]).ok_or("SDMFLOW_NO_WEIGHT")?);
-    let avg = dot(&target, &ortho[0]);
-    let start = dot(&target, &target) - avg * avg;
-    let mut error = start;
-    let cap = if discriminant {
-        (p * 2 + 1).clamp(4, 21)
-    } else {
-        (p * 3 + 5).clamp(8, 32)
-    };
-    while chosen.len() < cap.min(n.saturating_sub(1)) {
-        let mut best = None;
-        let mut gain = 0.;
-        for (idx, t) in candidates.iter().enumerate() {
-            let col = x
-                .iter()
-                .zip(&roots)
-                .map(|(row, w)| t.value(row) * w)
-                .collect();
-            let Some(q) = orthogonal(col, &ortho) else {
-                continue;
-            };
-            let amount = dot(&q, &target).powi(2);
-            if amount > gain {
-                gain = amount;
-                best = Some((idx, q));
-            }
-        }
-        let Some((i, q)) = best else { break };
-        if gain < start * 1e-4 {
-            break;
-        }
-        chosen.push(candidates.swap_remove(i));
-        ortho.push(q);
-        error -= gain;
-        if error <= 1e-8 {
-            break;
-        }
-    }
-    let mut best = chosen.clone();
-    let mut lowest = f64::INFINITY;
-    loop {
-        let a = design(x, &chosen);
-        let k = chosen.len();
-        let mut weighted = a.clone();
-        for i in 0..k {
-            for (j, w) in weight.iter().enumerate() {
-                weighted[(j, i)] *= w;
-            }
-        }
-        let gram = weighted.tr_mul(&a) + DMatrix::<f64>::identity(k, k) * 1e-10;
-        let inv = gram.try_inverse().ok_or("SDMFLOW_MARS_SINGULAR")?;
-        let beta = &inv * weighted.tr_mul(&DVector::from_column_slice(y));
-        let fitted = &a * &beta;
-        let rss = y
-            .iter()
-            .zip(fitted.iter())
-            .zip(weight)
-            .map(|((v, f), w)| (v - f).powi(2) * w)
-            .sum::<f64>();
-        let cost = (k as f64 + penalty * (k - 1) as f64) / n as f64;
-        if cost < 1. {
-            let gcv = rss / (n as f64 * (1. - cost).powi(2));
-            if gcv < lowest {
-                best = chosen.clone();
-                lowest = gcv
-            }
-        }
-        if k <= 1 {
-            break;
-        }
-        let remove = (1..k)
-            .min_by(|&a, &b| {
-                (beta[a].powi(2) / inv[(a, a)]).total_cmp(&(beta[b].powi(2) / inv[(b, b)]))
-            })
-            .unwrap();
-        chosen.remove(remove);
-    }
-    Ok(best)
+// D has eight second differences. Its tenth column is omitted because
+// the last basis coefficient was fixed at zero, including in the penalty.
+fn smooth_block(smooth: f64) -> DMatrix<f64> {
+    let d = DMatrix::<f64>::from_fn(8, 9, |row, col| match col.checked_sub(row) {
+        Some(0 | 2) => 1.,
+        Some(1) => -2.,
+        _ => 0.,
+    });
+    d.tr_mul(&d) * smooth.max(0.01) + DMatrix::<f64>::identity(9, 9) * 1e-10
 }
 
 impl Spline {
@@ -253,7 +161,9 @@ impl Spline {
             for (j, &(lo, hi)) in bounds.iter().enumerate() {
                 let h = (hi - lo) / 7.;
                 let offset = basis.len();
-                for index in -1..=8 {
+                // Each full block sums to one, duplicating the intercept.
+                // Fix the last coefficient at zero and keep its difference penalty.
+                for index in -1..=7 {
                     basis.push(Term::Cubic(j, lo + h * index as f64, h))
                 }
                 blocks.push(offset);
@@ -261,30 +171,36 @@ impl Spline {
         } else if kind == "GLM" {
             basis.extend((0..p).map(Term::Linear));
         } else {
-            basis = mars(&x, y, &weights, kind == "FDA", smooth)?;
+            basis = adaptive::fit(&x, y, &weights, kind == "FDA", smooth)?;
         }
         let m = basis.len();
         if m * n > 12_000_000 {
             return Err("SDMFLOW_SPLINE_MEMORY".into());
         }
         let a = design(&x, &basis);
-        let mut penalty =
-            DMatrix::<f64>::identity(m, m) * if kind == "GLM" { smooth } else { 1e-6 };
+        let mars_binomial = kind == "MARS" && family == "binary" && shared.is_none();
+        let mut penalty = DMatrix::<f64>::identity(m, m)
+            * match kind {
+                "GLM" => smooth,
+                "FDA" | "GAM" => 1e-10,
+                _ if mars_binomial => 1e-10,
+                _ => 1e-6,
+            };
         if kind == "GLM" {
             penalty[(0, 0)] = 0.;
         }
         if gam {
+            let block = smooth_block(smooth);
             for index in blocks {
-                for k in index..index + 8 {
-                    for (i, di) in [1., -2., 1.].iter().enumerate() {
-                        for (j, dj) in [1., -2., 1.].iter().enumerate() {
-                            penalty[(k + i, k + j)] += di * dj * smooth.max(0.01);
-                        }
-                    }
-                }
+                penalty.view_mut((index, index), (9, 9)).copy_from(&block);
             }
         }
-        let coef = if family == "abundance" {
+        let mut binomial_fit = None;
+        let coef = if mars_binomial {
+            let (b, fit) = binomial::fit(&a, y, &weights, &penalty)?;
+            binomial_fit = Some(fit);
+            b
+        } else if family == "abundance" {
             solve(&a, y, &weights, &penalty)?
         } else if kind == "FDA" {
             let b = solve(&a, y, &weights, &penalty)?;
@@ -351,6 +267,7 @@ impl Spline {
             bounds,
             kind: kind.into(),
             family: family.into(),
+            binomial_fit,
         })
     }
     pub fn predict(&self, values: &[f64]) -> f64 {
@@ -369,6 +286,9 @@ impl Spline {
             .zip(&self.coefficients)
             .map(|(t, b)| t.value(&row) * b)
             .sum::<f64>();
+        if let Some(fit) = &self.binomial_fit {
+            return fit.probability(eta);
+        }
         match self.family.as_str() {
             "count" => eta.exp(),
             "abundance" | "ordinal_link" => eta,

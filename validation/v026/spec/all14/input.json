@@ -1,0 +1,68 @@
+{
+  "bio3": {
+    "path": "uploads/six14-1798598176939369302/bio3.tif",
+    "source": "/work/public-reference/biomod2/current/bio3.tif",
+    "bytes": 9806,
+    "sha256": "eab3bf048d71ad67c5d08074f970a4ca1e96be468dd6006fc7619a1ebe81e4e3"
+  },
+  "bio4": {
+    "path": "uploads/six14-1798598176939369302/bio4.tif",
+    "source": "/work/public-reference/biomod2/current/bio4.tif",
+    "bytes": 10926,
+    "sha256": "904d093839ab57fbee937ca839b82402e2b9e8ba7baa3437f7362a9b6bff3c6b"
+  },
+  "bio7": {
+    "path": "uploads/six14-1798598176939369302/bio7.tif",
+    "source": "/work/public-reference/biomod2/current/bio7.tif",
+    "bytes": 10608,
+    "sha256": "8c670359dfc993de4622fc19b6cde4b8cdf55c5502abbcb4f82eec28457cdd1f"
+  },
+  "bio11": {
+    "path": "uploads/six14-1798598176939369302/bio11.tif",
+    "source": "/work/public-reference/biomod2/current/bio11.tif",
+    "bytes": 10762,
+    "sha256": "1a1ca2b2f31fa9005f164b4222bf031f4e31227988b836316d8e02396601ca2f"
+  },
+  "bio12": {
+    "path": "uploads/six14-1798598176939369302/bio12.tif",
+    "source": "/work/public-reference/biomod2/current/bio12.tif",
+    "bytes": 11150,
+    "sha256": "b7ad72528a47330cec42237bef7c266328a4562f7cd6254f2c1e3df74981d8ca"
+  },
+  "GuloGulo": {
+    "path": "uploads/six14-1798598176939369302-GuloGulo/observations.csv",
+    "source": "/work/spec/next/public6_r2/GuloGulo/observations.csv",
+    "bytes": 84169,
+    "sha256": "50a78ecfc71ecf74bcd5bdece82486f4f406f3a9f5ea4cd1cfd6fec05b245a16"
+  },
+  "ConnochaetesGnou": {
+    "path": "uploads/six14-1798598176939369302-ConnochaetesGnou/observations.csv",
+    "source": "/work/spec/next/public6_r2/ConnochaetesGnou/observations.csv",
+    "bytes": 104073,
+    "sha256": "a8a6243718a95af43d102b828f3846a5d9e42163ed1737ad1931d67f03012a73"
+  },
+  "PantheraOnca": {
+    "path": "uploads/six14-1798598176939369302-PantheraOnca/observations.csv",
+    "source": "/work/spec/next/public6_r2/PantheraOnca/observations.csv",
+    "bytes": 94121,
+    "sha256": "fd47dc75fe996abec7a650039a8dd152eb40bce5fc2203029394dd0b4e7ab386"
+  },
+  "PteropusGiganteus": {
+    "path": "uploads/six14-1798598176939369302-PteropusGiganteus/observations.csv",
+    "source": "/work/spec/next/public6_r2/PteropusGiganteus/observations.csv",
+    "bytes": 106561,
+    "sha256": "03b6589deb2a9e48c1caeee6d268c446b12d6fe830ab4f3ade3b4406a29ee25a"
+  },
+  "TenrecEcaudatus": {
+    "path": "uploads/six14-1798598176939369302-TenrecEcaudatus/observations.csv",
+    "source": "/work/spec/next/public6_r2/TenrecEcaudatus/observations.csv",
+    "bytes": 101585,
+    "sha256": "269fe9f2bcc26c3249d5e332638ba26aeeb5f2beb998bbcffe85db1b79921083"
+  },
+  "VulpesVulpes": {
+    "path": "uploads/six14-1798598176939369302-VulpesVulpes/observations.csv",
+    "source": "/work/spec/next/public6_r2/VulpesVulpes/observations.csv",
+    "bytes": 94121,
+    "sha256": "71bef74da31a5041adf6f0fb94ea817719eb36e04d6c72d05551b8e31df0cffb"
+  }
+}

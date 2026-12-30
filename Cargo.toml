@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/sdmflow-cli", "crates/sdmflow-engine", "crates/sdmflow-desktop"]
+members = ["crates/sdmflow-cli", "crates/sdmflow-engine", "crates/sdmflow-desktop", "crates/sdmflow-server"]
 resolver = "2"
 
 [profile.release]

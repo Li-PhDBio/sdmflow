@@ -170,6 +170,57 @@ fn projected_cutoffs_are_attainable() {
     }
 }
 #[test]
+fn a_reusable_fold_keeps_only_its_own_search_space() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    let mut cfg = data(d);
+    cfg["models"] = json!(["GLM", "SRE"]);
+    cfg["tune"] = json!(true);
+    cfg["search"] = json!({"GLM":{"axes":{"ridge":[0.1,1.0],"formula":["simple","quadratic"]},"budget":4,"folds":2}});
+    let models = d.join("source");
+    run(&cfg, &models).unwrap();
+    let fold = models.join("folds/RUN1");
+    assert_eq!(
+        read(&fold.join("GLM/project.json"))["search"],
+        cfg["search"]
+    );
+    assert!(read(&fold.join("SRE/project.json")).get("search").is_none());
+    Project::load(&fold.join("SRE/project.json")).unwrap();
+}
+
+#[test]
+fn stack_errors_identify_the_bad_record_and_keep_the_output_unpublished() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    let mut cfg = data(d);
+    cfg["models"] = json!(["GLM"]);
+    run(&cfg, &d.join("source")).unwrap();
+    let plan = json!({"prediction_stacks":{"current":["预测.csv"]}});
+    fs::write(d.join("plan.json"), plan.to_string()).unwrap();
+    for bad in ["1.001", "-0.001", "NaN", "oops"] {
+        let content = format!("site,GLM\nnorth,0.25\nwest,{bad}\n");
+        fs::write(d.join("预测.csv"), &content).unwrap();
+        let result = run_cli(d, &["--project-batch", "source", "plan.json", "bad"]);
+        let err = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success());
+        for expected in [
+            "SDMFLOW_INVALID_PREDICTION",
+            "预测.csv",
+            "第 3 行",
+            "第 2 列",
+            "GLM",
+            bad,
+            "[0, 1]",
+        ] {
+            assert!(err.contains(expected), "missing {expected} in {err}");
+        }
+        assert!(!err.contains("分类变量"));
+        assert!(!d.join("bad").exists());
+        assert_eq!(fs::read_to_string(d.join("预测.csv")).unwrap(), content);
+    }
+}
+
+#[test]
 fn model_batch_reuses_calibration_and_rejects_ambiguous_stacks() {
     let t = tempfile::tempdir().unwrap();
     let d = t.path();

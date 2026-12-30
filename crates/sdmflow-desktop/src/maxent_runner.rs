@@ -7,12 +7,21 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn java(base: &Path) -> std::path::PathBuf {
+    if cfg!(target_os = "linux") {
+        return "/usr/lib/jvm/java-17-openjdk-amd64/bin/java".into();
+    }
+    base.join("runtime/bin/java.exe")
+}
+
 pub fn installed() -> bool {
     std::env::current_exe()
         .ok()
         .and_then(|p| {
-            p.parent()
-                .map(|dir| dir.join("Maxent/runtime/bin/java.exe").is_file())
+            p.parent().map(|dir| {
+                let base = dir.join("Maxent");
+                java(&base).is_file() && base.join("maxent.jar").is_file()
+            })
         })
         .unwrap_or(false)
 }
@@ -42,6 +51,7 @@ pub fn train(
             "LocalPreferences$Node.class",
             "8516d386f18f3a4cbc88800ec5687ccae4f4bb540e896d6dfe3224ab3753f54a",
         ),
+        #[cfg(not(target_os = "linux"))]
         (
             "runtime/bin/java.exe",
             "780196e053dbbcedd94682aa755d6af037a8fe844ae7e687f4ec10c109cbbcd0",
@@ -78,7 +88,10 @@ pub fn train(
         }
         w.flush()?;
     }
-    let java = base.join("runtime/bin/java.exe");
+    let java = java(&base);
+    if !java.is_file() {
+        return Err("SDMFLOW_MAXENT_RUNTIME 缺少随镜像提供的 Java 运行时".into());
+    }
     let mut cmd = Command::new(java);
     #[cfg(windows)]
     {

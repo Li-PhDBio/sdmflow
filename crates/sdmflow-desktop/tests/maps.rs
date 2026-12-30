@@ -33,6 +33,52 @@ fn raster(p: &Path) {
     write_values(p, &v);
 }
 #[test]
+fn change_maps_resolve_their_basis_without_reclassifying_grade_differences() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let change = root.join("change.tif");
+    write_values(&change, &[1.; 24]);
+    write_values(&root.join("difference.tif"), &[2.; 24]);
+    fs::write(
+        root.join("layers.json"),
+        br#"{"outputs":["change","difference"]}"#,
+    )
+    .unwrap();
+    let render = || Viewport::default().read(&change, 6, 4).unwrap();
+    let save = |basis: &str| {
+        fs::write(
+            root.join("range.json"),
+            serde_json::json!({"basis": basis}).to_string(),
+        )
+        .unwrap();
+    };
+    let legacy = render();
+    save("binary_occupancy");
+    let binary = render();
+    save("ordinal_grade");
+    let ordinal = render();
+    assert_ne!(ordinal.kind, binary.kind);
+    assert_ne!(legacy.kind, binary.kind);
+    assert!(legacy.legend().contains("依据未知"));
+    assert!(legacy.kind.label(1.).is_none());
+    assert!(ordinal.legend().contains("等级上升"));
+    assert!(!ordinal.legend().contains("新增"));
+    assert_eq!(binary.kind.label(1.), Some("新增"));
+    assert_eq!(ordinal.kind.label(1.), Some("等级上升"));
+    assert_eq!(ordinal.kind.label(-1.), Some("非零持平"));
+    assert_eq!(ordinal.kind.label(0.5), None);
+    assert_eq!(ordinal.kind.label(f64::NAN), None);
+    assert_eq!(ordinal.pixels, binary.pixels);
+    let atlas = Atlas::scan(root).unwrap();
+    assert_eq!(atlas.entries[0].kind, ordinal.kind);
+    assert_eq!(atlas.entries[1].kind, Kind::Continuous);
+    save("unknown");
+    assert_eq!(render().kind, legacy.kind);
+    fs::write(root.join("range.json"), "not-json").unwrap();
+    assert_eq!(render().kind, legacy.kind);
+}
+
+#[test]
 fn native_zoom_uses_original_pixels_and_preserves_the_anchor() {
     let tmp = tempfile::tempdir().unwrap();
     let p = tmp.path().join("values.tif");

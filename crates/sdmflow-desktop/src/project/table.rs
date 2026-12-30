@@ -1,5 +1,73 @@
 use super::*;
 
+#[derive(Debug, serde::Serialize)]
+pub struct StackValueError {
+    pub code: &'static str,
+    pub path: PathBuf,
+    pub line: u64,
+    pub column: usize,
+    pub member: String,
+    pub value: String,
+    pub expected: String,
+}
+
+impl std::error::Error for StackValueError {}
+impl std::fmt::Display for StackValueError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}: {} 第 {} 行第 {} 列（{}）的预测值 {:?} 无效，应为{}",
+            self.code,
+            self.path.display(),
+            self.line,
+            self.column,
+            self.member,
+            self.value,
+            self.expected
+        )
+    }
+}
+
+fn stack_row(
+    p: &Project,
+    b: &Bundle,
+    path: &Path,
+    headers: &csv::StringRecord,
+    indices: &[usize],
+    row: &csv::StringRecord,
+) -> Result<Vec<f64>> {
+    let mut values = Vec::with_capacity(indices.len());
+    for &k in indices {
+        let v = row[k].parse::<f64>().unwrap_or(f64::NAN);
+        let code = if archive::verify_values(p, &[v]).is_err() {
+            "SDMFLOW_INVALID_PREDICTION"
+        } else if projection::check_stack(p, b, &[v]).is_err() {
+            "SDMFLOW_STACK_DOMAIN"
+        } else {
+            values.push(v);
+            continue;
+        };
+        let expected = if p.binary() || p.response == "relative" {
+            "[0, 1] 内的有限数值".into()
+        } else if p.factor() {
+            format!("[0, {}) 内的整数类别", b.classes)
+        } else {
+            "非负有限数值".into()
+        };
+        return Err(StackValueError {
+            code,
+            path: path.to_owned(),
+            line: row.position().ok_or("SDMFLOW_BAD_STACK_ROW")?.line(),
+            column: k + 1,
+            member: headers[k].to_owned(),
+            value: row[k].chars().take(120).collect(),
+            expected,
+        }
+        .into());
+    }
+    Ok(values)
+}
+
 pub(super) fn csv(paths: &[PathBuf]) -> bool {
     paths.len() == 1
         && paths[0]
@@ -43,9 +111,11 @@ pub(super) fn observations(
     p: &Project,
     dropped: &mut Vec<(usize, &'static str)>,
     progress: &Progress,
+    env_audit: &mut environment::Audit,
 ) -> Result<Vec<Record>> {
     let data = input(p, None, progress, dropped)?;
     let mut rows = thinning::filter(data.into_values(), p.thin_km, dropped, progress)?;
+    *env_audit = environment::table(p, &mut rows, dropped, progress)?;
     if p.response == "presence" && p.pseudo_absence != "user" {
         if p.reference_sampling {
             return background::points(p, &p.table_columns, rows, progress);
@@ -114,7 +184,8 @@ pub(super) fn render(
     let mut input = csv::ReaderBuilder::new()
         .trim(csv::Trim::All)
         .from_path(csvfile)?;
-    let indices = columns(stack.unwrap_or(&b.variables), input.headers()?)?;
+    let headers = input.headers()?.clone();
+    let indices = columns(stack.unwrap_or(&b.variables), &headers)?;
     fs::create_dir(dest)?;
     let mut out = csv::Writer::from_path(dest.join("predictions.csv"))?;
     let mut header = vec!["row".to_string()];
@@ -133,16 +204,15 @@ pub(super) fn render(
         if i % 500 == 0 {
             progress.check()?
         }
-        let x = read(&row?, &indices)?;
+        let row = row?;
         let pred = if stack.is_some() {
-            x
+            stack_row(p, b, csvfile, &headers, &indices, &row)?
         } else {
-            b.fits.iter().map(|fit| fit.predict(&x)).collect::<Vec<_>>()
+            let x = read(&row, &indices)?;
+            let values = b.fits.iter().map(|fit| fit.predict(&x)).collect::<Vec<_>>();
+            archive::verify_values(p, &values)?;
+            values
         };
-        archive::verify_values(p, &pred)?;
-        if stack.is_some() {
-            projection::check_stack(p, b, &pred)?;
-        }
         let kept = b.selected.iter().map(|&j| pred[j]).collect::<Vec<_>>();
         let value = match (&b.reference, p.ensemble.as_str()) {
             (Some(weights), "EMwmean") if !weights.is_empty() => {

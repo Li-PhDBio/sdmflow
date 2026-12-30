@@ -12,8 +12,27 @@ pub(super) fn snapshot(p: &Project, algo: &str) -> serde_json::Value {
     } else {
         "manual"
     };
-    json!({"strategy":strategy,"sre_quantile":p.sre_quantile,"tree":p.tree,"formula":p.formula,
-        "interactions":p.interactions,"ridge":p.ridge,"parameters":p.parameters,"prevalence":p.prevalence})
+    let mut snapshot = json!({"strategy":strategy,"sre_quantile":p.sre_quantile,"tree":p.tree,"formula":p.formula,
+        "interactions":p.interactions,"ridge":p.ridge,"parameters":p.parameters,"prevalence":p.prevalence});
+    if algo == "ANN" {
+        snapshot["parameters"]["ann_optimizer"] = json!(p.parameters.ann_optimizer);
+        if p.parameters.ann_optimizer == "nnet" {
+            snapshot["parameters"]["epochs"] = json!(p.parameters.epochs.unwrap_or(100));
+            snapshot["inactive_parameters"] = json!(["learning_rate", "batch"]);
+        }
+    }
+    if algo == "MAXNET" {
+        snapshot["parameters"]["maxnet_solver"] = json!(p.parameters.maxnet_solver);
+        if p.parameters.maxnet_solver == "glmnet" {
+            snapshot["inactive_parameters"] = json!(["maxnet_iterations", "maxnet_restart"]);
+            snapshot["path_levels"] = json!(200);
+            snapshot["coordinate_pass_limit"] = json!(100000);
+        }
+        snapshot["parameters"]["maxnet_features"] = json!(p.parameters.maxnet_features);
+        snapshot["parameters"]["maxnet_iterations"] = json!(p.parameters.maxnet_iterations);
+        snapshot["parameters"]["maxnet_restart"] = json!(p.parameters.maxnet_restart);
+    }
+    snapshot
 }
 
 fn field(algo: &str, settings: &serde_json::Value) -> (&'static str, &'static str) {
@@ -44,7 +63,7 @@ pub(super) fn tuning_table(fit: &Trained, html: bool) -> String {
             let recipe = model["effective_settings"]["strategy"]
                 .as_str()
                 .unwrap_or("manual");
-            let fixed = matches!(recipe, "cito_default" | "cito_lower");
+            let fixed = matches!(recipe, "cito_default" | "cito_lower" | "cito_matched");
             let mut table = String::new();
             for (i, row) in std::iter::once(model)
                 .chain(model["folds"].as_array().into_iter().flatten())
@@ -110,6 +129,17 @@ pub(super) fn tuning_table(fit: &Trained, html: bool) -> String {
             } else {
                 &model["folds"][fold as usize - 1]
             };
+            if entry["chosen"].is_object() {
+                body.push_str(&search_rows(
+                    algo,
+                    &run,
+                    entry,
+                    base,
+                    &row["effective_settings"],
+                    html,
+                ));
+                continue;
+            }
             let selected = render(&row["effective_settings"]);
             let before = render(base);
             let name = figures::esc(algo);
@@ -129,4 +159,80 @@ pub(super) fn tuning_table(fit: &Trained, html: bool) -> String {
         return format!("## 拟合参数与调参结果\n\n| 模型 | 拟合 | 参数 | 调参前 | 实际采用 |\n|---|---|---|---|---|\n{body}\n## 折外评分\n\n");
     }
     format!("<section><h2>拟合参数与调参结果</h2><p>启用调参时，每折仅使用该折训练集选择参数。投影时请核对所用的拟合。</p><div class=scroll><table><tr><th>模型</th><th>拟合</th><th>参数</th><th>调参前</th><th>实际采用</th></tr>{body}</table></div></section>")
+}
+
+// Named searches may change several independent fields in a single fit.
+fn search_rows(
+    algo: &str,
+    run: &str,
+    entry: &serde_json::Value,
+    base: &serde_json::Value,
+    effective: &serde_json::Value,
+    html: bool,
+) -> String {
+    let mut text = String::new();
+    let escape = |s: &str| {
+        figures::esc(s)
+            .replace('|', "&#124;")
+            .replace(['\n', '\r'], " ")
+    };
+    let name = escape(algo);
+    let mut add = |field: &str, original: &str, selected: &str| {
+        let (field, original, selected) = (escape(field), escape(original), escape(selected));
+        if html {
+            text.push_str(&format!(
+                "<tr><td>{name}</td><td>{run}</td><td>{field}</td><td>{original}</td><td>{selected}</td></tr>"
+            ));
+        } else {
+            text.push_str(&format!(
+                "| {name} | {run} | {field} | {original} | {selected} |\n"
+            ));
+        }
+    };
+    let audit = &entry["search"];
+    let budget = format!(
+        "共 {} 组，预算 {} 组",
+        audit["combinations"], audit["budget"]
+    );
+    let done = format!(
+        "已试 {} 组，跳过 {} 组，内层 {} 折",
+        audit["attempted"], audit["skipped"], entry["folds"]
+    );
+    add("联合调参", &budget, &done);
+    if let Some(keys) = entry["chosen"].as_object() {
+        for key in keys.keys() {
+            add(
+                key,
+                &search_value(algo, base, key),
+                &search_value(algo, effective, key),
+            );
+        }
+    }
+    if let Some(trials) = entry["candidates"].as_array() {
+        for trial in trials {
+            if let Some(error) = trial["error"].as_str() {
+                add("未入选", &trial["value"].to_string(), error);
+            }
+        }
+    }
+    text
+}
+
+fn search_value(algo: &str, cfg: &serde_json::Value, key: &str) -> String {
+    if matches!(algo, "RF" | "RFd") && key == "depth" && cfg["tree"]["rf_reference"] == true {
+        return match &cfg["tree"]["rf_depth_limit"] {
+            serde_json::Value::Null => "无限制".into(),
+            value => value.to_string(),
+        };
+    }
+    let v = cfg
+        .get(key)
+        .or_else(|| cfg["tree"].get(key))
+        .or_else(|| cfg["parameters"].get(key));
+    match v {
+        None => "未记录".into(),
+        Some(serde_json::Value::Null) => "自动".into(),
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(x) => x.to_string(),
+    }
 }

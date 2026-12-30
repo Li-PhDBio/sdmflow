@@ -1,12 +1,5 @@
-[source.crates-io]
-replace-with = "tuna"
-
-[source.tuna]
-registry = "sparse+https://mirrors.tuna.tsinghua.edu.cn/crates.io-index/"
-
 [net]
-git-fetch-with-cli = true
-
+retry = 4
 [http]
-proxy = ""
-ssl-version = "tlsv1.2"
+multiplexing = true
+timeout = 35

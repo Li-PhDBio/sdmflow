@@ -249,22 +249,30 @@ impl Trainer<'_> {
 
     fn grow(&self, bag: &[usize], rng: &mut Sampler) -> Option<Ballot> {
         let root: Vec<_> = (0..bag.len()).filter(|&i| bag[i] > 0).collect();
-        let weights: Vec<f64> = bag
-            .iter()
-            .enumerate()
-            .map(|(i, &n)| {
-                let mass = self.prior[self.data.labels[i] as usize];
-                (0..n).map(|_| mass).sum()
-            })
-            .collect();
+        let mut weights = vec![0.; bag.len()];
+        let mut root_counts = vec![0.; self.classes];
+        // randomForest 在根节点按每次抽取累加类别权重，子节点才按样本合计。
+        // 先合并重复抽取会改变浮点舍入，进而改变同分判定与后续随机序列。
+        for &i in &root {
+            let class = self.data.labels[i] as usize;
+            for _ in 0..bag[i] {
+                weights[i] += self.prior[class];
+                root_counts[class] += self.prior[class];
+            }
+        }
         let mut queue = VecDeque::from([(root, 0usize)]);
         let mut nodes = Vec::new();
         let mut leaves = Vec::new();
         while let Some((mut ids, depth)) = queue.pop_front() {
-            let mut counts = vec![0.; self.classes];
-            for &i in &ids {
-                counts[self.data.labels[i] as usize] += weights[i];
-            }
+            let counts = if depth == 0 {
+                std::mem::take(&mut root_counts)
+            } else {
+                let mut counts = vec![0.; self.classes];
+                for &i in &ids {
+                    counts[self.data.labels[i] as usize] += weights[i];
+                }
+                counts
+            };
             let pure = counts.iter().filter(|&&v| v > 0.).count() < 2;
             if depth == 0 && pure {
                 return None;

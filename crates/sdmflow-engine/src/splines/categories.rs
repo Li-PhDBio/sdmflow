@@ -137,40 +137,5 @@ pub(super) fn basis(data: &TrainingData, classes: usize, penalty: f64) -> Result
         }
     }
 
-    let mut chosen = terms.clone();
-    let mut lowest = f64::INFINITY;
-    loop {
-        let m = terms.len();
-        let a = design(&x, &terms);
-        let mut wa = a.clone();
-        for mut col in wa.column_iter_mut() {
-            for (v, weight) in col.iter_mut().zip(&w) {
-                *v *= weight;
-            }
-        }
-        let gram = wa.tr_mul(&a) + DMatrix::<f64>::identity(m, m) * 1e-10;
-        let inv = gram.try_inverse().ok_or("SDMFLOW_MARS_SINGULAR")?;
-        let beta = &inv * wa.tr_mul(&y);
-        let residual = &y - a * &beta;
-        let rss = residual
-            .row_iter()
-            .zip(&w)
-            .map(|(row, w)| row.norm_squared() * w)
-            .sum::<f64>();
-        let df = m as f64 + penalty * (m - 1) as f64;
-        if df < n as f64 {
-            let score = rss / (1. - df / n as f64).powi(2);
-            if score < lowest {
-                lowest = score;
-                chosen = terms.clone();
-            }
-        }
-        if m == 1 {
-            break;
-        }
-        let cost = |j| beta.row(j).norm_squared() / inv[(j, j)];
-        let remove = (1..m).min_by(|&a, &b| cost(a).total_cmp(&cost(b))).unwrap();
-        terms.remove(remove);
-    }
-    Ok(chosen)
+    super::adaptive::prune(&x, &y, &w, terms, penalty, false)
 }

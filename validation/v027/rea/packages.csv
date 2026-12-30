@@ -1,0 +1,16 @@
+﻿package,version,sha256,count,source,size
+cito,1.2.1,b260959778b8234374cbd82be785d7aec44ec9707ce45835f01e53ce09f6f509,25,https://mirrors.tuna.tsinghua.edu.cn/CRAN/src/contrib/cito_1.2.1.tar.gz,4064879
+dismo,1.3-5,812e1932d42c0f40acf2ab5c5b2d068f93128caf648626e1d11baf1a09340ee7,84,https://mirrors.tuna.tsinghua.edu.cn/CRAN/src/contrib/Archive/dismo/dismo_1.3-5.tar.gz,1214134
+earth,5.3.1,0bbe06ba974ceb8ec5de1d59cb53f9487d1828d7130fe2503c48b6cb449c4b03,45,https://mirrors.tuna.tsinghua.edu.cn/CRAN/src/contrib/Archive/earth/earth_5.3.1.tar.gz,1545068
+gam,1.20,91eb416ba06aa1c3f611661530467f4513992f6c168e3f6e474cf57bae131efe,69,https://mirrors.tuna.tsinghua.edu.cn/CRAN/src/contrib/Archive/gam/gam_1.20.tar.gz,201646
+gbm,2.1.8,7d5de3b980b8f23275e86ac9bed48a497c9aa53c58e407dfd676309f38272ec1,77,https://mirrors.tuna.tsinghua.edu.cn/CRAN/src/contrib/Archive/gbm/gbm_2.1.8.tar.gz,444329
+glmnet,4.1-3,64bc35aa40b6e580cfb8a21e649eb103e996e8747a10c476b8bb9545c846325a,193,https://mirrors.tuna.tsinghua.edu.cn/CRAN/src/contrib/Archive/glmnet/glmnet_4.1-3.tar.gz,2318567
+maxnet,0.1.4,fd21e5ecf3c1ac00ef1bbe79fab4cdd62789e0c4c45f126f1b64bda667238216,16,https://cran.r-project.org/src/contrib/maxnet_0.1.4.tar.gz,31914
+mda,0.5-2,344f2053215ddf535d1554b4539e9b09067dac878887cc3eb995cef421fc00c3,57,https://mirrors.tuna.tsinghua.edu.cn/CRAN/src/contrib/Archive/mda/mda_0.5-2.tar.gz,780071
+mgcv,1.8-39,841baddf5041fe42d8bcf84fdd0bad08b72d88acc10cd189ef4823eb719a0196,43,https://mirrors.tuna.tsinghua.edu.cn/CRAN/src/contrib/Archive/mgcv/mgcv_1.8-39.tar.gz,1208343
+nnet,7.3-17,ee750bb8164aa058edf93823af987ab2c7ec64128dce2abeaae1b7d3661e9a67,7,https://mirrors.tuna.tsinghua.edu.cn/CRAN/src/contrib/Archive/nnet/nnet_7.3-17.tar.gz,29099
+randomForest,4.7-1.2,aad33227b648bad50412849d7e0fed00fd07f1d1d4a14fa015b4b9f939b04a11,35,https://mirrors.tuna.tsinghua.edu.cn/CRAN/src/contrib/randomForest_4.7-1.2.tar.gz,81974
+rpart,4.1.16,27ec75258a5a3459ad999f5f36760ead974930744249605bf8465f234f31425c,73,https://mirrors.tuna.tsinghua.edu.cn/CRAN/src/contrib/Archive/rpart/rpart_4.1.16.tar.gz,859107
+torch,0.17.0,8730c263892b80672b1c8bd5366471e02461cd69e472d0323b39fc9295008a94,164,https://mirrors.tuna.tsinghua.edu.cn/CRAN/src/contrib/torch_0.17.0.tar.gz,2034568
+xgboost,1.7.8.1,394d6fd00b2fe97549c7a7e6598df86448cdfbd7c0af45b0c17f7b9e81bc1be9,345,https://mirrors.tuna.tsinghua.edu.cn/CRAN/src/contrib/Archive/xgboost/xgboost_1.7.8.1.tar.gz,1086388
+biomod2,4.3-4-9,370d166e50bc3e857657899c919c438cefb41f6501e71880cb4d0bbb3b67820c,,https://github.com/biomodhub/biomod2/tree/47ce9f2d88b6c392a34381ed2dbed3cec79f86a6,

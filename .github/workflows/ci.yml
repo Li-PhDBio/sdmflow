@@ -17,9 +17,26 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run Rust tests
-        run: cargo test --locked --workspace
+        run: cargo test --locked --workspace --exclude sdmflow-server
       - name: Build standalone Windows desktop
         run: cargo build --release --locked -p sdmflow-desktop
+
+  linux:
+    name: Linux server and workspace
+    runs-on: ubuntu-latest
+    container: rust:1-bookworm
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare runtime checks
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends python3 openjdk-17-jre-headless
+      - name: Test Linux workspace
+        run: cargo test --locked --workspace -- --test-threads=3
+      - name: Build browser service
+        run: cargo build --locked --release -p sdmflow-server
 
   python:
     name: Python pytest

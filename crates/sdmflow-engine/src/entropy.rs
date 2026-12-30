@@ -1,16 +1,28 @@
 use crate::model_trait::TrainingData;
+use crate::options::{Parameters, MAXNET_FEATURE_ORDER};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 enum Feature {
+    Window(usize, f64, f64),
     Linear(usize),
     Square(usize),
     Product(usize, usize),
     Hinge(usize, f64, bool),
 }
 impl Feature {
+    fn class(&self) -> char {
+        match self {
+            Self::Linear(_) => 'L',
+            Self::Square(_) => 'Q',
+            Self::Product(..) => 'P',
+            Self::Window(..) | Self::Hinge(..) => 'H',
+        }
+    }
+
     fn value(&self, x: &[f64]) -> f64 {
         match *self {
+            Self::Window(j, a, b) => ((x[j] - a) / (b - a)).clamp(0., 1.),
             Self::Linear(j) => x[j],
             Self::Square(j) => x[j] * x[j],
             Self::Product(a, b) => x[a] * x[b],
@@ -25,7 +37,16 @@ pub struct MaximumEntropy {
     terms: Vec<Feature>,
     beta: Vec<f64>,
     offset: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    feature_bounds: Option<Vec<(f64, f64)>>,
     iterations: usize,
+    #[serde(
+        default = "crate::options::default_maxnet_iterations",
+        skip_serializing_if = "crate::options::is_default_maxnet_iterations"
+    )]
+    iteration_limit: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restart_count: Option<usize>,
     #[serde(default)]
     converged: Option<bool>,
     #[serde(default)]
@@ -62,10 +83,67 @@ fn multiply(matrix: &[Vec<f64>], beta: &[f64], logits: &mut [f64]) {
     }
 }
 
+// O'Donoghue & Candes, Adaptive Restart for Accelerated Gradient Schemes,
+// Eq. (12), doi:10.1007/s10208-013-9150-3. No second objective evaluation.
+fn restart_needed(probe: &[f64], next: &[f64], beta: &[f64]) -> bool {
+    probe
+        .iter()
+        .zip(next)
+        .zip(beta)
+        .map(|((&y, &x), &old)| (y - x) * (x - old))
+        .sum::<f64>()
+        > 0.
+}
+
+// "auto" uses the positive count of this training partition only.
+fn classes(requested: &str, presences: usize, predictors: usize) -> &str {
+    if requested != "auto" {
+        return requested;
+    }
+    match presences {
+        0..=9 => "L",
+        10..=14 => "LQ",
+        80.. if predictors >= 2 => "LQPH",
+        _ => "LQH",
+    }
+}
+
+fn terms_for(classes: &str, predictors: usize) -> Vec<Feature> {
+    // Preserve the exact historical per-variable order used by the solver.
+    let mut terms = Vec::new();
+    for j in 0..predictors {
+        if classes.contains('L') {
+            terms.push(Feature::Linear(j));
+        }
+        if classes.contains('Q') {
+            terms.push(Feature::Square(j));
+        }
+        if classes.contains('P') {
+            terms.extend((0..j).map(|k| Feature::Product(j, k)));
+        }
+        if classes.contains('H') {
+            for knot in 1..12 {
+                let position = knot as f64 / 12.;
+                terms.push(Feature::Hinge(j, position, true));
+                terms.push(Feature::Hinge(j, position, false));
+            }
+        }
+    }
+    terms
+}
+
+mod path;
 impl MaximumEntropy {
-    pub fn train(data: &TrainingData, multiplier: f64) -> Result<Self, String> {
+    pub fn is_glmnet_path(&self) -> bool {
+        self.feature_bounds.is_some()
+    }
+    pub(crate) fn train(data: &TrainingData, params: &Parameters) -> Result<Self, String> {
         let n = data.n_samples();
         let p = data.n_features();
+        params.check_maxnet_predictors(p)?;
+        let multiplier = params.maxnet_penalty;
+        let iteration_limit = params.maxnet_iterations;
+        let adaptive_restart = params.maxnet_restart;
         if !multiplier.is_finite() || multiplier <= 0. {
             return Err("SDMFLOW_BAD_MAXNET_PENALTY".into());
         }
@@ -81,26 +159,13 @@ impl MaximumEntropy {
         if limits.iter().any(|(a, b)| a >= b) {
             return Err("SDMFLOW_CONSTANT_FEATURE".into());
         }
-        let presences = data.labels.iter().filter(|&&v| v == 1.).count();
-        let mut terms = Vec::new();
-        for j in 0..p {
-            terms.push(Feature::Linear(j));
-            if presences >= 10 {
-                terms.push(Feature::Square(j))
-            }
-            if presences >= 80 {
-                for k in 0..j {
-                    terms.push(Feature::Product(j, k))
-                }
-            }
-            if presences >= 15 {
-                for i in 1..12 {
-                    terms.push(Feature::Hinge(j, i as f64 / 12., true));
-                    terms.push(Feature::Hinge(j, i as f64 / 12., false));
-                }
-            }
+        if params.maxnet_solver == "glmnet" {
+            return path::train(data, params, limits);
         }
-        if terms.len() * n > 24_000_000 {
+        let presences = data.labels.iter().filter(|&&v| v == 1.).count();
+        let selected = classes(&params.maxnet_features, presences, p);
+        let terms = terms_for(selected, p);
+        if terms.len().saturating_mul(n) > 24_000_000 {
             return Err("SDMFLOW_ENTROPY_MEMORY".into());
         }
         let xs = data
@@ -144,9 +209,10 @@ impl MaximumEntropy {
         let mut step = 1.;
         let mut momentum = 1f64;
         let mut iterations = 0;
+        let mut restarts = 0;
         let mut converged = false;
         let mut final_change = None;
-        for iter in 0..600 {
+        for iter in 0..iteration_limit {
             iterations = iter + 1;
             multiply(&cols, &probe, &mut logits);
             let value = softmax(&logits, &mut probabilities) - dot(&means, &probe);
@@ -183,18 +249,24 @@ impl MaximumEntropy {
                 }
             };
             let t = (1. + (1. + 4. * momentum * momentum).sqrt()) / 2.;
+            let restart = adaptive_restart && restart_needed(&probe, &next, &beta);
             let mut change = 0f64;
             for i in 0..beta.len() {
                 change = change.max((beta[i] - next[i]).abs());
-                probe[i] = next[i] + (momentum - 1.) / t * (next[i] - beta[i]);
+                probe[i] = if restart {
+                    next[i]
+                } else {
+                    next[i] + (momentum - 1.) / t * (next[i] - beta[i])
+                };
             }
             beta = next;
-            momentum = t;
+            momentum = if restart { 1. } else { t };
+            restarts += usize::from(restart);
             if !change.is_finite() || beta.iter().any(|v| !v.is_finite()) {
                 return Err("SDMFLOW_MAXNET_NOT_FINITE".into());
             }
             final_change = Some(change);
-            if change < 1e-6 && iter > 20 {
+            if change < crate::options::MAXNET_TOLERANCE && iter > 20 {
                 converged = true;
                 break;
             }
@@ -211,31 +283,76 @@ impl MaximumEntropy {
             limits,
             beta,
             offset,
+            feature_bounds: None,
             iterations,
+            iteration_limit,
+            restart_count: adaptive_restart.then_some(restarts),
             converged: Some(converged),
             final_change,
         })
     }
-    pub fn convergence(&self) -> (usize, Option<bool>, Option<f64>) {
-        (
-            self.iterations,
-            self.converged.or((self.iterations < 600).then_some(true)),
-            self.final_change,
-        )
+    pub fn feature_classes(&self) -> String {
+        MAXNET_FEATURE_ORDER
+            .chars()
+            .filter(|&class| self.terms.iter().any(|t| t.class() == class))
+            .collect()
     }
-    pub fn predict(&self, row: &[f64]) -> f64 {
+
+    pub fn feature_count(&self) -> usize {
+        self.terms.len()
+    }
+
+    pub fn restart_count(&self) -> Option<usize> {
+        self.restart_count
+    }
+    pub fn iteration_limit(&self) -> usize {
+        self.iteration_limit
+    }
+    pub fn convergence(&self) -> (usize, Option<bool>, Option<f64>) {
+        // Older files may have no stopping record. Iteration count alone is not a certificate.
+        (self.iterations, self.converged, self.final_change)
+    }
+    pub(crate) fn coefficients(&self) -> &[f64] {
+        &self.beta
+    }
+
+    // The additive intercept cancels when the raw intensity is normalized.
+    // Never invert a rounded logistic prediction to recover this value.
+    pub(crate) fn log_raw(&self, row: &[f64]) -> f64 {
         if row.len() != self.limits.len() {
             return f64::NAN;
         }
+        if let Some(ranges) = &self.feature_bounds {
+            if ranges.len() != self.terms.len() || self.beta.len() != self.terms.len() {
+                return f64::NAN;
+            }
+            let x: Vec<_> = row
+                .iter()
+                .zip(&self.limits)
+                .map(|(&x, &(lo, hi))| x.clamp(lo, hi))
+                .collect();
+            return self.offset
+                + self
+                    .terms
+                    .iter()
+                    .zip(&self.beta)
+                    .zip(ranges)
+                    .filter(|((_, b), _)| **b != 0.)
+                    .map(|((t, &b), &(lo, hi))| b * t.value(&x).clamp(lo, hi))
+                    .sum::<f64>();
+        }
         let x = scaled(row, &self.limits);
-        let z = self.offset
+        self.offset
             + self
                 .terms
                 .iter()
                 .zip(&self.beta)
                 .filter(|(_, b)| **b != 0.)
                 .map(|(t, b)| t.value(&x) * b)
-                .sum::<f64>();
+                .sum::<f64>()
+    }
+    pub fn predict(&self, row: &[f64]) -> f64 {
+        let z = self.log_raw(row);
         1. / (1. + (-z).exp())
     }
 }

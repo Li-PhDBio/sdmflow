@@ -144,6 +144,18 @@ fn rules_have_separate_groups_and_common_validation_only() {
     assert_eq!(groups.iter().filter(|g| g["active"] == false).count(), 5);
     for g in groups.iter().filter(|g| g["active"] == true) {
         let path = dst.join("ensembles").join(g["path"].as_str().unwrap());
+        let policy = fs::read_to_string(path.join("ensemble_policy.csv")).unwrap();
+        assert!(policy.contains("actual_cutoff") && policy.contains("reference_cutoff"));
+        let mut diffs =
+            csv::Reader::from_path(path.join("projection/ensemble_differences.csv")).unwrap();
+        let rows: Vec<std::collections::HashMap<String, String>> =
+            diffs.deserialize().map(Result::unwrap).collect();
+        assert_eq!(rows.len(), 2);
+        assert!(rows
+            .iter()
+            .all(|r| r["scenario"] == "current" && r["common"] == "180"));
+        assert_eq!(rows[0]["method"], "EMca");
+        assert_eq!(rows[1]["method"], "EMwmean");
         let scores = read(&path.join("metrics.json"));
         assert_eq!(scores["validation"]["n"], 36);
         assert_eq!(scores["calibration"]["n"], 144);

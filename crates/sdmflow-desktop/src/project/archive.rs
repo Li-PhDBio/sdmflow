@@ -181,6 +181,8 @@ pub(super) fn retain(
     let mut detail = json!({"fold":fold,"n_train":train_y.len(),"n_test":test_y.len(),"training_cutoff":p.binary().then_some(cutoff),
         "n_evaluation":eval_y.len(),"training_optima":optima,"selection":ranking,"tuning":tuning});
     detail["base_settings"] = settings::snapshot(p, algo);
+    let chosen = training::chosen_settings(p, algo, tuning)?;
+    let p = chosen.as_ref().unwrap_or(p);
     detail["effective_settings"] = match tuning {
         Some(record) => record
             .get("effective_settings")
@@ -191,9 +193,20 @@ pub(super) fn retain(
     if let Some(status) = convergence::diagnostic(model) {
         detail["convergence"] = status;
     }
+    if let Fitted::Selected { selection, .. } = model {
+        detail["variable_selection"] = json!(selection);
+    }
     let mut core = model;
-    while let Fitted::Calibrated { fit, .. } | Fitted::Expanded { fit, .. } = core {
+    while let Fitted::Selected { fit, .. }
+    | Fitted::Calibrated { fit, .. }
+    | Fitted::Expanded { fit, .. } = core
+    {
         core = fit;
+    }
+    if let Fitted::Network(net) = core {
+        if let Some(info) = net.nnet_diagnostic() {
+            detail["nnet"] = info;
+        }
     }
     if let Fitted::Trees(tree) | Fitted::ContinuousTrees { tree, .. } = core {
         if let Some((trees, loss)) = tree.gbm_selection() {
@@ -201,7 +214,11 @@ pub(super) fn retain(
             detail["gbm_selection"] = json!({"selected_trees":trees,"validation_loss":loss,"inner_folds":p.tree.gbm_cv_folds,"tree_limit":p.tree.trees});
         }
     }
-    if let Fitted::Calibrated { curve, .. } = model {
+    let fitted = match model {
+        Fitted::Selected { fit, .. } => fit.as_ref(),
+        inner => inner,
+    };
+    if let Fitted::Calibrated { curve, .. } = fitted {
         detail["scaling"] = serde_json::to_value(curve)?;
     }
     if let Some(target) = p.prevalence {
@@ -306,8 +323,10 @@ pub(super) fn retain(
         let dest = dir.join(&folder);
         let mut cfg = p.clone();
         cfg.models = vec![algo.into()];
+        cfg.climate_groups.clear();
         cfg.models_pa.clear();
         cfg.grid.retain(|k, _| k == algo);
+        cfg.search.retain(|k, _| k == algo);
         cfg.chosen_members.clear();
         cfg.member_source = "full".into();
         let bundle = Bundle {
@@ -497,24 +516,10 @@ pub(super) fn checked_baseline(dir: &Path, audit: &serde_json::Value, key: &str)
 }
 
 pub fn restore(dir: &Path) -> Result<Option<Summary>> {
-    let prep = dir.join("preparation.json");
-    if prep.is_file() {
-        let audit = json_file(&prep)?;
-        if audit["status"] != "prepared" || !audit["artifacts_sha256"].is_string() {
-            return Err("SDMFLOW_BAD_PREPARATION".into());
-        }
-        verify_outputs(dir, &audit)?;
-        let job = audit["jobs"]
-            .as_array()
-            .and_then(|jobs| jobs.last())
-            .ok_or("SDMFLOW_BAD_PREPARATION")?;
-        let presences = job["presences"].as_u64().unwrap_or(0) as usize;
-        let total = job["n"].as_u64().ok_or("SDMFLOW_BAD_PREPARATION")? as usize;
+    if let Some(check) = Preparation::load(dir)? {
         return Ok(Some(Summary {
-            presences,
-            background: total
-                .checked_sub(presences)
-                .ok_or("SDMFLOW_BAD_PREPARATION")?,
+            presences: check.presences,
+            background: check.records - check.presences,
             metrics: BTreeMap::new(),
             width: 0,
             height: 0,

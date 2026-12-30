@@ -9,13 +9,15 @@ use std::{
 pub enum Kind {
     Probability,
     Change,
+    OrdinalChange,
+    UnknownChange,
     Binary,
     Continuous,
 }
 impl Kind {
     pub fn for_path(path: &Path) -> Self {
         match path.file_stem().and_then(|v| v.to_str()).unwrap_or("") {
-            "change" => Self::Change,
+            "change" => change_basis(path).unwrap_or(Self::UnknownChange),
             t if t.starts_with("binary_") || t.contains("_binary_") => Self::Binary,
             t if t.starts_with("filtered_") || t.contains("_filtered_") => Self::Probability,
             "binary" => Self::Binary,
@@ -23,6 +25,36 @@ impl Kind {
             "probability" | "committee" | "frequency" | "filtered" | "SRE" => Self::Probability,
             _ => Self::Continuous,
         }
+    }
+
+    fn change_labels(self) -> Option<[&'static str; 4]> {
+        match self {
+            Self::Change => Some(["丧失", "持续适生", "持续不适生", "新增"]),
+            Self::OrdinalChange => Some(["等级下降", "非零持平", "零持平", "等级上升"]),
+            _ => None,
+        }
+    }
+
+    pub fn label(self, value: f64) -> Option<&'static str> {
+        if !(-2. ..=1.).contains(&value) || value.fract() != 0. {
+            return None;
+        }
+        Some(self.change_labels()?[(value + 2.) as usize])
+    }
+}
+
+// An older archive without a basis can show its codes, but not an inferred meaning.
+fn change_basis(path: &Path) -> Option<Kind> {
+    let info = path.with_file_name("range.json");
+    let meta = info.symlink_metadata().ok()?;
+    if linked(&meta) || !meta.is_file() || meta.len() > 1_048_576 {
+        return None;
+    }
+    let range: serde_json::Value = serde_json::from_slice(&fs::read(info).ok()?).ok()?;
+    match range["basis"].as_str()? {
+        "binary_occupancy" => Some(Kind::Change),
+        "ordinal_grade" => Some(Kind::OrdinalChange),
+        _ => None,
     }
 }
 #[derive(Debug)]
@@ -192,6 +224,24 @@ pub struct Frame {
     grid: Grid,
 }
 impl Frame {
+    pub fn legend(&self) -> String {
+        if let Some([red, green, beige, gold]) = self.kind.change_labels() {
+            return format!("红  {red}    绿  {green}    米色  {beige}    黄  {gold}");
+        }
+        if self.kind == Kind::UnknownChange {
+            return "红  −2    绿  −1    米色  0    黄  1（变化依据未知）".into();
+        }
+        if self.kind == Kind::Binary {
+            return "浅黄  0      深绿  1".into();
+        }
+        match (self.min, self.max) {
+            (Some(lo), Some(hi)) => {
+                format!("浅黄  {lo:.4}         深绿  {hi:.4}     /     灰色为无数据")
+            }
+            _ => "窗口中没有有效像元".into(),
+        }
+    }
+
     pub fn probe(&self, x: usize, y: usize) -> Option<Probe> {
         let col = *self.cols.get(x)?;
         let row = *self.rows.get(y)?;
@@ -273,18 +323,22 @@ impl Viewport {
             }
         }
         let kind = Kind::for_path(path);
+        let change = matches!(
+            kind,
+            Kind::Change | Kind::OrdinalChange | Kind::UnknownChange
+        );
         let pixels = values
             .iter()
             .map(|&v| {
                 if !v.is_finite() {
                     return 0xe1e5e6;
                 }
-                if kind == Kind::Change {
-                    return match v as i32 {
-                        -2 => 0xc35837,
-                        -1 => 0x0c6255,
-                        0 => 0xe9ddc8,
-                        1 => 0xd4ae35,
+                if change {
+                    return match v {
+                        -2. => 0xc35837,
+                        -1. => 0x0c6255,
+                        0. => 0xe9ddc8,
+                        1. => 0xd4ae35,
                         _ => 0x9a84a1,
                     };
                 }

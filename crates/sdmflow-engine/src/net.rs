@@ -2,6 +2,8 @@ use crate::{model_trait::TrainingData, models::Standard};
 use serde::{Deserialize, Serialize};
 type Result<T> = std::result::Result<T, String>;
 
+mod nnet;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Dense {
     inputs: usize,
@@ -16,6 +18,8 @@ pub struct Network {
     linear: bool,
     #[serde(default)]
     selu: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    nnet: Option<nnet::Summary>,
 }
 pub(crate) fn softmax(scores: &mut [f64]) {
     let largest = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -69,6 +73,10 @@ impl Dense {
     }
 }
 impl Network {
+    pub fn nnet_diagnostic(&self) -> Option<serde_json::Value> {
+        self.nnet.as_ref().map(|summary| serde_json::json!(summary))
+    }
+
     fn state(&self) -> Vec<Vec<f64>> {
         let mut result = vec![vec![0.; self.scale.mean.len()]];
         for layer in &self.layers {
@@ -102,6 +110,9 @@ impl Network {
         if row.len() != self.scale.mean.len() {
             return f64::NAN;
         }
+        if self.nnet.is_some() {
+            return nnet::predict(self, row);
+        }
         self.pass(row, &mut self.state())
     }
     pub fn train(
@@ -131,6 +142,12 @@ impl Network {
         outputs: usize,
     ) -> Result<Self> {
         params.validate()?;
+        if !deep && params.ann_optimizer == "nnet" {
+            if linear || outputs != 1 {
+                return Err("SDMFLOW_ANN_NNET_BINARY".into());
+            }
+            return nnet::fit(data, seed, params);
+        }
         let p = data.n_features();
         let n = data.n_samples();
         let mut dims = vec![p];
@@ -181,6 +198,7 @@ impl Network {
         let sgd = deep && params.dnn_optimizer == "sgd";
         let mut model = Self {
             selu: deep && params.dnn_activation == "selu",
+            nnet: None,
             scale,
             layers,
             linear,

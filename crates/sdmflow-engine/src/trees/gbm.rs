@@ -2,6 +2,19 @@ use super::{
     logistic, poisson_deviance, quality, Criterion, Node, Rng, TrainingData, TreeOptions, Trees,
 };
 
+// gbm 2.1.8 每轮按原行序不放回抽样，抽满后仍消耗该轮其余随机数。
+pub(super) fn sample(rng: &mut crate::sampling::Sampler, rows: &mut [usize], count: usize) {
+    let mut picked = 0;
+    for i in 0..rows.len() {
+        let u = f64::from(rng.next_u32()).max(0.5) / 4294967296.;
+        if u * ((rows.len() - i) as f64) < (count - picked) as f64 {
+            rows[picked] = i;
+            picked += 1;
+        }
+    }
+    debug_assert_eq!(picked, count);
+}
+
 // For gradient boosting, interaction depth is a budget of splits. Grow
 // the leaf with the largest improvement first, reusing ordered columns.
 struct Tip {
@@ -50,8 +63,7 @@ fn tip(c: &Criterion, columns: Vec<Vec<usize>>) -> Tip {
                     quality(a, w, 0.) + quality(sum - a, weight - w, 0.) - quality(sum, weight, 0.);
                 if gain > improvement {
                     improvement = gain;
-                    let mid = 0.5 * lo + 0.5 * hi;
-                    best = Some((gain, feature, if mid >= hi { lo } else { mid }));
+                    best = Some((gain, feature, c.midpoint(lo, hi)));
                 }
             }
         }

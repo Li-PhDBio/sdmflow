@@ -46,7 +46,7 @@ fn number(row: &csv::StringRecord, col: usize) -> Result<f64> {
         .filter(|v| v.is_finite())
         .ok_or("SDMFLOW_BAD_EVALUATION_VALUE")?)
 }
-fn aggregate(p: &Project, b: &Bundle, preds: &[f64]) -> Result<f64> {
+pub(super) fn aggregate(p: &Project, b: &Bundle, preds: &[f64]) -> Result<f64> {
     archive::verify_values(p, preds)?;
     let v = match (&b.reference, p.ensemble.as_str()) {
         (Some(weights), "EMwmean") => ensemble::weighted_prediction(preds, weights, p.binary())?,
@@ -126,19 +126,16 @@ pub(super) fn write(
     let mut val = Pairs::default();
     let mut ext = Pairs::default();
     let coeff = b.reference.as_ref().unwrap_or(&b.weights);
-    let participants = sources
-        .iter()
-        .enumerate()
-        .filter_map(|(i, s)| (p.ensemble != "EMwmean" || coeff[i] > 0.).then_some(s))
+    let participants = (0..sources.len())
+        .filter(|&i| p.ensemble != "EMwmean" || coeff[i] > 0.)
         .collect::<Vec<_>>();
-    let first = &participants
-        .first()
-        .ok_or("SDMFLOW_NO_EFFECTIVE_MEMBER")?
-        .dir;
-    let common = participants.iter().all(|v| v.dir == *first);
+    let first = &sources[*participants.first().ok_or("SDMFLOW_NO_EFFECTIVE_MEMBER")?].dir;
+    let common = participants.iter().all(|&i| sources[i].dir == *first);
     let mut k = 2usize;
     // 在同一份训练样本表中，只对所有成员共同见过或共同留出的行评分。
     if common {
+        let folds = participants.iter().map(|&i| sources[i].fold);
+        let mut roles = spatial_cv::ArchiveRoles::open(p, first, folds)?;
         let mut rows = csv::Reader::from_path(first.join("samples.csv"))?;
         let header = rows.headers()?;
         for (j, v) in b.variables.iter().enumerate() {
@@ -153,6 +150,9 @@ pub(super) fn write(
                 progress.check()?;
             }
             let r = line_in?;
+            if roles.omitted(&r)? {
+                continue;
+            }
             let fold: usize = r[5].parse()?;
             let y = number(&r, 4)?;
             if p.factor() {
@@ -160,7 +160,7 @@ pub(super) fn write(
             }
             let held = participants
                 .iter()
-                .filter(|s| s.fold > 0 && s.fold == fold)
+                .filter(|&&i| fold > 0 && sources[i].fold == fold)
                 .count();
             if held != 0 && held != participants.len() {
                 continue;
@@ -181,6 +181,7 @@ pub(super) fn write(
             };
             line(&mut out, part, &r[1], &r[0], y, v)?;
         }
+        roles.finish()?;
     }
     // 外部表在不同运行间必须逐行同源，严禁按位置盲拼。
     if p.evaluation.is_some() {
@@ -225,7 +226,7 @@ pub(super) fn write(
     };
     let variables = b.variables.len();
     let custom = p.selection_metric.as_deref() == Some("user");
-    let report = json!({
+    let mut report = json!({
         "method":p.ensemble,"cutoff":p.binary().then_some(p.cutoff),
         "scored_output":if p.factor(){"mode"}else{"ensemble"},
         "calibration":cal.stats(p,k,variables,empty)?,
@@ -236,11 +237,16 @@ pub(super) fn write(
         "custom_selection":p.selection_metric.as_deref()==Some("user"),
         "same_training_set":common,"effective_members":participants.len()
     });
+    let selection = archive::json_file(&dir.join("members.json"))?;
+    if let Some(info) =
+        group_diagnostics::write(dir, p, b, sources, &participants, &selection, progress)?
+    {
+        report["group_diagnostics"] = info;
+    }
     fs::write(
         dir.join("metrics.json"),
         serde_json::to_vec_pretty(&report)?,
     )?;
-    let selection = archive::json_file(&dir.join("members.json"))?;
     let mut html = start("所选集成组");
     let _=write!(html,"<p>{} · {} · {} 个成员</p></header><section><h2>评分口径</h2><p>只统计全体成员共同的训练行、共同的留出行，以及逐行核验的外部数据。训练评分仅反映拟合情况。参与筛选的验证或外部评分只能作描述。自定义分数的独立性需自行核实。</p>",figures::esc(&p.ensemble),figures::esc(selection["group"].as_str().unwrap_or("")),b.names.len());
     if custom {
@@ -333,6 +339,9 @@ pub(super) fn write(
         }
     }
     html.push_str("</table></div></section>");
+    if let Some(info) = report.get("group_diagnostics") {
+        group_diagnostics::section(&mut html, info);
+    }
     fs::write(dir.join("report.html"), html)?;
     convergence::group(dir, b)?;
     Ok(report)
@@ -475,6 +484,7 @@ pub(super) fn index(dir: &Path, groups: &[Value]) -> Result<()> {
     }
     html.push_str("</table></div></section>");
     scores.flush()?;
+    group_diagnostics::index(dir, groups, &mut html)?;
     fs::write(dir.join("index.html"), html)?;
     fs::write(
         dir.join("index.json"),

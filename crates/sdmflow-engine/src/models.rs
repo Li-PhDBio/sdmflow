@@ -78,6 +78,10 @@ impl Standard {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum Fitted {
+    Selected {
+        selection: crate::screen::Selection,
+        fit: Box<Fitted>,
+    },
     Calibrated {
         fit: Box<Fitted>,
         curve: crate::calibration::Probit,
@@ -189,8 +193,7 @@ impl Fitted {
                 params.penalty(algo),
             )?)),
             "MAXNET" => Ok(Self::MaximumEntropy(crate::entropy::MaximumEntropy::train(
-                data,
-                params.maxnet_penalty,
+                data, params,
             )?)),
             "ANN" | "DNN" => Ok(Self::Network(crate::net::Network::train(
                 data,
@@ -229,6 +232,9 @@ impl Fitted {
     }
     pub fn class_votes(&self, x: &[f64]) -> Option<Vec<usize>> {
         match self {
+            Self::Selected { selection, fit } => {
+                fit.class_votes(selection.project(x, &mut [0.; 24])?)
+            }
             Self::Calibrated { fit, .. } => fit.class_votes(x),
             Self::Expanded { encoding, fit } => fit.class_votes(&encoding.transform(x).ok()?),
             Self::VoteForest(forest) => Some(forest.votes(x)?[..forest.classes()].to_vec()),
@@ -237,6 +243,9 @@ impl Fitted {
     }
     pub fn predict(&self, x: &[f64]) -> f64 {
         match self {
+            Self::Selected { selection, fit } => selection
+                .project(x, &mut [0.; 24])
+                .map_or(f64::NAN, |row| fit.predict(row)),
             Self::Calibrated { fit, curve } => curve.predict(fit.predict(x)),
             Self::GLM { scale, model } => {
                 if x.len() != scale.mean.len()
@@ -335,5 +344,47 @@ impl Fitted {
             Self::MaximumEntropy(t) => t.predict(x),
             Self::Network(t) => t.predict(x),
         }
+    }
+}
+
+impl Fitted {
+    pub fn maxnet_coefficients(&self) -> Result<&[f64]> {
+        match self {
+            Self::MaximumEntropy(model) => Ok(model.coefficients()),
+            Self::Selected { fit, .. }
+            | Self::Expanded { fit, .. }
+            | Self::Calibrated { fit, .. } => fit.maxnet_coefficients(),
+            _ => Err("SDMFLOW_CHOICE_MAXNET: 仅支持原生 MAXNET".into()),
+        }
+    }
+
+    pub fn maxnet_ncoef(&self) -> Result<usize> {
+        Ok(self
+            .maxnet_coefficients()?
+            .iter()
+            .filter(|&&b| b != 0.)
+            .count())
+    }
+
+    pub fn maxnet_log_raw(&self, row: &[f64]) -> Result<f64> {
+        let raw = match self {
+            Self::MaximumEntropy(model) => model.log_raw(row),
+            Self::Selected { selection, fit } => {
+                let mut scratch = [0.; 24];
+                let row = selection
+                    .project(row, &mut scratch)
+                    .ok_or("SDMFLOW_CHOICE_INPUT")?;
+                return fit.maxnet_log_raw(row);
+            }
+            Self::Expanded { encoding, fit } => {
+                return fit.maxnet_log_raw(&encoding.transform(row)?)
+            }
+            Self::Calibrated { fit, .. } => return fit.maxnet_log_raw(row),
+            _ => return Err("SDMFLOW_CHOICE_MAXNET: 仅支持原生 MAXNET".into()),
+        };
+        if !raw.is_finite() {
+            return Err("SDMFLOW_CHOICE_RAW: 原始对数强度无效".into());
+        }
+        Ok(raw)
     }
 }

@@ -67,6 +67,10 @@ mod tests {
 pub(super) fn valid_names(p: &Project, model: &Bundle, audit: &Value) -> bool {
     let count = model.fits.len();
     if count > 128
+        || model.fits.iter().any(|fit| {
+            matches!(fit,
+            Fitted::Selected { selection,.. } if selection.validate_for(&model.variables).is_err())
+        })
         || model.names.iter().collect::<HashSet<_>>().len() != count
         || model.selected.iter().collect::<HashSet<_>>().len() != model.selected.len()
         || model.reference.as_ref().is_some_and(|weights| {
@@ -369,7 +373,7 @@ fn one(
             let allow_weight =
                 !(item.member.algo == "SRE" && matches!(metric, "AUCroc" | "AUCprg"));
             let m = item.member;
-            summary.push(json!({"name":item.id,"score":item.score,"dataset":item.dataset,"algorithm":m.algo,"training_cutoff":item.threshold,"included":item.exclusion.is_none(),"exclusion":item.exclusion,"model_sha256":m.hash}));
+            summary.push(json!({"name":item.id,"score":item.score,"dataset":item.dataset,"algorithm":m.algo,"fold":m.fold,"training_cutoff":item.threshold,"included":item.exclusion.is_none(),"exclusion":item.exclusion,"model_sha256":m.hash}));
             if item.exclusion.is_some() {
                 continue;
             }
@@ -526,6 +530,7 @@ fn one(
             path.join("members.json"),
             serde_json::to_vec_pretty(&report)?,
         )?;
+        projection::contrast::policy(&path, &report)?;
         if !active {
             results.push(entry);
             continue;

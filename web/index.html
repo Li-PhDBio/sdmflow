@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Sdmflow · 物种分布建模</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">跳至主要内容</a>
+  <main id="auth" class="auth">
+    <form method="post" id="auth-form" class="auth-form">
+      <div class="brand"><span data-logo></span>Sdmflow</div>
+      <h1>连接研究工作台</h1>
+      <p class="sub">在此浏览器标签页连接建模服务器。</p>
+      <label for="token">访问令牌</label>
+      <input id="token" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" required>
+      <small>令牌仅保存在当前标签页。退出时将清除。</small>
+      <button id="login" class="primary" type="submit">连接</button>
+      <div id="auth-error" role="alert"></div>
+      <small id="version"></small>
+      <noscript>请启用 JavaScript 后使用工作台。</noscript>
+    </form>
+  </main>
+  <div id="shell" hidden>
+    <header class="top">
+      <button class="brand" type="button" data-page="home" aria-label="Sdmflow 首页"><span data-logo></span>Sdmflow</button>
+      <div class="titlebox" id="draft-identity">
+        <input id="project-name" maxlength="80" placeholder="未命名工程" aria-label="工程名称" autocomplete="off">
+        <span id="dirty"></span>
+      </div>
+      <div class="titlebox run-identity" id="run-identity" hidden>
+        <span class="run-caption"><span id="run-kind">查看运行</span> · <span id="run-number"></span></span>
+        <b id="run-name"></b>
+      </div>
+      <div class="actions">
+        <button id="back-draft" data-page="data" class="utility" hidden>返回草稿</button>
+        <button id="save" data-act="save" class="utility">保存版本</button>
+        <button id="options" data-act="settings" class="icon-button" aria-label="外观与连接" title="外观与连接"></button>
+      </div>
+    </header>
+    <div class="layout">
+      <aside class="sidebar">
+        <nav id="navigation" aria-label="工作台导航"></nav>
+        <div id="connection" class="connection" role="status"></div>
+      </aside>
+      <div class="stage">
+        <div id="progress" aria-live="polite"></div>
+        <div id="problem" role="alert"></div>
+        <main id="main" tabindex="-1"></main>
+      </div>
+    </div>
+  </div>
+  <div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

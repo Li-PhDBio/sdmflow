@@ -50,6 +50,15 @@ pub fn detect_tools() -> ToolsReport {
     }
 }
 
+fn executable_path(name: &str) -> Option<String> {
+    let paths = std::env::var_os("PATH")?;
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    std::env::split_paths(&paths)
+        .map(|path| path.join(&file))
+        .find(|path| path.is_file())
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
 /// Detect Java installation.
 fn detect_java() -> Option<JavaInfo> {
     let output = Command::new("java").arg("--version").output().ok()?;
@@ -62,13 +71,7 @@ fn detect_java() -> Option<JavaInfo> {
     let version = first_line.to_string();
     let major = parse_java_major(&version)?;
 
-    // Get java path
-    let path_output = Command::new("where").arg("java").output().ok()?;
-    let path = String::from_utf8_lossy(&path_output.stdout)
-        .lines()
-        .next()
-        .unwrap_or("java")
-        .to_string();
+    let path = executable_path("java").unwrap_or_else(|| "java".into());
 
     Some(JavaInfo {
         version,
@@ -113,13 +116,7 @@ fn detect_python() -> Option<PythonInfo> {
 
     let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
 
-    // Get python path
-    let path_output = Command::new("where").arg(python_cmd).output().ok()?;
-    let path = String::from_utf8_lossy(&path_output.stdout)
-        .lines()
-        .next()
-        .unwrap_or(python_cmd)
-        .to_string();
+    let path = executable_path(python_cmd).unwrap_or_else(|| python_cmd.into());
 
     // Check for key packages
     let has_numpy = check_python_package(python_cmd, "numpy");
@@ -207,26 +204,11 @@ fn detect_gdal() -> Option<GdalInfo> {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let version = stdout.lines().next().unwrap_or("unknown").to_string();
 
-    // Get gdalinfo path
-    let path = Command::new("where")
-        .arg("gdalinfo")
-        .output()
-        .ok()
-        .and_then(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .next()
-                .map(|s| s.to_string())
-        })
-        .or_else(|| {
-            let qgis_path = "D:/QGIS/bin/gdalinfo.exe";
-            if std::path::Path::new(qgis_path).exists() {
-                Some(qgis_path.to_string())
-            } else {
-                None
-            }
-        });
-
+    let path = executable_path("gdalinfo").or_else(|| {
+        Path::new("D:/QGIS/bin/gdalinfo.exe")
+            .is_file()
+            .then(|| "D:/QGIS/bin/gdalinfo.exe".into())
+    });
     Some(GdalInfo { version, path })
 }
 

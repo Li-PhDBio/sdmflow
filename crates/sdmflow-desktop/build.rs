@@ -1,3 +1,4 @@
+use sha2::{Digest, Sha256};
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
@@ -38,7 +39,16 @@ fn main() -> io::Result<()> {
     let mut code = String::from("&[\n");
     for path in files {
         let name = path.to_str().expect("UTF-8 source path").replace('\\', "/");
-        code.push_str(&format!("({name:?},include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"),\"/\",{name:?})).as_slice()),\n"));
+        if name.starts_with("src/native/")
+            || matches!(
+                name.as_str(),
+                "src/main.rs" | "src/atlas.rs" | "src/commands.rs" | "src/workbench.rs"
+            )
+        {
+            continue;
+        }
+        let hash: [u8; 32] = Sha256::digest(fs::read(&path)?).into();
+        code.push_str(&format!("({name:?}, {hash:?}),\n"));
     }
     code.push(']');
     fs::write(
