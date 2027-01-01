@@ -7,6 +7,8 @@ use std::fmt::Write as _;
 
 pub(super) fn permutation(
     p: &Project,
+    algo: &str,
+    names: &[String],
     fit: &Fitted,
     rows: &[Record],
     baseline: &[f64],
@@ -18,7 +20,14 @@ pub(super) fn permutation(
     let mut x = rows.first().ok_or("SDMFLOW_NO_OBSERVATIONS")?.x.clone();
     let mut values = vec![0.; rows.len()];
     let mut results = Vec::with_capacity(x.len() * p.importance_reps);
-    for col in 0..x.len() {
+    if names.len() != x.len() {
+        return Err("SDMFLOW_IMPORTANCE_COUNT".into());
+    }
+    for (col, var) in names.iter().enumerate() {
+        if !p.permute(algo, var) {
+            results.resize(results.len() + p.importance_reps, None);
+            continue;
+        }
         for rep in 1..=p.importance_reps {
             progress.check()?;
             let seed = p.seed.wrapping_add((rep + col + 1) as u64);
@@ -135,6 +144,9 @@ pub(super) fn write_single(
             return Err("SDMFLOW_IMPORTANCE_COUNT".into());
         }
         for (col, var) in trained.bundle.variables.iter().enumerate() {
+            if !p.permute(algo, var) {
+                continue;
+            }
             let var = diagnostics::csv_text(var);
             for rep in 1..=p.importance_reps {
                 let score = values[col * p.importance_reps + rep - 1];

@@ -106,6 +106,12 @@ fn smooth_block(smooth: f64) -> DMatrix<f64> {
 }
 
 impl Spline {
+    /// Training-only binomial diagnostics; FDA and non-binomial fits use other solvers.
+    pub fn mars_convergence(&self) -> Option<serde_json::Value> {
+        (self.kind == "MARS" && self.family == "binary")
+            .then(|| binomial::diagnostic(self.binomial_fit.as_ref()))
+    }
+
     pub fn fit(data: &TrainingData, kind: &str, smooth: f64) -> Result<Self> {
         Self::family(data, kind, smooth, "binary")
     }

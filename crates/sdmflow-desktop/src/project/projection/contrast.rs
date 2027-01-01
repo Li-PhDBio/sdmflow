@@ -134,16 +134,47 @@ fn vote(values: &[f64], cuts: &[f64]) -> f64 {
 }
 
 // Table replay reads the exact member probabilities already written, never refits a model.
-fn table(dir: &Path, b: &Bundle, aux: &Comparison, progress: &Progress) -> Result<[Delta; 2]> {
+fn table(
+    dir: &Path,
+    p: &Project,
+    b: &Bundle,
+    aux: &Comparison,
+    progress: &Progress,
+) -> Result<[Delta; 2]> {
     let cuts = b.cuts(0.5);
     let mut out = [Delta::default(), Delta::default()];
     let mut rows = csv::Reader::from_path(dir.join("predictions.csv"))?;
     let mut values = Vec::with_capacity(b.selected.len());
+    let mut available =
+        if p.ensemble_na_rm && rows.headers()?.iter().any(|h| h == "available_members") {
+            Some((
+                available::Plan::new(p, b)?,
+                table::columns(&b.names, rows.headers()?)?,
+            ))
+        } else {
+            None
+        };
     for (i, row) in rows.records().enumerate() {
         if i % 1024 == 0 {
             progress.check()?
         }
         let row = row?;
+        if let Some((ref mut plan, cols)) = &mut available {
+            let x = available::read_scores(&row, cols)?;
+            let sums = plan.evaluate(&x, false)?;
+            out[0].update(
+                sums.committee.unwrap_or(f64::NAN),
+                sums.reference_vote.unwrap_or(f64::NAN),
+            );
+            out[1].update(
+                sums.weighted.unwrap_or(f64::NAN),
+                sums.reference_weighted.unwrap_or(f64::NAN),
+            );
+            continue;
+        }
+        if p.na_rm && b.selected.iter().all(|&j| row.get(j + 1) == Some("")) {
+            continue;
+        }
         values.clear();
         for &j in &b.selected {
             values.push(
@@ -172,7 +203,13 @@ fn table(dir: &Path, b: &Bundle, aux: &Comparison, progress: &Progress) -> Resul
     Ok(out)
 }
 
-pub(super) fn write(dir: &Path, b: &Bundle, inputs: &Inputs, progress: &Progress) -> Result<()> {
+pub(super) fn write(
+    dir: &Path,
+    p: &Project,
+    b: &Bundle,
+    inputs: &Inputs,
+    progress: &Progress,
+) -> Result<()> {
     let Some(aux) = &b.comparison else {
         return Ok(());
     };
@@ -202,7 +239,7 @@ pub(super) fn write(dir: &Path, b: &Bundle, inputs: &Inputs, progress: &Progress
                 raster(&folder, "weighted", progress)?,
             ]
         } else {
-            table(&folder, b, aux, progress)?
+            table(&folder, p, b, aux, progress)?
         };
         for (i, d) in results.iter().enumerate() {
             let n = d.higher + d.lower;

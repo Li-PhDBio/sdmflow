@@ -28,7 +28,7 @@ function canonical(value) {
 }
 function compatible(a,b,algo) {
   if (!a.models.includes(algo) || !b.models.includes(algo)) return '当前草稿未选择 '+algo;
-  const keys=['observations','evaluation','response','table_columns','layers','mask','template','categorical','alignment',
+  const keys=['observations','evaluation','response','na_rm','table_columns','layers','mask','template','categorical','alignment',
     'seed','cv','cv_group','cv_block_km','cv_buffer_km','cv_repetitions','cv_series_length','folds','training_fraction','cv_column',
     'calibration_column','pa_column','pa_repetitions','pa_seed','weights','prevalence','background','background_sizes',
     'pseudo_absence','bias_layer','screen','env_filter','env_keep','env_seed','thin_km','deduplicate','reference_sampling',
@@ -106,11 +106,14 @@ export function manageCandidates(s,runId) {
         if (!Number.isFinite(x)||!Number.isFinite(y)) return Number.isFinite(x)?-1:Number.isFinite(y)?1:0;
         return (reverse?-1:1)*(x-y);
       });
+      const inner=current.kind==='maxent_inner' ||
+        current.algorithm==='MAXENT' && (s.project.parameters.maxent_tuning||source.parameters.maxent_tuning);
       const best=current.rows.find(r=>winner(r,current));
       const order=list(current.order).map(k=>measures[k]||k).join(' → ');
       paint(info,html`<b>${best?'原赢家 #'+best.id:'没有已确认赢家'}</b> · 已标记 ${marked.size} 项
         <small>原优先级 · ${order || '见候选审计记录'}。改变显示顺序不会重新选模。</small>
         <small>${current.max_or10!=null?'OR10 上限 '+current.max_or10+' · ':''}${current.require_convergence?'要求收敛 · ':''}来源 ${current.path}</small>
+        ${!!inner && message('MAXENT 折内选参同时使用 FC 和 RM。请在模型页通过“配置选参”核对完整组合，避免只复制单个参数。')}
         ${block && html`${message(block,'warn')}<button class="link" type="button" id="candidate-origin">查看来源运行与工程配置</button>`}`);
       if (el('origin')) el('origin').onclick=()=>finish({origin:run.value});
       save.disabled=!!block || (!marked.size && !restoring());
@@ -120,7 +123,7 @@ export function manageCandidates(s,runId) {
           '#'+r.id,display(r)||'—',html`${winner(r,current)&&html`<b>原赢家 · </b>`}${reason(r,current)}
             ${r.aicc_status && r.aicc==null && html`<small>${r.aicc_status}</small>`}`,
           ...Object.keys(availableMeasures).map(k=>number(score(r,k))),r.converged==null?'—':r.converged?'是':'否',
-          html`<button type="button" class="link" data-apply-candidate="${i}" ${(!usable(r)||block)&&'disabled'}>复制参数</button>`])):'没有符合筛选条件的候选。');
+          inner?'仅查看':html`<button type="button" class="link" data-apply-candidate="${i}" ${(!usable(r)||block)&&'disabled'}>复制参数</button>`])):'没有符合筛选条件的候选。');
     }
 
     function selectFold() {

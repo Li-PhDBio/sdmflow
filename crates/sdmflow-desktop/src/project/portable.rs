@@ -25,7 +25,7 @@ fn copy_checked(from: &Path, to: &Path, digest: &str, progress: &Progress) -> Re
     Ok(())
 }
 
-fn paths(p: &mut Project) -> impl Iterator<Item = &mut PathBuf> {
+pub fn input_paths(p: &mut Project) -> impl Iterator<Item = &mut PathBuf> {
     std::iter::once(&mut p.observations)
         .chain(p.layers.iter_mut())
         .chain(p.priority_masks.iter_mut())
@@ -33,12 +33,17 @@ fn paths(p: &mut Project) -> impl Iterator<Item = &mut PathBuf> {
         .chain(p.mask.iter_mut())
         .chain(p.template.iter_mut())
         .chain(p.evaluation.iter_mut())
+        .chain(
+            p.enmeval
+                .iter_mut()
+                .filter_map(|o| o.background_file.as_mut()),
+        )
         .chain(p.scenarios.values_mut().flatten())
         .chain(p.prediction_stacks.values_mut().flatten())
 }
 
 pub(super) fn absolute_inputs(p: &mut Project) -> Result<()> {
-    for path in paths(p) {
+    for path in input_paths(p) {
         if path.is_relative() {
             *path = std::path::absolute(&*path)?;
         }
@@ -92,9 +97,9 @@ pub(super) fn nested(dir: &Path, p: &mut Project) -> Result<()> {
 }
 fn rebase(p: &mut Project, original: &Project, base: &Path) -> Result<BTreeMap<PathBuf, PathBuf>> {
     let mut original = original.clone();
-    let mut reference = paths(&mut original);
+    let mut reference = input_paths(&mut original);
     let mut changes = BTreeMap::new();
-    for path in paths(p) {
+    for path in input_paths(p) {
         let rel = reference.next().ok_or("SDMFLOW_PORTABLE_PATH_COUNT")?;
         if path.file_name() != rel.file_name() {
             return Err("SDMFLOW_PORTABLE_PATH_MISMATCH".into());
@@ -163,7 +168,7 @@ pub(super) fn check(dir: &Path, p: &mut Project) -> Result<()> {
     }
     let hashes: BTreeMap<PathBuf, String> = serde_json::from_value(index["inputs"].clone())?;
     let mut seen = HashSet::new();
-    for path in paths(p) {
+    for path in input_paths(p) {
         let digest = hashes.get(path).ok_or("SDMFLOW_PORTABLE_MISSING")?;
         if !seen.insert(path.clone()) {
             continue;
@@ -403,7 +408,7 @@ fn export(
     let summary = restore(&source)?.ok_or("SDMFLOW_PORTABLE_INCOMPLETE")?;
     let mut mapped = BTreeMap::<PathBuf, PathBuf>::new();
     let mut hashes = BTreeMap::new();
-    for path in paths(&mut project) {
+    for path in input_paths(&mut project) {
         if let Some(saved) = mapped.get(path) {
             *path = saved.clone();
             continue;

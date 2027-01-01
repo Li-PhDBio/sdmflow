@@ -10,6 +10,16 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Inputs {
+    Training,
+    Projection,
+    EnmProjection,
+    Enmeval,
+    Biomod,
+    Geography,
+}
+
 #[derive(Clone, Debug)]
 pub struct Store {
     pub root: PathBuf,
@@ -163,14 +173,22 @@ impl Store {
     }
 
     /// Map only the paths actually consumed by the selected operation.
-    pub fn local(&self, config: &Project, reuse: bool) -> Result<Project> {
+    pub(crate) fn local(&self, config: &Project, inputs: Inputs) -> Result<Project> {
         let mut p = config.clone();
-        if reuse {
+        if inputs != Inputs::Enmeval {
+            p.enmeval = None
+        }
+        if inputs != Inputs::Biomod {
+            p.biomod = None
+        }
+        if matches!(inputs, Inputs::Projection | Inputs::EnmProjection) {
             p.observations.clear();
             p.evaluation = None;
             p.priority_masks.clear();
             p.bias_layer = None;
-            p.mask = None;
+            if inputs == Inputs::Projection {
+                p.mask = None;
+            }
             if !p.prediction_stacks.is_empty() {
                 p.template = None;
                 p.layers.clear();
@@ -180,16 +198,15 @@ impl Store {
             p.prediction_stacks.clear();
             p.projection_members.clear();
         }
-        let all = std::iter::once(&mut p.observations)
-            .chain(&mut p.evaluation)
-            .chain(&mut p.priority_masks)
-            .chain(&mut p.bias_layer)
-            .chain(&mut p.mask)
-            .chain(&mut p.template)
-            .chain(&mut p.layers)
-            .chain(p.scenarios.values_mut().flatten())
-            .chain(p.prediction_stacks.values_mut().flatten());
-        for file in all {
+        if matches!(inputs, Inputs::Geography | Inputs::Biomod) {
+            p.evaluation = None;
+            p.priority_masks.clear();
+            p.bias_layer = None;
+        }
+        if inputs == Inputs::Geography {
+            p.scenarios.clear()
+        }
+        for file in sdmflow_desktop::project::input_paths(&mut p) {
             if file.as_os_str().is_empty() {
                 continue;
             }
@@ -257,16 +274,29 @@ mod reuse_tests {
             .insert("old".into(), vec!["data/obsolete.tif".into()]);
         p.prediction_stacks
             .insert("new".into(), vec!["uploads/glm.csv".into()]);
-        let mapped = s.local(&p, true).unwrap();
+        let mapped = s.local(&p, Inputs::Projection).unwrap();
         assert!(mapped.layers.is_empty() && mapped.scenarios.is_empty());
         assert_eq!(mapped.prediction_stacks["new"][0], input);
-        assert!(s.local(&p, false).is_err());
+        assert!(s.local(&p, Inputs::Training).is_err());
         p.observations = "uploads/glm.csv".into();
         p.layers.clear();
         p.scenarios.clear();
         p.prediction_stacks
             .insert("new".into(), vec!["data/old.tif".into()]);
-        assert!(s.local(&p, false).unwrap().prediction_stacks.is_empty());
+        assert!(
+            s.local(&p, Inputs::Training)
+                .unwrap()
+                .prediction_stacks
+                .is_empty()
+        );
+        p.enmeval = Some(sdmflow_desktop::project::enmeval::Options {
+            background_file: Some("data/deleted-bg.csv".into()),
+            ..Default::default()
+        });
+        for kind in [Inputs::Training, Inputs::Geography, Inputs::Biomod] {
+            assert!(s.local(&p, kind).unwrap().enmeval.is_none());
+        }
+        assert!(s.local(&p, Inputs::Enmeval).is_err());
     }
 }
 

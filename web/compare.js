@@ -34,10 +34,10 @@ function differences(a,b) {
     'reference_options','dnn_recipe','bigboss_options','scale_models','weights','prevalence',
     'tune','grid','search','tuning_metric','auto_threshold','cutoff','min_auc','ensemble','ensemble_rules',
     'em_by','member_source','selection_dataset','selection_metric','score_threshold','weight_decay',
-    'chosen_members','models_pa','categorical','deduplicate','thin_km','pseudo_absence',
+    'na_rm','ensemble_na_rm','importance_variables','curve_variables','diagnostic_models','chosen_members','models_pa','categorical','deduplicate','thin_km','pseudo_absence',
     'background','background_sizes','reference_sampling','aggregation','min_km','max_km',
     'screen','env_filter','env_keep','env_seed','bias_layer','aoa','aoa_options','climate_groups','mask','template','group_diagnostics'];
-  const param=(p,key)=>key==='aoa_options'?densityOptions(p.aoa_options):key==='parameters' ? {maxnet_solver:'native',ann_optimizer:'adam',maxnet_features:'auto',...legacyMaxnet,...p.parameters} : p[key];
+  const param=(p,key)=>['na_rm','ensemble_na_rm'].includes(key)?p[key]??false:key==='aoa_options'?densityOptions(p.aoa_options):key==='parameters' ? {maxnet_solver:'native',ann_optimizer:'adam',maxnet_features:'auto',...legacyMaxnet,...p.parameters} : p[key];
   for (const key of fields) visit(param(a.p,key),param(b.p,key),key);
   for (const model of list(a.p.models).filter(k=>list(b.p.models).includes(k))) {
     visit(a.data.metrics?.[model]?.effective_settings,b.data.metrics?.[model]?.effective_settings,

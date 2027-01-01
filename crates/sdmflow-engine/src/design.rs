@@ -1,5 +1,7 @@
 use crate::{model_trait::TrainingData, models::Fitted, trees::TreeOptions};
+mod stepwise;
 use serde::{Deserialize, Serialize};
+pub use stepwise::{GlmSelection, TunedGlm};
 type Result<T> = std::result::Result<T, String>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -149,6 +151,12 @@ pub fn fit(
     categorical: &[String],
     parameters: &crate::options::Parameters,
 ) -> Result<Fitted> {
+    if algo == "GLM" {
+        if let Some(rule) = &parameters.glm_tuning {
+            let fit = TunedGlm::fit(data, family, formula, interactions, categorical, rule)?;
+            return Ok(Fitted::TunedGlm(Box::new(fit)));
+        }
+    }
     let basis = if algo == "GLM" { formula } else { "simple" };
     let backend = if basis == "s_smoother" { "GAM" } else { algo };
     let binary = matches!(family, "presence" | "binary");

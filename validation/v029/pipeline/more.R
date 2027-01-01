@@ -1,0 +1,31 @@
+options(warn=1,digits=17)
+suppressPackageStartupMessages(library(ENMeval))
+suppressPackageStartupMessages(library(terra))
+options(stringsAsFactors=FALSE)
+name=commandArgs(TRUE)[1];stopifnot(dir.create(name))
+x=read.csv('r2/raw.csv')
+test=read.csv('r2/test.csv')
+r=rast(c('r2/a.tif','r2/b.tif'))
+names(r)=c('a','b')
+setwd(name)
+savecsv=function(v,name)write.table(v,name,row.names=FALSE,sep=",",quote=FALSE)
+o=x[x$presence==1,];bg=x[x$presence==0,]
+savecsv(o[,1:3],'occs.csv')
+raw=x[,2:5]
+for(size in c(90,16,320)){
+ set.seed(42)
+ e=ENMevaluate(occs=o[,2:3],envs=r,n.bg=size,algorithm="maxnet",tune.args=list(fc=c("L","LQ"),rm=1),
+   partitions="randomkfold",partition.settings=list(kfolds=4),taxon.name="EnmSample",parallel=FALSE,raster.preds=FALSE,quiet=TRUE)
+ savecsv(data.frame(id=cellFromXY(r,e@bg[,1:2])),paste0('bg',size,'.csv'))
+ savecsv(data.frame(group=as.integer(as.character(e@occs.grp))),paste0('group',size,'.csv'))
+ savecsv(e@results,paste0('results',size,'.csv'))
+ cat(size,nrow(e@bg),head(cellFromXY(r,e@bg[,1:2])),head(e@results$auc.val.avg),"\n")
+}
+test$fold=rep(1:4,length.out=nrow(test))
+savecsv(test,'test.csv')
+g=test[,2:6];names(g)[5]='grp'
+e=ENMevaluate(occs=o[,2:5],bg=bg[,2:5],partitions="user",user.grp=list(occs.grp=o$fold,bg.grp=bg$fold),
+      user.val.grps=g,doClamp=FALSE,algorithm="maxnet",tune.args=list(fc=c("L","LQ"),rm=1),
+      taxon.name="EnmSample",parallel=FALSE,raster.preds=FALSE,quiet=TRUE)
+savecsv(e@results,'group_test.csv');savecsv(e@results.partitions,'group_parts.csv')
+print(e@results)

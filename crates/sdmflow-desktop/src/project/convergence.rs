@@ -1,6 +1,6 @@
 //! 保留有限预测，同时明确区分达到迭代上限、满足停止准则和旧档案缺少证据。
 use super::*;
-use sdmflow_engine::options::{DEFAULT_MAXNET_ITERATIONS, MAXNET_TOLERANCE};
+use sdmflow_engine::options::MAXNET_TOLERANCE;
 use serde_json::Value;
 
 pub(super) fn diagnostic(fit: &Fitted) -> Option<Value> {
@@ -8,6 +8,7 @@ pub(super) fn diagnostic(fit: &Fitted) -> Option<Value> {
         Fitted::Selected { fit, .. }
         | Fitted::Expanded { fit, .. }
         | Fitted::Calibrated { fit, .. } => diagnostic(fit),
+        Fitted::Spline(s) => s.mars_convergence(),
         Fitted::MaximumEntropy(f) => {
             let (iterations, converged, change) = f.convergence();
             if f.is_glmnet_path() {
@@ -36,12 +37,18 @@ struct Warning {
     member: String,
     status: String,
     iterations: Option<usize>,
-    limit: usize,
+    limit: Option<usize>,
     final_change: Option<f64>,
-    tolerance: f64,
+    tolerance: Option<f64>,
+    #[serde(default)]
+    solver: String,
+    #[serde(default)]
+    boundary_rows: Option<usize>,
+    #[serde(default)]
+    training_rows: Option<usize>,
 }
 fn add(list: &mut Vec<Warning>, member: String, v: &Value) {
-    if v.is_null() || v["converged"] == true {
+    if v.is_null() || v["converged"] == true && v["needs_review"] != true {
         return;
     }
     list.push(Warning {
@@ -49,28 +56,50 @@ fn add(list: &mut Vec<Warning>, member: String, v: &Value) {
         member,
         status: v["status"].as_str().unwrap_or("legacy_unknown").to_string(),
         iterations: v["iterations"].as_u64().map(|n| n as usize),
-        limit: v["limit"]
-            .as_u64()
-            .map_or(DEFAULT_MAXNET_ITERATIONS, |n| n as usize),
+        limit: v["limit"].as_u64().map(|n| n as usize),
         final_change: v["final_change"].as_f64(),
-        tolerance: v["tolerance"].as_f64().unwrap_or(MAXNET_TOLERANCE),
+        tolerance: v["tolerance"].as_f64(),
+        solver: v["solver"].as_str().unwrap_or("native").into(),
+        boundary_rows: v["boundary_rows"].as_u64().map(|v| v as usize),
+        training_rows: v["training_rows"].as_u64().map(|v| v as usize),
     });
 }
 fn warning_text(list: &[Warning]) -> String {
     let mut limits = BTreeMap::new();
     let mut unknown = 0;
+    let mut boundary = 0;
+    let mut failed = 0;
     for warning in list {
-        if warning.status == "iteration_limit" {
-            *limits.entry(warning.limit).or_insert(0usize) += 1;
+        if warning.status == "boundary_fit" {
+            boundary += 1
+        } else if warning.status == "not_converged" {
+            failed += 1
+        } else if warning.status == "iteration_limit" {
+            if let Some(limit) = warning.limit {
+                let source = if warning.solver == "stabilized_irls" {
+                    "MARS"
+                } else {
+                    "MAXNET"
+                };
+                *limits.entry((source, limit)).or_insert(0usize) += 1;
+            } else {
+                unknown += 1;
+            }
         } else {
             unknown += 1;
         }
     }
-    let mut text = String::from("MAXNET ");
-    for (limit, count) in limits {
+    let mut text = String::new();
+    if boundary > 0 {
+        text.push_str(&format!("MARS 有 {boundary} 次拟合已收敛，但存在训练记录的 logit 绝对值超过 30，预测可能饱和或发生分离，请检查边界样本。"));
+    }
+    for ((source, limit), count) in limits {
         text.push_str(&format!(
-            "有 {count} 次拟合达到 {limit} 次迭代上限，未满足停止判据。"
+            "{source} 有 {count} 次拟合达到 {limit} 次迭代上限，未满足停止判据。"
         ));
+    }
+    if failed > 0 {
+        text.push_str(&format!("MARS 有 {failed} 次拟合未满足停止条件。"));
     }
     if unknown > 0 {
         text.push_str(&format!(
@@ -94,7 +123,7 @@ fn save(root: &Path, list: &[Warning]) -> Result<()> {
     let text = fs::read_to_string(&path)?;
     let note = warning_text(list);
     let banner = format!(
-        r#"</header><section><h2>收敛提示</h2><p class="bad">{note}</p><a href="convergence_warnings.csv">查看模型、折号和末步最大参数变化</a></section>"#
+        r#"</header><section><h2>收敛提示</h2><p class="bad">{note}</p><a href="convergence_warnings.csv">查看模型、折号、停止记录和边界行数</a></section>"#
     );
     fs::write(path, text.replacen("</header>", &banner, 1))?;
     if root.join("report.md").is_file() {
@@ -103,42 +132,38 @@ fn save(root: &Path, list: &[Warning]) -> Result<()> {
             .open(root.join("report.md"))?;
         writeln!(
             f,
-            "\n## MAXNET 收敛提示\n\n{note}\n\n[查看明细](convergence_warnings.csv)"
+            "\n## 模型收敛提示\n\n{note}\n\n[查看明细](convergence_warnings.csv)"
         )?;
     }
     Ok(())
 }
+fn entries(v: &Value) -> impl Iterator<Item = &Value> {
+    v.as_array().into_iter().flatten()
+}
+
 pub(super) fn training(dir: &Path, report: &Value) -> Result<()> {
-    let Some(model) = report.get("MAXNET") else {
-        return Ok(());
-    };
     let mut list = vec![];
-    add(&mut list, "allRun_MAXNET".into(), &model["convergence"]);
-    if let Some(folds) = model["folds"].as_array() {
-        for f in folds {
+    for name in ["MAXNET", "MARS"] {
+        let Some(model) = report.get(name) else {
+            continue;
+        };
+        add(&mut list, format!("allRun_{name}"), &model["convergence"]);
+        for fold in entries(&model["folds"]) {
             add(
                 &mut list,
-                format!("RUN{}_MAXNET", f["fold"]),
-                &f["convergence"],
-            );
+                format!("RUN{}_{name}", fold["fold"]),
+                &fold["convergence"],
+            )
         }
-    }
-    if let Some(runs) = model["tuning"].as_array() {
-        for run in runs {
-            if let Some(candidates) = run["candidates"].as_array() {
-                for candidate in candidates {
-                    if let Some(stops) = candidate["convergence"].as_array() {
-                        for stop in stops {
-                            add(
-                                &mut list,
-                                format!(
-                                    "RUN{}_MAXNET_{}_inner{}",
-                                    run["holdout"], candidate["value"], stop["fold"]
-                                ),
-                                &stop["status"],
-                            );
-                        }
-                    }
+        for run in entries(&model["tuning"]) {
+            for candidate in entries(&run["candidates"]) {
+                let prefix = format!("RUN{}_{name}_{}", run["holdout"], candidate["value"]);
+                for stop in entries(&candidate["convergence"]) {
+                    add(
+                        &mut list,
+                        format!("{prefix}_inner{}", stop["fold"]),
+                        &stop["status"],
+                    );
                 }
             }
         }
@@ -168,4 +193,48 @@ pub(super) fn group(dir: &Path, b: &Bundle) -> Result<()> {
         }
     }
     save(dir, &list)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn saturation_is_reported_after_convergence_and_distinct_from_a_limit() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("report.html"),
+            "<!doctype html><header>test</header>",
+        )
+        .unwrap();
+        let doc = json!({"MARS":{"convergence":{"solver":"stabilized_irls","converged":true,"needs_review":true,
+            "iterations":13,"limit":120,"status":"boundary_fit","training_rows":104,"boundary_rows":3,"tolerance":1e-9},
+            "folds":[{"fold":1,"convergence":{"solver":"stabilized_irls","converged":true,"needs_review":false,"status":"converged"}}]}});
+        training(root.path(), &doc).unwrap();
+        let mut reader =
+            csv::Reader::from_path(root.path().join("convergence_warnings.csv")).unwrap();
+        let rows = reader
+            .deserialize::<BTreeMap<String, String>>()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["member"], "allRun_MARS");
+        assert_eq!(rows[0]["status"], "boundary_fit");
+        assert_eq!(rows[0]["boundary_rows"], "3");
+        let html = fs::read_to_string(root.path().join("report.html")).unwrap();
+        assert!(
+            html.contains("饱和")
+                && !html.contains("MAXNET")
+                && !html.contains("达到 120 次迭代上限")
+        );
+    }
+}
+
+#[test]
+fn nested_mars_review_is_not_silently_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("report.html"), "<header>run</header>").unwrap();
+    let data = json!({"MARS":{"tuning":[{"holdout":3,"candidates":[{"value":2,"convergence":[{"fold":1,"status":{"solver":"stabilized_irls","converged":true,"needs_review":true,"status":"boundary_fit","training_rows":90,"boundary_rows":21}}]}]}]}});
+    training(dir.path(), &data).unwrap();
+    let rows = fs::read_to_string(dir.path().join("convergence_warnings.csv")).unwrap();
+    assert!(rows.contains("RUN3_MARS_2_inner1"));
 }

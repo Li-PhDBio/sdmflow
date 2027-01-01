@@ -12,7 +12,7 @@ const scale = ([lo,hi],start,end) => value => lo===hi ? (start+end)/2 : start+(v
 const ticks = ([lo,hi]) => lo===hi ? [lo] : Array.from({length:5},(_,i)=>lo+(hi-lo)*i/4);
 const title = text => text.length>15?text.slice(0,13)+'…':text;
 
-function importancePlot(rows) {
+function importancePlot(rows, label='') {
   const data=new Map();
   for (const r of rows) {
     if (!data.has(r.variable)) data.set(r.variable,[]);
@@ -27,8 +27,8 @@ function importancePlot(rows) {
   if (!valid.length) return message('当前模型没有可用的重要性分数。请检查置换设置与常量预测。','warn');
   const domain=range(valid,0,0), x=scale(domain,168,515);
   const height=groups.length*35+64;
-  return html`<div class="chart-scroll" tabindex="0" aria-label="置换重要性图">
-    <svg viewBox="0 0 644 ${height}" role="img" aria-label="各变量重要性均值和有效置换次数">
+  return html`<div class="chart-scroll" tabindex="0" aria-label="变量重要性图">
+    <svg viewBox="0 0 644 ${height}" role="img" aria-label="${label || '各变量重要性均值和有效置换次数'}">
       ${ticks(domain).map(v=>html`<line x1="${x(v)}" x2="${x(v)}" y1="20" y2="${height-30}"/>
         <text x="${x(v)}" y="${height-8}" text-anchor="middle">${concise(v)}</text>`)}
       ${groups.map((g,i)=>{
@@ -38,11 +38,11 @@ function importancePlot(rows) {
           ${g.mean!=null && html`<rect x="${Math.min(x(0),x(g.mean))}" y="${y-7}"
             width="${Math.abs(x(g.mean)-x(0))}" height="14" rx="3"/>`}
           ${g.values.map(v=>html`<circle cx="${x(v)}" cy="${y}" r="2.5"><title>${v}</title></circle>`)}
-          <text x="540" y="${y+4}">${g.mean==null?'—':concise(g.mean)} (${g.values.length}/${g.total})</text>
+          <text x="540" y="${y+4}">${g.mean==null?'—':concise(g.mean)}${label?'':' ('+g.values.length+'/'+g.total+')'}</text>
         </g>`;
       })}
     </svg></div>
-    <small>条形为有效重复的算术均值，点为各次原始置换分数。括号为有效次数与总次数。分数为 1 减相关系数，未定义值不计入均值。</small>`;
+    <small>${label?'当前展示 Java Maxent 的'+label+'原始值，缺失项标为“—”。':'条形为有效重复的算术均值，点为各次原始置换分数。括号为有效次数与总次数。分数为 1 减相关系数，未定义值不计入均值。'}</small>`;
 }
 
 function observedTicks(values) {
@@ -92,21 +92,31 @@ export function viewPlot(id,file) {
     viewTable(id,path,file.size);
   };
   async function load() {
-    const settings=(await api(runPath(id,'/config'),{signal})).project;
+    const config=await api(runPath(id,'/config'),{signal});
+    const settings=config.project, enm=config.kind==='enmeval';
+    if (enm && importance) $('h2',d).textContent='Maxent 变量贡献与置换重要性';
+    if (enm && !importance && settings.enmeval?.curve_type!=null) {
+      const fixed={min:'最小值',max:'最大值',median:'中位数',mean:'均值'};
+      const method=settings.enmeval.curve_type===2?'逐条替换发生点与背景点的当前变量，预测后取均值。':
+        '其他连续变量固定为'+(fixed[settings.curve_fixed] || '均值')+'，分类变量取众数。';
+      $('.dialog-body small',d).textContent='来源 · '+path+'。'+method+' 连续变量范围向两端各扩展 '+
+        concise((settings.enmeval.curve_expansion??.025)*100)+'%。';
+    }
     const byModel=new Map();
     let offset=0;
     while (d.open) {
       const table=await api(runPath(id,'/table?'+query({path,offset,limit:300})),{signal});
       const key = name => table.headers.indexOf(name);
-      const metric=key(grouped?'importance':'one_minus_correlation');
-      const variable=key('variable'), model=key('model'), x=key('value'), y=key('prediction');
+      const metric=key(enm?'contribution':grouped?'importance':'one_minus_correlation');
+      const permutation=key('permutation_importance');
+      const variable=key('variable'), model=key(enm?'id':'model'), x=key(enm?'x':'value'), y=key('prediction');
       if (variable===-1 || (!grouped && model===-1) || (importance?metric<0:(x<0||y<0))) {
         throw new Error('字段与当前图表不兼容，请查看原始表。');
       }
       for (const row of table.rows) {
         const name=grouped?'所选集合组':row[model];
         if (!byModel.has(name)) byModel.set(name,[]);
-        byModel.get(name).push({variable:row[variable],x:numeric(row[x]),y:numeric(row[y]),score:numeric(row[metric])});
+        byModel.get(name).push({variable:row[variable],x:numeric(row[x]),y:numeric(row[y]),score:numeric(row[metric]),permutation:numeric(row[permutation])});
       }
       offset+=table.rows.length;
       if (!table.rows.length || !table.truncated) break;
@@ -115,12 +125,18 @@ export function viewPlot(id,file) {
     if (!d.open) return;
     if (!byModel.size) {paint(output,message('此结果表没有数据行，请核对计算设置。'));return;}
     const names=Array.from(byModel.keys());
-    paint($('#plot-controls',d),html`<label>模型<select id="plot-model">
+    paint($('#plot-controls',d),html`<label>${enm?'候选编号':'模型'}<select id="plot-model">
       ${names.map(name=>option(name,name,names[0]))}</select></label>
+      ${enm&&importance&&html`<label>展示指标<select id="plot-importance-metric">
+        <option value="score">变量贡献</option><option value="permutation">置换重要性</option></select></label>`}
       ${!importance && html`<label>环境预测变量<select id="plot-variable"></select></label>`}`);
     const model=$('#plot-model',d),variable=$('#plot-variable',d);
     function draw() {
       const rows=byModel.get(model.value);
+      if (importance && enm) {
+        const control=$('#plot-importance-metric',d);
+        return paint(output,importancePlot(rows.map(r=>({...r,score:r[control.value]})),control.selectedOptions[0].textContent));
+      }
       if (importance) return paint(output,importancePlot(rows));
       const subset=rows.filter(row=>row.variable===variable.value);
       paint(output,curvePlot(subset,list(settings.categorical).includes(variable.value),
@@ -135,6 +151,7 @@ export function viewPlot(id,file) {
       draw();
     };
     if (variable) variable.onchange=draw;
+    if (importance&&enm) $('#plot-importance-metric',d).onchange=draw;
     model.onchange();
   }
   load().catch(error=>{ if (d.open && !signal.aborted) paint(output,message(error.message,'bad')); });

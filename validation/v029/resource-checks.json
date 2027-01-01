@@ -1,0 +1,108 @@
+{
+  "version": "0.29.0",
+  "verified": 8,
+  "sample_sha256": "30cf9272a5c217b8b8c8b12e17835563094d5749396219b6301f4218b51a5640",
+  "tasks": [
+    {
+      "edition": "native",
+      "cpus": 2,
+      "memory_gib": 2,
+      "task": "train",
+      "files": 101,
+      "hashes": 99,
+      "warnings": 0,
+      "maps": {
+        "current/probability.tif": "c2bcaadf7b75f043bead4c706e2b02188e478c17d8c3deb08abefb24a5b896a1"
+      }
+    },
+    {
+      "edition": "native",
+      "cpus": 2,
+      "memory_gib": 2,
+      "task": "maxnet",
+      "files": 23,
+      "hashes": 21,
+      "warnings": 0,
+      "maps": {
+        "current/ENM001.tif": "3f875d524987809eee69460f8c9afd1ef30c80a2bbf4a7a74b9845bbd6f47fef",
+        "current/ENM002.tif": "3d838f7e3cf7d230be8a6459bdc506c309b78d16e38ef40dd5adb136bce6da61"
+      }
+    },
+    {
+      "edition": "full",
+      "cpus": 2,
+      "memory_gib": 2,
+      "task": "train",
+      "files": 101,
+      "hashes": 99,
+      "warnings": 0,
+      "maps": {
+        "current/probability.tif": "c2bcaadf7b75f043bead4c706e2b02188e478c17d8c3deb08abefb24a5b896a1"
+      }
+    },
+    {
+      "edition": "full",
+      "cpus": 2,
+      "memory_gib": 2,
+      "task": "maxnet",
+      "files": 23,
+      "hashes": 21,
+      "warnings": 0,
+      "maps": {
+        "current/ENM001.tif": "3f875d524987809eee69460f8c9afd1ef30c80a2bbf4a7a74b9845bbd6f47fef",
+        "current/ENM002.tif": "3d838f7e3cf7d230be8a6459bdc506c309b78d16e38ef40dd5adb136bce6da61"
+      }
+    },
+    {
+      "edition": "full",
+      "cpus": 2,
+      "memory_gib": 2,
+      "task": "maxent.jar",
+      "files": 23,
+      "hashes": 21,
+      "warnings": 0,
+      "maps": {
+        "current/ENM001.tif": "21a5af1b8a1020df25a341a7a455b954333ab50b9f4f3444a80b6693cee5f5ec"
+      },
+      "lambda_sha256": "1f7629af732cf8944ccdb32161a776f34017413358ea266ffe942f4e5855948d"
+    },
+    {
+      "edition": "full",
+      "cpus": 4,
+      "memory_gib": 6,
+      "task": "train",
+      "files": 101,
+      "hashes": 99,
+      "warnings": 0,
+      "maps": {
+        "current/probability.tif": "c2bcaadf7b75f043bead4c706e2b02188e478c17d8c3deb08abefb24a5b896a1"
+      }
+    },
+    {
+      "edition": "full",
+      "cpus": 4,
+      "memory_gib": 6,
+      "task": "maxnet",
+      "files": 23,
+      "hashes": 21,
+      "warnings": 0,
+      "maps": {
+        "current/ENM001.tif": "3f875d524987809eee69460f8c9afd1ef30c80a2bbf4a7a74b9845bbd6f47fef",
+        "current/ENM002.tif": "3d838f7e3cf7d230be8a6459bdc506c309b78d16e38ef40dd5adb136bce6da61"
+      }
+    },
+    {
+      "edition": "full",
+      "cpus": 4,
+      "memory_gib": 6,
+      "task": "maxent.jar",
+      "files": 23,
+      "hashes": 21,
+      "warnings": 0,
+      "maps": {
+        "current/ENM001.tif": "21a5af1b8a1020df25a341a7a455b954333ab50b9f4f3444a80b6693cee5f5ec"
+      },
+      "lambda_sha256": "1f7629af732cf8944ccdb32161a776f34017413358ea266ffe942f4e5855948d"
+    }
+  ]
+}

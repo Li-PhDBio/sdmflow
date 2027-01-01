@@ -201,6 +201,7 @@ pub(super) fn solve(
     labels: &[f64],
     weights: &[f64],
     l1: &[f64],
+    schedule: &[f64; STEPS],
 ) -> Result<Solution, String> {
     let mut fit = Fit::start(columns, labels, weights, l1);
     if !(fit.deviance > 0. && fit.deviance.is_finite()) {
@@ -208,8 +209,7 @@ pub(super) fn solve(
     }
     let mut last = 0.;
     let mut step = 0.;
-    for n in 0..STEPS {
-        let lambda = 10_f64.powf(4. - 4. * n as f64 / (STEPS - 1) as f64);
+    for &lambda in schedule {
         fit.allow(2. * lambda - last);
         step = fit.level(lambda)?;
         last = lambda;

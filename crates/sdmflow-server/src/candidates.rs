@@ -115,7 +115,65 @@ fn rank_ordinary(rows: &mut [Value], metric: &str, winner: usize) -> Result<()> 
     Ok(())
 }
 
+fn maxent_inner(folder: &str, t: &Value) -> Result<Value> {
+    let info = &t["selection"];
+    let holdout = t["holdout"].as_u64().ok_or_else(invalid)?;
+    let metric = t["metric"].as_str().ok_or_else(invalid)?;
+    let winner = info["winner_id"].as_u64().ok_or_else(invalid)?;
+    let candidates = t["candidates"].as_array().ok_or_else(invalid)?;
+    let directory = format!("maxent_tuning/RUN{holdout}");
+    if info["directory"] != directory
+        || info["metric"] != metric
+        || !(1..=candidates.len() as u64).contains(&winner)
+    {
+        return Err(invalid());
+    }
+    let mut rows = Vec::with_capacity(candidates.len());
+    for (index, item) in candidates.iter().enumerate() {
+        let selected = item["id"] == winner;
+        let score = match metric {
+            "auc.val.avg" => &item["auc_val"]["avg"],
+            "auc.diff.avg" => &item["auc_diff"]["avg"],
+            "or.mtp.avg" => &item["or_mtp"]["avg"],
+            "or.10p.avg" => &item["or_10p"]["avg"],
+            "AICc" => &item["aicc"],
+            _ => return Err(invalid()),
+        };
+        let eligible = item["status"] == "ok" && item["error"].is_null() && score.is_number();
+        if item["id"] != index + 1
+            || !item["fc"].is_string()
+            || !item["rm"].is_number()
+            || (item["rank"] == 1) != selected
+            || selected
+                && (!eligible
+                    || item["rm"] != t["chosen"]
+                    || item["fc"] != t["chosen_fc"]
+                    || item["rm"] != info["rm"]
+                    || item["fc"] != info["fc"]
+                    || score != &info["score"])
+        {
+            return Err(invalid());
+        }
+        rows.push(json!({"id":item["id"],"rank":item["rank"],"selected":selected,"eligible":eligible,
+            "parameters":{"fc":item["fc"],"rm":item["rm"]},"score":score,"auc":item["auc_val"]["avg"],
+            "auc_sd":item["auc_val"]["sd"],"or10":item["or_10p"]["avg"],"or10_sd":item["or_10p"]["sd"],
+            "or_mtp":item["or_mtp"]["avg"],"or_mtp_sd":item["or_mtp"]["sd"],"ncoef":item["ncoef"],
+            "aicc":item["aicc"],"delta_aicc":item["delta_aicc"],"aic_weight":item["weight"],
+            "weight":item["weight"],"aicc_status":item["aicc_note"],"error":item["error"],
+            "feature_classes":item["fc"],"reason":item["status"]}));
+    }
+    Ok(
+        json!({"id":format!("{folder}MAXENT/RUN{holdout}"),"path":format!("{folder}{directory}/candidates.csv"),
+      "kind":"maxent_inner","algorithm":"MAXENT","inner_algorithm":info["algorithm"],"holdout":holdout,
+      "winner":winner,"metric":metric,"order":[metric],"rows":rows,"aicc_domain":info["aicc_domain"],
+      "inner_folds":t["folds"],"n_train":t["n_train"],"direction":info["direction"],"scope":"this_training_partition_only"}),
+    )
+}
+
 fn partition(algo: &str, folder: &str, path: &str, t: &Value) -> Result<Value> {
+    if algo == "MAXENT" && t["selection"]["refit"] == "maxent.jar" {
+        return maxent_inner(folder, t);
+    }
     let holdout = t["holdout"].as_u64().ok_or_else(invalid)?;
     let metric = t["metric"].as_str().ok_or_else(invalid)?;
     let candidates = t["candidates"].as_array().ok_or_else(invalid)?;
@@ -224,4 +282,27 @@ pub async fn list(State(s): State<App>, Id(id): Id<String>) -> Result<Json<Value
         Ok(Json(catalog(&root)?))
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn maxent_inner_catalog_preserves_the_feature_classes_as_well_as_the_multiplier() {
+        let mut t = json!({"holdout":3,"folds":4,"n_train":125,"metric":"auc.val.avg","chosen":1.,"chosen_fc":"LQ",
+          "selection":{"refit":"maxent.jar","directory":"maxent_tuning/RUN3","winner_id":2,"score":0.78,
+             "metric":"auc.val.avg","direction":"maximize","rm":1.,"fc":"LQ","aicc_domain":"background"},
+          "candidates":[{"id":1,"fc":"L","rm":1.,"rank":2,"status":"ok","auc_val":{"avg":0.6,"sd":0.05}},
+                        {"id":2,"fc":"LQ","rm":1.,"rank":1,"status":"ok","auc_val":{"avg":0.78,"sd":0.06}},
+                        {"id":3,"fc":"LQH","rm":1.,"rank":null,"status":"failed","error":"bounded"}]});
+        let got = partition("MAXENT", "PA1_RUN2/", "PA1_RUN2/metrics.json", &t).unwrap();
+        assert_eq!(got["kind"], "maxent_inner");
+        assert_eq!(got["path"], "PA1_RUN2/maxent_tuning/RUN3/candidates.csv");
+        assert_eq!(got["rows"][1]["parameters"], json!({"fc":"LQ","rm":1.}));
+        assert_eq!(got["rows"][1]["selected"], true);
+        assert_eq!(got["rows"][1]["score"], 0.78);
+        assert_eq!(got["rows"][2]["eligible"], false);
+        t["chosen_fc"] = json!("L");
+        assert!(partition("MAXENT", "", "metrics.json", &t).is_err());
+    }
 }

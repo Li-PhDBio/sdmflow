@@ -2,13 +2,17 @@ import {api, query, runPath, download} from './api.js';
 import {$, html, icon, list, date, fmt, option, entries, bytes, nameOf, stateBadge, kindText, active, message,
   tabular, paint, dialog, shortId} from './ui.js';
 import {mapMarkup} from './map.js';
+import {modelCatalog,glmSelection} from './model_catalog.js';
+import {maxentSelections} from './maxent_tuning.js';
+import {biomodSummary} from './biomod_results.js';
+import {enmSummary} from './enmeval_results.js';
 import {hasGlmnet,solverReport} from './solvers.js';
 import {cvNames} from './forms.js';
 
 export function runRows(runs) {
   if (!runs.length) return html`<p class="empty">暂无任务。提交核查或建模后，可在这里查看进度。</p>`;
   return html`<div class="rows">${runs.map(r=>html`<button class="record" data-act="run" data-id="${r.id}">
-    <span class="record-icon">${icon(r.kind==='prepare'?'sampling':r.kind==='train'?'models':'projection')}</span>
+    <span class="record-icon">${icon(r.kind==='prepare'?'sampling':r.kind==='train'?'models':['enmeval','biomod'].includes(r.kind)?r.kind:'projection')}</span>
     <span class="description"><b>${r.name}</b><small title="${r.id}">${kindText[r.kind] || r.kind} · ${date(r.created)} · ${shortId(r.id)}</small></span>
     ${stateBadge(r.status)} ${icon('next')}</button>`)}</div>`;
 }
@@ -79,10 +83,11 @@ export function resultHeader(r) {
     <small title="${r.id}">${kindText[r.kind]} · ${date(r.created)} · ${shortId(r.id)}</small>
     ${r.message && message((r.error_code ? r.error_code+' · ' : '')+r.message,r.status==='failed'?'bad':'info')}
     <div class="row">
-      <button data-act="config" data-id="${r.id}" class="utility">打开任务配置</button>
+      <button data-act="config" data-id="${r.id}" class="utility">${r.kind==='enmeval'?'复用 ENMeval 配置':r.kind==='biomod'?'复用工具设置':'打开任务配置'}</button>
       ${r.kind==='train' && r.status==='completed' && html`<button class="utility" data-act="reuse" data-id="${r.id}">用此模型投影</button>`}
-      ${r.status==='completed' && ['train','prepare'].includes(r.kind) && html`<button id="portable" class="utility" data-act="portable" data-id="${r.id}">导出可迁移工程</button>`}
-      ${r.status==='completed' && html`<button id="stages-open" class="utility" data-act="stages" data-id="${r.id}">按阶段导出</button>`}
+      ${r.kind==='enmeval' && r.status==='completed' && html`<button id="enm-reuse" class="utility" data-act="reuse" data-id="${r.id}">用已保存模型投影</button>`}
+      ${r.status==='completed' && ['train','prepare','enmeval'].includes(r.kind) && html`<button id="portable" class="utility" data-act="portable" data-id="${r.id}">导出可迁移工程</button>`}
+      ${r.status==='completed' && r.kind!=='biomod' && html`<button id="stages-open" class="utility" data-act="stages" data-id="${r.id}">按阶段导出</button>`}
       ${r.status==='completed' && ['validate','train'].includes(r.kind) && html`<button id="candidate-open" class="utility" data-act="candidates" data-id="${r.id}">管理候选</button>`}
       ${r.status==='completed' && html`<button class="utility" data-act="archive" data-id="${r.id}">${icon('download')} 下载结果包</button>`}
       ${active(r) && r.status!=='cancelling' && html`<button class="danger utility" data-act="cancel" data-id="${r.id}">取消此任务</button>`}
@@ -90,19 +95,21 @@ export function resultHeader(r) {
 }
 function designTable(cv,validationOnly) {
   if (!cv?.strategy) return '';
+  const exclusion=cv.user_exclusions>0?(cv.buffer_km>0?'掩码或缓冲排除':'掩码排除'):
+    cv.buffer_km>0?'缓冲排除':'分折排除';
   const rows=[
     ['验证策略',cvNames[cv.strategy] || cv.strategy],
     cv.group_column && ['分组列',cv.group_column],
     cv.block_km>0 && ['分块边长',cv.block_km+' km'],
     cv.buffer_km>0 && ['缓冲距离',cv.buffer_km+' km'],
-    ['缓冲排除',fmt(cv.excluded_rows)+' 条'],[validationOnly?'保留记录':'全量拟合可用',fmt(cv.full_fit_rows)+' 条']
+    [exclusion,fmt(cv.excluded_rows)+' 条'],[validationOnly?'保留记录':'全量拟合可用',fmt(cv.full_fit_rows)+' 条']
   ].filter(Boolean);
   return html`<section class="panel stack" id="cv-design"><h2>分折设计</h2>
     <dl class="properties">${rows.map(([k,v])=>html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}</dl>
-    ${list(cv.fold_counts).length>0 && tabular(['折号','训练记录','验证记录','缓冲排除'],
+    ${list(cv.fold_counts).length>0 && tabular(['折号','训练记录','验证记录',exclusion],
       cv.fold_counts.map(row=>[row.fold,row.training,row.validation,row.excluded]))}
     ${cv.buffer_scope==='per_outer_fold' && html`<small>缓冲排除按折生效，NA 表示该折未参与拟合。各记录仍保留自己所属折的验证身份。</small>`}
-    <small>${!validationOnly && cv.scope_note} 各行用途见 cv_roles.csv。</small></section>`;
+    <small>${(!validationOnly || cv.user_exclusions>0) && cv.scope_note} 各行用途见 cv_roles.csv。</small></section>`;
 }
 function supportTable(aoa) {
   if (!Number.isFinite(aoa?.threshold)) return '';
@@ -135,10 +142,11 @@ function supportTable(aoa) {
     <small>AOA 的 1 表示模型适用范围内，0 表示范围外。无数据单独保留。该诊断描述环境支持度，不能直接解释为适生性。</small></section>`;
 }
 
-function shortcut(files,name,label,id) {
+function shortcut(files,name,label,id,maxent=false) {
     const found=[];
     files.forEach(({path},index)=>{
-      if (path===name || path.endsWith('/'+name)) found.push({path,index});
+      if ((path===name || path.endsWith('/'+name)) && path.split('/').includes('maxent_tuning')===maxent)
+        found.push({path,index});
     });
     if (!found.length) return '';
     return html`<div class="row">
@@ -156,14 +164,25 @@ function auditTables(files) {
     ['uncertainty/components.csv','气候不确定性','preview-components'],
     ['bias.csv','调查强度抽样','preview-bias'],
     ['environment_bins.csv','环境分箱记录','preview-bins'],
-    ['cv_roles.csv','逐折样本用途','preview-roles']
+    ['cv_roles.csv','逐折样本用途','preview-roles'],
+    ['pooled_oof.csv','合并留出预测','preview-pooled-oof'],
+    ['pooled_oof_members.csv','留出成员与系数','preview-pooled-members'],
+    ['pooled_oof_importance.csv','留出置换重要性','preview-pooled-importance'],
+    ['excluded_environment.csv','缺失变量排除记录','preview-excluded-environment'],
+    ['reference_scores.csv','参考口径评分','preview-reference-scores'],
+    ['candidates.csv','MAXENT 折内候选','preview-maxent-candidates',true],
+    ['inner_groups.csv','MAXENT 内层分组','preview-maxent-groups',true],
+    ['folds.csv','MAXENT 内折评分','preview-maxent-folds',true]
   ].map(args=>shortcut(files,...args));
   if (!controls.some(Boolean)) return '';
   return html`<section class="panel stack" id="method-audit"><h2>方法核对</h2>
     <div class="audit-links">${controls}</div>
     ${controls[0] && html`<small>筛选结果按拟合分别记录。RUN 对应各折训练集，allRun 仅在有全量拟合时出现。分类变量保留。</small>`}
+    ${controls[13] && html`<small>MAXENT 的 RUN0 表示全量拟合，其他编号对应外折。只在各自的训练集上比较 FC 与 RM，最终交给 Java Maxent 拟合。</small>`}
     ${controls[1] && html`<small>候选表来自各外层训练集。内层评分用于选择参数，不能作为独立验证结果。</small>`}
     ${(controls[2] || controls[3]) && html`<small>EMca 按各成员投票截断值汇总，EMwmean 按实际贡献成员的权重计算。成员筛选、投票截断与最终制图阈值分别记录。参考图层与差异表仅供核对，不能替代正式预测。</small>`}
+    ${controls[12] && html`<small>参考评分按千分位尺度核算，以共同训练行标定阈值。与正式集合结果分开报告。</small>`}
+    ${controls[8] && html`<small>合并留出评估按源记录和像元汇总，只使用未参加该样本训练的成员。若曾以验证得分筛选模型，此处不能充作独立外部评估。</small>`}
     ${controls[5] && html`<small>调查强度是背景抽样的相对权重。只使用正权重像元且不重复抽取。详情见 bias.json。</small>`}
     ${controls[4] && html`<small>气候模式、单模型及交互项份额按共同有效区域的面积加权方差之比计算。零方差像元的份额为 NoData。分解只描述所选组合，不推断因果。</small>`}
   </section>`;
@@ -225,21 +244,24 @@ function warningPanel(warnings,files,metrics) {
   if (!warnings.length) return '';
   const limits=warnings.filter(v=>v?.status==='iteration_limit');
   const unknown=warnings.filter(v=>v?.status==='legacy_unknown');
-  const other=warnings.filter(v=>!['iteration_limit','legacy_unknown'].includes(v?.status));
-  const diagnostics=[...limits,...unknown];
+  const boundaries=warnings.filter(v=>v?.status==='boundary_fit');
+  const other=warnings.filter(v=>!['iteration_limit','legacy_unknown','boundary_fit'].includes(v?.status));
+  const diagnostics=[...limits,...boundaries,...unknown];
+  const label={iteration_limit:'达到迭代上限',boundary_fit:'已收敛，需核对极端值',legacy_unknown:'记录不完整'};
   const index=files.findIndex(f=>f.path==='convergence_warnings.csv');
   const cell=value=>value==null || value==='' ? '—' : value;
   return html`<section class="panel stack" id="convergence-warnings" aria-label="运行提示">
-    <h2>${diagnostics.length?'MAXNET 收敛提示':'运行提示'}</h2>
+    <h2>${boundaries.length?'模型拟合提示':diagnostics.length?'MAXNET 收敛提示':'运行提示'}</h2>
+    ${boundaries.length>0 && message('MARS 有 '+fmt(boundaries.length)+' 项拟合的原生 IRLS 已收敛，但部分训练记录的 logit 绝对值超过 30，可能出现分离或饱和。请核对极端预测。','warn')}
     ${limits.length>0 && message('MAXNET 有 '+fmt(limits.length)+' 项拟合达到迭代上限，未满足停止判据。请核对成员和折号。'+(hasGlmnet(metrics)?'请检查 glmnet 路径的扫描记录。':'原生求解器可在“算法参数与响应曲线”中选择“收敛复查”，再手动训练。'),'warn')}
     ${unknown.length>0 && message(fmt(unknown.length)+' 项旧记录缺少完整诊断，无法确认是否收敛。','warn')}
     ${other.map(item=>message(typeof item==='string'?item:item?.message || JSON.stringify(item),'warn'))}
     ${diagnostics.length>0 && html`<details class="extra">
       <summary>查看模型与折号 · ${fmt(diagnostics.length)} 项</summary>
-      ${tabular(['任务','成员 / 折号','状态','迭代次数','上限','末步变化','停止判据'],
-        diagnostics.slice(0,100).map(v=>[cell(v.run),cell(v.member),
-          v.status==='iteration_limit'?'达到迭代上限':'记录不完整',cell(v.iterations),
-          cell(v.limit),cell(v.final_change),cell(v.tolerance)]))}
+      ${tabular(['任务','成员 / 折号','状态','求解器',...(boundaries.length?['边界行 / 训练行']:[]),'迭代次数','上限','末步变化','停止判据'],
+        diagnostics.slice(0,100).map(v=>[cell(v.run),cell(v.member),label[v.status],cell(v.solver),
+          ...(boundaries.length?[v.status==='boundary_fit'?fmt(v.boundary_rows)+' / '+fmt(v.training_rows):'—']:[]),
+          cell(v.iterations),cell(v.limit),cell(v.final_change),cell(v.tolerance)]))}
       ${diagnostics.length>100 && html`<small>显示前 100 项，全部记录请查阅原始表。</small>`}
     </details>`}
     ${index>=0 && html`<div><button class="link" data-act="table" data-index="${index}">查看原始收敛记录</button></div>`}
@@ -250,6 +272,15 @@ export function summaryMarkup(r,data) {
   const problems=list(data.issues);
   const warnings=list(data.warnings);
   const files=list(data.files);
+  if (r.kind==='biomod') return html`${biomodSummary(data.biomod,files)}
+    ${problems.map(v=>message(typeof v==='string'?v:JSON.stringify(v),'warn'))}
+    ${mapMarkup(list(data.layers))}${outputLibrary(files)}`;
+  if (r.kind==='enmeval' || data.enmeval?.replay) return html`
+    ${enmSummary(data,files)}
+    ${modelCatalog(r.kind)}
+    ${problems.map(problem=>message(typeof problem==='string'?problem:JSON.stringify(problem),'warn'))}
+    ${mapMarkup(list(data.layers))}
+    ${outputLibrary(files)}`;
   const counts=[];
   if (data.presences!=null) counts.push(['发生点',data.presences]);
   if (data.records!=null && (data.records>0 || r.kind==='prepare')) counts.push(['样本记录',data.records]);
@@ -272,6 +303,9 @@ export function summaryMarkup(r,data) {
     </section>`}
     ${warningPanel(warnings,files,data.metrics)}
     ${solverReport(data.metrics)}
+    ${glmSelection(data.metrics,validationOnly)}
+    ${maxentSelections(data.metrics)}
+    ${modelCatalog(r.kind)}
     ${validationOnly && validationSummary(data.validation)}
     ${!validationOnly && list(data.checks).length<=1 && counts.length>0 && html`<div class="numbers">${counts.map(([title,n])=>html`<div><small>${title}</small><strong>${fmt(n)}</strong></div>`)}</div>`}
     ${r.kind!=='prepare' && problems.map(problem=>message(typeof problem==='string'?problem:JSON.stringify(problem),'warn'))}
@@ -291,14 +325,20 @@ export function summaryMarkup(r,data) {
     ${!validationOnly && productGroups(data.products)}
     ${!validationOnly && thresholdTable(data.thresholds)}
     ${!validationOnly && rangeLinks(files)}
-    <section class="panel stack" id="output-library">
+    ${outputLibrary(files)}`;
+}
+function outputLibrary(files) {
+  return html`<section class="panel stack" id="output-library">
       <div class="row split file-filters"><h2>结果文件 · ${fmt(files.length)}</h2>
         <select id="file-group" aria-label="文件类型">${fileChoices(files)}</select>
         <input type="search" id="filter-files" aria-label="筛选结果文件" placeholder="按文件名或路径筛选"></div>
+      ${files.some(v=>/(^|\/)scaled\//.test(v.path)) && html`<div class="row split">
+        <small>scaled/ 中为交流用预测副本，正式结果保留原始精度。</small>
+        <button type="button" id="scaled-files" data-act="scaled-files" class="link">只看导出副本</button></div>`}
       <div id="outputs"></div>
     </section>`;
 }
-const priority=['partitions.csv','predictor_summary.csv','predictor_correlations.csv','samples.csv','fitted_models.csv','evaluations.csv','projection/ranges.csv','ODMAP.csv','report.html','report.md','audit.json'];
+const priority=['results.csv','results_partitions.csv','groups.csv','heldout.csv','partitions.csv','predictor_summary.csv','predictor_correlations.csv','samples.csv','fitted_models.csv','evaluations.csv','projection/ranges.csv','ODMAP.csv','report.html','report.md','audit.json'];
 const catalogs=new WeakMap();
 const pageSize=8;
 function fileCatalog(files) {

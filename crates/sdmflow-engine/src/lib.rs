@@ -1,8 +1,11 @@
 pub mod analysis;
 pub mod aoa;
 pub mod background;
+pub mod biomod_stats;
 pub mod calibration;
 pub mod design;
+pub mod enm_partition;
+pub mod enm_stats;
 pub mod ensemble;
 mod entropy;
 pub mod evaluation;

@@ -34,7 +34,7 @@ export function bytes(n) {
 }
 export const list = value => Array.isArray(value) ? value : [];
 export const entries = value => !value || typeof value !== 'object' ? [] : Object.entries(value);
-export const kindText = {prepare:'数据核查',validate:'仅交叉验证',train:'训练与投影',project:'归档投影',assemble:'重组与投影'};
+export const kindText = {biomod:'biomod2 独立工具',enmeval:'ENMeval 模型评估',prepare:'数据核查',validate:'仅交叉验证',train:'训练与投影',project:'归档投影',assemble:'重组与投影'};
 export const stateText = {queued:'排队中',running:'运行中',cancelling:'正在取消',cancelled:'已取消',failed:'未完成',completed:'已完成'};
 export const active = r => ['queued','running','cancelling'].includes(r?.status);
 export const stateBadge = status => html`<span class="badge ${status}">${stateText[status] || '状态未知'}</span>`;
@@ -42,10 +42,12 @@ export const option = (key, name, current) => html`<option value="${key}" ${Stri
 export const message = (text, type = 'info') => html`<p class="notice ${type}">${text}</p>`;
 
 const paths = {
+  biomod:'M3 4h18v16H3zM3 10h18M10 10v10M15 14h2m-2 3h2',
   logo:'M2 14c3-6 6-7 10-7s7-1 10-5M2 19c3-6 6-7 10-7s7-1 10-5M5 22c2.5-4 4-5 8-5s6-1 9-5',
   home:'M3 10 12 3l9 7v10h-6v-7H9v7H3Z',
   projects:'M2 7V5h8l2 2h10v13H2Zm0 3h20',
   data:'M4 3h16v18H4zM4 9h16M4 15h16M10 9v12',
+  enmeval:'M3 3v18h18M6 17l5-7 4 3 6-9M6 7v1m12 9v1',
   sampling:'M4 6h9M17 6h3M4 12h2M10 12h10M4 18h9M17 18h3M13 4h4v4h-4zM6 10h4v4H6zM13 16h4v4h-4z',
   models:'M9 3h6v5H9zM2 16h6v5H2zM16 16h6v5h-6zM12 8v4m-7 4v-4h14v4',
   projection:'m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5',

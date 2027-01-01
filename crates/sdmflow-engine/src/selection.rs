@@ -109,24 +109,39 @@ pub fn reference_weights(
     if scores.is_empty()
         || scores.len() != eligible.len()
         || scores.iter().any(|s| !s.is_finite())
-        || decay.is_some_and(|v| !v.is_finite() || v < 1.)
+        || decay.is_some_and(|v| !v.is_finite() || v <= 0.)
     {
         return Err("SDMFLOW_INVALID_WEIGHT_RULE".into());
     }
+    // The diagnostic follows BIOMOD_EnsembleModeling: quantize scores
+    // before ranking, award each tied positive group the mean of its powers,
+    // then round once more before and after normalization. No second
+    // normalization of the displayed coefficients is performed.
     let mut weights: Vec<_> = scores
         .iter()
         .zip(eligible)
-        .map(|(&score, &ok)| if ok { score.max(0.) } else { 0. })
+        .map(|(&score, &ok)| if ok { rounded(score.max(0.)) } else { 0. })
         .collect();
     if let Some(ratio) = decay {
-        let mut order: Vec<_> = (0..scores.len()).filter(|&i| eligible[i]).collect();
-        order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
-        let mut rank = 0;
-        for (i, &slot) in order.iter().enumerate() {
-            if i > 0 && scores[slot] != scores[order[i - 1]] {
-                rank = i as i32
+        let mut order: Vec<_> = (0..weights.len()).filter(|&i| weights[i] > 0.).collect();
+        order.sort_by(|&a, &b| weights[b].total_cmp(&weights[a]));
+        let mut start = 0;
+        while start < order.len() {
+            let mut end = start + 1;
+            while end < order.len() && weights[order[end]] == weights[order[start]] {
+                end += 1;
             }
-            weights[slot] = ratio.powi(-rank);
+            let average = (start..end)
+                .map(|rank| ratio.powf((order.len() - rank) as f64) / (end - start) as f64)
+                .sum::<f64>();
+            if !average.is_finite() {
+                // The historical computation is undefined after overflow.
+                return Ok(Vec::new());
+            }
+            for &i in &order[start..end] {
+                weights[i] = rounded(average);
+            }
+            start = end;
         }
     }
     let total = weights.iter().sum::<f64>();
@@ -147,7 +162,7 @@ pub fn normalized_weights(
 ) -> Result<Vec<f64>, String> {
     if scores.len() != eligible.len()
         || scores.iter().any(|s| !s.is_finite() || *s < 0.)
-        || decay.is_some_and(|d| !d.is_finite() || d < 1.)
+        || decay.is_some_and(|d| !d.is_finite() || d <= 0.)
     {
         return Err("SDMFLOW_INVALID_WEIGHT_RULE".into());
     }
@@ -167,7 +182,13 @@ pub fn normalized_weights(
             while end < ids.len() && scores[ids[i]] == scores[ids[end]] {
                 end += 1;
             }
-            let shared = (i..end).map(|j| ratio.powi(-(j as i32))).sum::<f64>() / (end - i) as f64;
+            // Divide powers by the largest unrounded coefficient first.
+            // Below one that anchor is the last, not the first, positive rank.
+            let anchor = if ratio < 1. { ids.len() - 1 } else { 0 };
+            let shared = (i..end)
+                .map(|j| ratio.powi(anchor as i32 - j as i32))
+                .sum::<f64>()
+                / (end - i) as f64;
             for &id in &ids[i..end] {
                 out[id] = shared;
             }

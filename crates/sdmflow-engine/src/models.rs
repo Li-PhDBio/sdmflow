@@ -78,6 +78,7 @@ impl Standard {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum Fitted {
+    TunedGlm(Box<crate::design::TunedGlm>),
     Selected {
         selection: crate::screen::Selection,
         fit: Box<Fitted>,
@@ -132,6 +133,15 @@ pub enum Fitted {
     Network(crate::net::Network),
 }
 impl Fitted {
+    pub fn glm_selection(&self) -> Option<&crate::design::GlmSelection> {
+        match self {
+            Self::TunedGlm(m) => Some(&m.selection),
+            Self::Selected { fit, .. }
+            | Self::Expanded { fit, .. }
+            | Self::Calibrated { fit, .. } => fit.glm_selection(),
+            _ => None,
+        }
+    }
     pub fn learn(algo: &str, data: &TrainingData, alpha: f64, q: f64) -> Result<Self> {
         Self::configured(
             algo,
@@ -247,6 +257,7 @@ impl Fitted {
                 .project(x, &mut [0.; 24])
                 .map_or(f64::NAN, |row| fit.predict(row)),
             Self::Calibrated { fit, curve } => curve.predict(fit.predict(x)),
+            Self::TunedGlm(m) => m.predict(x),
             Self::GLM { scale, model } => {
                 if x.len() != scale.mean.len()
                     || x.len() != scale.sd.len()

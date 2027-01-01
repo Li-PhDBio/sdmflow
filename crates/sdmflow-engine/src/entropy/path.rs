@@ -1,20 +1,25 @@
 //! Numerical reference profile for maxnet 0.1.4 with glmnet 4.1-3.
-//! Continuous data, unweighted presences, background augmentation, L/Q/P/H.
+//! The dedicated ENMeval path also supports threshold terms and integer-coded factors.
 use super::{classes, dot, softmax, Feature, MaximumEntropy, Parameters, TrainingData};
+use crate::enm_partition::profile::{Levels, Scale};
 use std::collections::HashSet;
+mod regularization;
 pub(super) mod solver;
 
-fn terms(fc: &str, limits: &[(f64, f64)]) -> Vec<Feature> {
+fn terms(fc: &str, limits: &[(f64, f64)], levels: &[(usize, Vec<f64>)]) -> Vec<Feature> {
     let mut out = vec![];
-    let p = limits.len();
+    let continuous: Vec<_> = (0..limits.len())
+        .filter(|i| !levels.iter().any(|(j, _)| i == j))
+        .collect();
     if fc.contains('L') {
-        out.extend((0..p).map(Feature::Linear))
+        out.extend(continuous.iter().copied().map(Feature::Linear))
     }
     if fc.contains('Q') {
-        out.extend((0..p).map(Feature::Square))
+        out.extend(continuous.iter().copied().map(Feature::Square))
     }
     if fc.contains('H') {
-        for (j, &(lo, hi)) in limits.iter().enumerate() {
+        for &j in &continuous {
+            let (lo, hi) = limits[j];
             let knot = |k| lo + (hi - lo) / 49. * k as f64;
             for k in 0..49 {
                 out.push(Feature::Window(j, knot(k), hi))
@@ -24,10 +29,21 @@ fn terms(fc: &str, limits: &[(f64, f64)]) -> Vec<Feature> {
             }
         }
     }
+    // R's seq(..., length=52)[2:50+1] selects positions 3..51 inclusive.
+    if fc.contains('T') {
+        for &j in &continuous {
+            let (lo, hi) = limits[j];
+            out.extend((2..=50).map(|k| Feature::Threshold(j, lo + (hi - lo) / 51. * k as f64)));
+        }
+    }
+    for (j, levels) in levels {
+        out.extend(levels.iter().map(|&v| Feature::Category(*j, v)));
+    }
+    // model.matrix places interactions after all main effects, including factors.
     if fc.contains('P') {
-        for i in 0..p {
-            for j in i + 1..p {
-                out.push(Feature::Product(i, j))
+        for (i, &col) in continuous.iter().enumerate() {
+            for &other in &continuous[i + 1..] {
+                out.push(Feature::Product(col, other));
             }
         }
     }
@@ -38,10 +54,13 @@ fn key(row: &[f64]) -> Vec<u64> {
         .map(|&v| if v == 0. { 0 } else { v.to_bits() })
         .collect()
 }
-fn background(data: &TrainingData) -> Vec<usize> {
+fn background(data: &TrainingData, add_presences: bool) -> Vec<usize> {
     let mut ids: Vec<_> = (0..data.n_samples())
         .filter(|&i| data.labels[i] == 0.)
         .collect();
+    if !add_presences {
+        return ids;
+    }
     let negatives: HashSet<_> = ids.iter().map(|&i| key(&data.features[i])).collect();
     for (i, x) in data.features.iter().enumerate() {
         if data.labels[i] == 1. && !negatives.contains(&key(x)) {
@@ -67,7 +86,7 @@ fn smooth_penalty(fc: &str, n: usize) -> f64 {
     }
     ys[4]
 }
-fn penalty(column: &[f64], positive: &[usize], span: f64, strength: f64, hinge: bool) -> f64 {
+fn penalty(column: &[f64], positive: &[usize], span: f64, strength: f64, class: char) -> f64 {
     let n = positive.len() as f64;
     let avg = positive.iter().map(|&i| column[i]).sum::<f64>() / n;
     let ss = positive
@@ -75,7 +94,7 @@ fn penalty(column: &[f64], positive: &[usize], span: f64, strength: f64, hinge: 
         .map(|&i| (column[i] - avg).powi(2))
         .sum::<f64>();
     let sd = (ss / (n - 1.)).sqrt();
-    let reg = if hinge {
+    let reg = if class == 'H' {
         0.5 * sd.max(1. / n.sqrt())
     } else {
         sd * strength
@@ -95,13 +114,31 @@ pub(super) fn train(
     {
         return Err("SDMFLOW_MAXNET_WEIGHTS: maxnet 参考路径要求等权样本".into());
     }
+    fit(
+        data,
+        &params.maxnet_features,
+        params.maxnet_penalty,
+        limits,
+        None,
+        true,
+    )
+}
+
+pub(super) fn fit(
+    data: &TrainingData,
+    requested: &str,
+    rm: f64,
+    limits: Vec<(f64, f64)>,
+    levels: Option<Levels>,
+    add_presences: bool,
+) -> Result<MaximumEntropy, String> {
     let positive: Vec<_> = (0..data.n_samples())
         .filter(|&i| data.labels[i] == 1.)
         .collect();
     if positive.len() < 2 || data.n_samples() - positive.len() < 2 {
         return Err("SDMFLOW_MAXNET_PATH_DATA: 至少需要两条发生记录和两条原始背景记录".into());
     }
-    let bg = background(data);
+    let bg = background(data, add_presences);
     let mut rows: Vec<_> = (0..data.n_samples()).collect();
     rows.extend(bg.iter().skip(data.n_samples() - positive.len()).copied());
     let mut y = data.labels.clone();
@@ -111,12 +148,25 @@ pub(super) fn train(
         .iter()
         .map(|&v| if v == 1. { 1. / total } else { 100. / total })
         .collect();
-    let fc = classes(&params.maxnet_features, positive.len(), limits.len());
-    let terms = terms(fc, &limits);
+    let fc = classes(requested, positive.len(), limits.len());
+    let mut terms = terms(fc, &limits, levels.as_deref().unwrap_or_default());
+    if levels.is_some() && terms.len() < 2 {
+        return Err("SDMFLOW_MAXNET_PATH_TERMS: glmnet 至少需要两个展开后的特征列".into());
+    }
     if terms.len().saturating_mul(rows.len()) > 24_000_000 {
         return Err("SDMFLOW_ENTROPY_MEMORY".into());
     }
-    let strength = smooth_penalty(fc, positive.len());
+    let regularization =
+        if levels.is_some() && fc.contains('P') && !terms.iter().any(|f| f.class() == 'P') {
+            if fc.contains('Q') {
+                "Q"
+            } else {
+                "L"
+            }
+        } else {
+            fc
+        };
+    let strength = smooth_penalty(regularization, positive.len());
     let mut bounds = Vec::with_capacity(terms.len());
     let mut matrix = Vec::with_capacity(terms.len());
     let mut l1 = Vec::with_capacity(terms.len());
@@ -134,7 +184,11 @@ pub(super) fn train(
         if !a.is_finite() || !b.is_finite() || !(b - a).is_finite() {
             return Err("SDMFLOW_MAXNET_PATH_FEATURE".into());
         }
-        let scale = penalty(&x, &positive, b - a, strength, feature.class() == 'H');
+        let scale = if levels.is_some() {
+            regularization::penalty(&x, &positive, b - a, strength, feature.class())
+        } else {
+            penalty(&x, &positive, b - a, strength, feature.class())
+        };
         let mean = dot(&x, &weights);
         for v in &mut x {
             *v -= mean
@@ -143,26 +197,55 @@ pub(super) fn train(
             x.fill(0.)
         }
         bounds.push((a, b));
-        l1.push(params.maxnet_penalty * scale * (positive.len() as f64 / total));
+        l1.push(rm * scale);
         shifts.push(mean);
         matrix.push(x);
     }
     if l1.iter().any(|v| !v.is_finite()) {
         return Err("SDMFLOW_MAXNET_PATH_PENALTY".into());
     }
-    let solution = solver::solve(&matrix, &y, &weights, &l1)?;
+    let schedule = if levels.is_some() {
+        regularization::schedule(&mut l1, positive.len(), total)
+    } else {
+        for v in &mut l1 {
+            *v *= positive.len() as f64 / total;
+        }
+        std::array::from_fn(|n| 10_f64.powf(4. - 4. * n as f64 / (solver::STEPS - 1) as f64))
+    };
+    if levels.is_some()
+        && (schedule.iter().any(|&v| !v.is_finite() || v <= 0.)
+            || l1.iter().any(|v| !v.is_finite()))
+    {
+        return Err("SDMFLOW_MAXNET_PATH_PENALTY: 正则化路径超出有效数值范围".into());
+    }
+    let solution = solver::solve(&matrix, &y, &weights, &l1, &schedule)?;
+    if levels.is_some() {
+        for term in &mut terms {
+            term.prediction_knots()?;
+        }
+    }
     let mut linear = vec![0.; bg.len()];
-    for ((col, &b), &center) in matrix.iter().zip(&solution.beta).zip(&shifts) {
+    for (j, ((col, &b), &center)) in matrix.iter().zip(&solution.beta).zip(&shifts).enumerate() {
         if b == 0. {
             continue;
         }
         for (score, &i) in linear.iter_mut().zip(&bg) {
-            *score += b * (col[i] + center)
+            let v = if levels.is_some() {
+                terms[j].value(&data.features[i])
+            } else {
+                col[i] + center
+            };
+            *score += b * v
         }
     }
     let mut prob = vec![0.; bg.len()];
-    softmax(&linear, &mut prob);
+    let normalizer = softmax(&linear, &mut prob);
     let offset = -dot(&linear, &prob);
+    let enm = levels.map(|levels| Scale {
+        alpha: -normalizer,
+        entropy: normalizer + offset,
+        levels,
+    });
     if !offset.is_finite() {
         return Err("SDMFLOW_MAXNET_NOT_FINITE".into());
     }
@@ -172,6 +255,7 @@ pub(super) fn train(
         beta: solution.beta,
         offset,
         feature_bounds: Some(bounds),
+        enm,
         iterations: solution.passes,
         iteration_limit: solver::LIMIT,
         converged: Some(true),

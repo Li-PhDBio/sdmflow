@@ -1,0 +1,72 @@
+[
+  {
+    "name": "biomod2",
+    "source": "https://cran.r-project.org/src/contrib/biomod2_4.3-4-8.tar.gz",
+    "version": "4.3-4-8",
+    "sha256": "3c8bd703fd84ed63f3c747efc5ffd5a28842b4ae38a840d1f87ba60cbec5002b",
+    "members": 203,
+    "R": 40
+  },
+  {
+    "name": "blockCV",
+    "source": "https://cran.r-project.org/src/contrib/blockCV_4.0-1.tar.gz",
+    "version": "4.0-1",
+    "sha256": "66fdea072bdcd0c5863068d9653cc90744211f1da4fc473eea3e97b1ebef435a",
+    "members": 102,
+    "R": 18
+  },
+  {
+    "name": "CAST",
+    "source": "https://cran.r-project.org/src/contrib/CAST_1.1.2.tar.gz",
+    "version": "1.1.2",
+    "sha256": "f65115979cee17455eef441c3417aeb2a67f08f315b8540a7cb291e16ff1d83a",
+    "members": 99,
+    "R": 17
+  },
+  {
+    "name": "ENMeval",
+    "source": "https://cran.r-project.org/src/contrib/ENMeval_2.0.6.tar.gz",
+    "version": "2.0.6",
+    "sha256": "4e7c5c920e79d7534354a46f44ddc9245038e3d2db50268a51b5d1843252d226",
+    "members": 120,
+    "R": 16
+  },
+  {
+    "name": "flexsdm",
+    "source": "https://cran.r-project.org/src/contrib/flexsdm_1.4.2.tar.gz",
+    "version": "1.4.2",
+    "sha256": "8c29d806944cd5178647f0a0194792e728cd9a95cabc5890c8ff98882e3a982b",
+    "members": 314,
+    "R": 62
+  },
+  {
+    "name": "maxnet",
+    "source": "https://cran.r-project.org/src/contrib/maxnet_0.1.4.tar.gz",
+    "version": "0.1.4",
+    "sha256": "fd21e5ecf3c1ac00ef1bbe79fab4cdd62789e0c4c45f126f1b64bda667238216",
+    "members": 29,
+    "R": 13
+  },
+  {
+    "name": "SDMtune",
+    "source": "https://cran.r-project.org/src/contrib/SDMtune_1.3.3.tar.gz",
+    "version": "1.3.3",
+    "sha256": "8f7b6b5c5d24471ba208d44371b1dcf5b32e39d11ff27e4f5a961cb845eae4a0",
+    "members": 286,
+    "R": 64
+  },
+  {
+    "name": "wallace",
+    "source": "https://cran.r-project.org/src/contrib/wallace_2.2.1.tar.gz",
+    "version": "2.2.1",
+    "sha256": "a416e411f6a763bc78fda509691a235988bf4e02dbccb8320730d7bae90e723c",
+    "members": 357,
+    "R": 32
+  },
+  {
+    "name": "biomod2-git",
+    "version": "4.3-4-9",
+    "source": "https://github.com/biomodhub/biomod2/tree/47ce9f2d88b6c392a34381ed2dbed3cec79f86a6",
+    "sha256": "370d166e50bc3e857657899c919c438cefb41f6501e71880cb4d0bbb3b67820c"
+  }
+]

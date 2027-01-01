@@ -102,20 +102,57 @@ pub(super) fn valid_names(p: &Project, model: &Bundle, audit: &Value) -> bool {
     })
 }
 
-fn select(
-    p: &Project,
-    m: &Member,
-    metric: &str,
-    id: &str,
-) -> Result<(String, Option<f64>, Option<f64>, f64, Option<&'static str>)> {
-    let dataset = match p.selection_dataset.as_str() {
+struct Pending {
+    member: Member,
+    id: String,
+    dir: PathBuf,
+}
+
+#[derive(Default)]
+struct Datasets {
+    total: usize,
+    validation: usize,
+}
+
+impl Datasets {
+    // The upstream default checks the entire model catalog, before selecting
+    // algorithms, full versus fold members, groups or an individual criterion.
+    fn observe(&mut self, m: &Member) {
+        self.total += 1;
+        let binary = [&m.selection.auc, &m.selection.tss].into_iter().any(|r| {
+            r.as_ref()
+                .and_then(|v| v.validation)
+                .is_some_and(f64::is_finite)
+        });
+        let other = m
+            .other
+            .get("validation")
+            .is_some_and(|row| row.values().flatten().any(|v| v.is_finite()));
+        self.validation += usize::from(binary || other);
+    }
+
+    fn resolve<'a>(&self, requested: &'a str, metric: &str) -> &'a str {
+        if metric == "user" {
+            return "user";
+        }
+        match requested {
+            "biomod" if self.validation == 0 => "calibration",
+            "biomod" => "validation",
+            name => name,
+        }
+    }
+}
+
+fn select(p: &Project, pending: Pending, metric: &str, source: &str) -> Result<Candidate> {
+    let Pending { member: m, id, dir } = pending;
+    let dataset = match source {
         "auto" if m.fold == 0 => "calibration",
         "auto" => "validation",
         s => s,
     };
     let mut cut = None;
     let score = if metric == "user" {
-        p.user_scores.get(id).copied()
+        p.user_scores.get(&id).copied()
     } else if p.binary() && matches!(metric, "AUCroc" | "TSS") {
         let r = if metric == "AUCroc" {
             &m.selection.auc
@@ -169,13 +206,31 @@ fn select(
             s.max(0.)
         };
     }
-    Ok((
-        if metric == "user" { "user" } else { dataset }.into(),
+    let path = if m.fold == 0 {
+        dir.join("models.json")
+    } else {
+        dir.join("folds")
+            .join(format!("RUN{}", m.fold))
+            .join(&m.algo)
+            .join("models.json")
+    };
+    Ok(Candidate {
+        id,
+        path,
+        dir: dir.to_owned(),
+        member: m,
+        dataset: if metric == "user" { "user" } else { dataset }.into(),
         score,
-        cut,
-        weight,
+        threshold: cut,
+        priority: weight,
         exclusion,
-    ))
+    })
+}
+
+#[derive(Default)]
+struct Results {
+    groups: Vec<Value>,
+    pooled: ensemble_review::Budget,
 }
 
 pub(super) fn generate(
@@ -185,11 +240,11 @@ pub(super) fn generate(
     index: &[Value],
     progress: &Progress,
 ) -> Result<()> {
-    let mut groups = vec![];
+    let mut results = Results::default();
     let dest = output.join("ensembles");
     fs::create_dir(&dest)?;
     if p.ensemble_rules.is_empty() {
-        one(p, root, &dest, index, progress, false, 0, &mut groups)?;
+        one(p, root, &dest, index, progress, false, 0, &mut results)?;
     } else {
         for (i, rule) in p.ensemble_rules.iter().enumerate() {
             progress.check()?;
@@ -207,11 +262,21 @@ pub(super) fn generate(
                 progress,
                 rule.mode == "reference",
                 i + 1,
-                &mut groups,
+                &mut results,
             )?;
         }
     }
-    ensemble_review::index(&dest, &groups)
+    if p.selection_dataset == "biomod"
+        && !results.groups.is_empty()
+        && results.groups.iter().all(|g| {
+            let decision = &g["dataset_decision"];
+            decision["resolved"] == "validation"
+                && decision["group_candidates"] == decision["group_unavailable"]
+        })
+    {
+        return Err("SDMFLOW_NO_SELECTED_MEMBERS: biomod 按整个目录统一使用验证集，所选成员没有可用验证得分。请选择分折成员，或明确改用校准集。".into());
+    }
+    ensemble_review::index(&dest, &results.groups)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -223,10 +288,11 @@ fn one(
     progress: &Progress,
     reference: bool,
     rule: usize,
-    results: &mut Vec<Value>,
+    results: &mut Results,
 ) -> Result<()> {
     let metric = p.selection_metric.as_deref().unwrap_or(p.keys().0);
-    let mut groups = BTreeMap::<String, Vec<Candidate>>::new();
+    let mut groups = BTreeMap::<String, Vec<Pending>>::new();
+    let mut datasets = Datasets::default();
     let mut available = HashSet::new();
     let mut paths = vec![];
     if index.is_empty() {
@@ -260,6 +326,7 @@ fn one(
             return Err("SDMFLOW_BAD_CATALOG".into());
         }
         for m in catalog.members {
+            datasets.observe(&m);
             if (p.member_source == "full" && m.fold != 0)
                 || (p.member_source == "folds" && m.fold == 0)
             {
@@ -284,25 +351,10 @@ fn one(
                 "algo" => m.algo.clone(),
                 _ => return Err("SDMFLOW_BAD_GROUP".into()),
             };
-            let file = if m.fold == 0 {
-                dir.join("models.json")
-            } else {
-                dir.join("folds")
-                    .join(format!("RUN{}", m.fold))
-                    .join(&m.algo)
-                    .join("models.json")
-            };
-            let (dataset, score, threshold, priority, exclusion) = select(p, &m, metric, &id)?;
-            groups.entry(key).or_default().push(Candidate {
-                id,
-                path: file,
-                dir: dir.clone(),
+            groups.entry(key).or_default().push(Pending {
                 member: m,
-                dataset,
-                score,
-                threshold,
-                priority,
-                exclusion,
+                id,
+                dir: dir.clone(),
             });
         }
     }
@@ -313,7 +365,12 @@ fn one(
     {
         return Err("SDMFLOW_UNKNOWN_MEMBER".into());
     }
-    for (group, mut members) in groups {
+    let source = datasets.resolve(&p.selection_dataset, metric);
+    for (group, pending) in groups {
+        let mut members = pending
+            .into_iter()
+            .map(|row| select(p, row, metric, source))
+            .collect::<Result<Vec<_>>>()?;
         progress.step(format!("已拟合模型集成  {group}"))?;
         members.sort_by(|a, b| a.id.cmp(&b.id));
         let relative = if rule == 0 {
@@ -350,16 +407,32 @@ fn one(
             reference: None,
             comparison: None,
         };
+        let refit_metric = reference && p.binary() && !matches!(metric, "AUCroc" | "TSS" | "user");
+        let reference_roc = reference && p.binary() && metric == "AUCroc";
+        let mut known_cuts = true;
         for mut item in members {
+            let original_score = item.score;
+            let catalog_cutoff = item.threshold;
+            if reference_roc {
+                item.threshold = ensemble_review::criterion::member_roc_cutoff(
+                    &item.dir,
+                    &item.member,
+                    progress,
+                )?;
+            }
             if reference {
-                if p.binary() && matches!(metric, "FAR" | "POFD" | "BIAS" | "OR") {
-                    let ideal = match metric {
-                        "BIAS" => 1.,
-                        "OR" => 1e6,
-                        _ => 0.,
-                    };
-                    item.score = item.score.map(|value| 1. - (ideal - value).abs());
-                    item.priority = item.score.unwrap_or(0.).max(0.);
+                if refit_metric {
+                    let (value, threshold) = ensemble_review::criterion::evaluate(
+                        &item.dir,
+                        &item.member,
+                        metric,
+                        &item.dataset,
+                        progress,
+                    )?;
+                    item.score = value;
+                    item.threshold = threshold;
+                    item.priority = value.unwrap_or(0.).max(0.);
+                    item.exclusion = value.is_none().then_some("unavailable");
                 }
                 if let (Some(score), Some(cut)) = (item.score, p.score_threshold) {
                     let keep = if error_metric {
@@ -370,10 +443,22 @@ fn one(
                     item.exclusion = (!keep).then_some("threshold");
                 }
             }
+            if (refit_metric || reference_roc)
+                && p.ensemble == "EMca"
+                && item.threshold.is_none()
+                && item.exclusion.is_none()
+            {
+                item.exclusion = Some("missing_training_cutoff");
+            }
             let allow_weight =
                 !(item.member.algo == "SRE" && matches!(metric, "AUCroc" | "AUCprg"));
             let m = item.member;
-            summary.push(json!({"name":item.id,"score":item.score,"dataset":item.dataset,"algorithm":m.algo,"fold":m.fold,"training_cutoff":item.threshold,"included":item.exclusion.is_none(),"exclusion":item.exclusion,"model_sha256":m.hash}));
+            summary.push(json!({"name":item.id,"score":item.score,"catalog_score":original_score,"reference_recalibrated":refit_metric,"dataset":item.dataset,"algorithm":m.algo,"fold":m.fold,"training_cutoff":item.threshold,"included":item.exclusion.is_none(),"exclusion":item.exclusion,"model_sha256":m.hash}));
+            if reference_roc {
+                let row = summary.last_mut().ok_or("SDMFLOW_ENSEMBLE_SELECTION")?;
+                row["catalog_cutoff"] = json!(catalog_cutoff);
+                row["reference_recalibrated"] = json!(true);
+            }
             if item.exclusion.is_some() {
                 continue;
             }
@@ -433,6 +518,7 @@ fn one(
                 p.cutoff
             };
             summary.last_mut().unwrap()["vote_cutoff"] = json!(voting);
+            known_cuts &= item.threshold.is_some();
             reference_cuts.push(item.threshold.unwrap_or(stored));
             bundle.cutoffs.push(voting);
             sources.push(ensemble_review::Source {
@@ -470,7 +556,11 @@ fn one(
                 .collect::<Vec<_>>();
             coeff = normalized_weights(&flipped, &eligible, None)?;
         }
-        if !priorities.is_empty() && p.binary() && matches!(metric, "AUCroc" | "TSS") {
+        if !priorities.is_empty()
+            && p.binary()
+            && known_cuts
+            && (refit_metric || matches!(metric, "AUCroc" | "TSS"))
+        {
             bundle.comparison = Some(Comparison {
                 cuts: reference_cuts,
                 rounded: sdmflow_engine::selection::reference_weights(
@@ -518,21 +608,63 @@ fn one(
         } else {
             "prediction.tif"
         };
-        let mut entry = json!({"path":relative,"rule":rule,"group":group,"metric":metric,"method":p.ensemble,"active":active,
+        let decision = json!({"requested":p.selection_dataset,"resolved":source,
+            "scope":if metric=="user"{"user_scores"}else if p.selection_dataset=="biomod"{"catalog_before_filtering"}
+                   else if source=="auto"{"per_member"}else{"explicit"},
+            "catalog_members":datasets.total,"members_with_validation":datasets.validation,
+            "group_candidates":summary.len(),"group_unavailable":summary.iter().filter(|r|r["exclusion"]=="unavailable").count()});
+        let mut entry = json!({"dataset_decision":decision,"path":relative,"rule":rule,"group":group,"metric":metric,"method":p.ensemble,"active":active,
             "mode":if reference{"reference"}else{"absolute"},"threshold":p.score_threshold,"member_count":bundle.names.len(),"effective_members":effective,
             "primary":main_layer,"reason":if active{None}else if bundle.names.is_empty(){Some("no_member")}else{Some("no_weight")}});
-        let report = json!({"members":bundle.names,"selection":summary,"weights":coeff,"primary_weights":primary_weights,"weighted_available":weighted,
+        let mut report = json!({"dataset_decision":decision,"members":bundle.names,"selection":summary,"weights":coeff,"primary_weights":primary_weights,"weighted_available":weighted,
             "active":active,"metric":metric,"method":p.ensemble,"source":p.member_source,"group":group,"score_threshold":p.score_threshold,"weight_decay":p.weight_decay,
             "mode":entry["mode"],"rule":rule,"best_available":if error_metric{best}else{None},"effective_error_ceiling":if reference&&error_metric{best.zip(p.score_threshold).map(|(x,y)|x+y)}else{None},
             "primary":main_layer,"effective_members":effective,"primary_column":if p.ensemble=="EMfreq"{"frequency"}else{"ensemble"},
-            "reference_comparison":bundle.comparison,"vote_cutoffs":bundle.cutoffs,"reason":entry["reason"]});
+            "reference_comparison":bundle.comparison,"vote_cutoffs":bundle.cutoffs,
+            "vote_cutoff_source": if reference && p.ensemble=="EMca" && known_cuts {"metric_calibration"}
+                else if p.auto_threshold{"member_cutoff"}else{"project_cutoff"},
+            "score_source":if refit_metric{"quantized_training_optimum_applied_to_selected_dataset"}else{"catalog_or_user"},
+            "formal_weight_policy":"normalized_full_precision",
+            "weight_decay_direction": match p.weight_decay {
+                None=>"proportional",
+                Some(d) if d<1.=>"lower_rank_first",
+                Some(d) if d>1.=>"higher_rank_first",
+                _=>"equal_positive_ranks"
+            },
+            "reference_weight_status": match &bundle.comparison {
+                Some(c) if !c.rounded.is_empty()=>"available",
+                Some(_) if weighted=>"unavailable_after_rounding",
+                Some(_)=>"no_eligible_weight",
+                None=>"not_applicable"
+            },
+            "reference_weight_policy":"score_3dp_positive_tied_power_mean_3dp_normalized_3dp","reason":entry["reason"]});
+        if reference_roc {
+            report["training_cutoff_rule"] =
+                json!("pROC_closest_topleft_first_finite_required_for_EMca");
+            let missing = !known_cuts
+                || !active
+                    && summary
+                        .iter()
+                        .any(|m| m["exclusion"] == "missing_training_cutoff");
+            report["reference_vote_status"] = json!(if missing {
+                "missing_training_cutoff"
+            } else if active {
+                "available"
+            } else {
+                "inactive"
+            });
+            if !known_cuts && weighted {
+                report["reference_weight_status"] =
+                    json!("computed_separately_for_reference_scores");
+            }
+        }
         fs::write(
             path.join("members.json"),
             serde_json::to_vec_pretty(&report)?,
         )?;
         projection::contrast::policy(&path, &report)?;
         if !active {
-            results.push(entry);
+            results.groups.push(entry);
             continue;
         }
         bundle.weights = vec![1.; bundle.fits.len()];
@@ -554,11 +686,53 @@ fn one(
         }
         archive::write_model(&path, &stored, &bundle, "ensemble")?;
         projection::render_training(p, &bundle, &path, progress)?;
-        let review = ensemble_review::write(&path, p, &bundle, &sources, progress)?;
-        projection::finish_training(p, &bundle, &path, Some(&sources), progress)?;
+        let review = ensemble_review::write_budgeted(
+            &path,
+            p,
+            &bundle,
+            &sources,
+            progress,
+            &mut results.pooled,
+        )?;
+        projection::finish_training(&stored, &bundle, &path, Some(&sources), progress)?;
         entry["scores"] = review;
-        results.push(entry);
+        results.groups.push(entry);
         archive::seal(&path, "audit.json", progress)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod dataset_tests {
+    use super::*;
+    #[test]
+    fn no_validation_anywhere_allows_a_catalog_calibration_fallback() {
+        let mut audit = Datasets::default();
+        let mut m = Member {
+            algo: "CTA".into(),
+            fold: 0,
+            position: 0,
+            directory: ".".into(),
+            hash: String::new(),
+            selection: Default::default(),
+            other: BTreeMap::from([(
+                "validation".into(),
+                BTreeMap::from([("Accuracy".into(), None)]),
+            )]),
+        };
+        audit.observe(&m);
+        assert_eq!(audit.resolve("biomod", "Accuracy"), "calibration");
+        assert_eq!(audit.resolve("biomod", "user"), "user");
+        m.fold = 1;
+        m.other
+            .get_mut("validation")
+            .unwrap()
+            .insert("F1".into(), Some(0.));
+        audit.observe(&m);
+        assert_eq!(audit.resolve("biomod", "Accuracy"), "validation");
+        assert_eq!(audit.resolve("auto", "Accuracy"), "auto");
+        assert_eq!(audit.resolve("calibration", "Accuracy"), "calibration");
+        assert_eq!(audit.resolve("evaluation", "Accuracy"), "evaluation");
+        assert_eq!((audit.total, audit.validation), (2, 1));
+    }
 }

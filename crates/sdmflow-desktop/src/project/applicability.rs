@@ -239,16 +239,25 @@ fn append_table(
     output.write_record(&headers)?;
     let mut counts = Counts::default();
     let mut saved = previous.records();
+    let mut total = 0;
     for (i, row) in input.records().enumerate() {
         if i % 256 == 0 {
             progress.check()?;
         }
-        let point = table::read(&row?, &columns)?;
-        let estimate = model.predict(&point)?;
+        total += 1;
+        let in_row = row?;
         let mut record = saved.next().ok_or("SDMFLOW_AOA_ROWS")??;
         if record.get(0).and_then(|k| k.parse::<usize>().ok()) != Some(i + 2) {
             return Err("SDMFLOW_AOA_ROWS: 记录和预测顺序不同".into());
         }
+        let Some(point) = table::complete(&in_row, &columns, true)? else {
+            while record.len() < headers.len() {
+                record.push_field("")
+            }
+            output.write_record(&record)?;
+            continue;
+        };
+        let estimate = model.predict(&point)?;
         record.push_field(&estimate.value.di.to_string());
         record.push_field(if estimate.value.inside { "1" } else { "0" });
         if let Some(n) = estimate.lpd {
@@ -264,7 +273,7 @@ fn append_table(
     drop(output);
     drop(previous);
     fs::rename(temp, path)?;
-    Ok(counts.report("csv", counts.valid))
+    Ok(counts.report("csv", total))
 }
 
 fn raster(

@@ -37,6 +37,8 @@ pub enum Kind {
     Prepare,
     Validate,
     Train,
+    Enmeval,
+    Biomod,
     Project,
     Assemble,
 }
@@ -53,7 +55,7 @@ pub enum Status {
 }
 
 impl Status {
-    fn active(self) -> bool {
+    pub(crate) fn active(self) -> bool {
         matches!(self, Self::Running | Self::Queued | Self::Cancelling)
     }
 }
@@ -144,6 +146,15 @@ impl Queue {
         Ok(queue)
     }
 
+    pub fn active_jobs(&self) -> usize {
+        self.0
+            .recent
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|(run, _)| run.status.active())
+            .count()
+    }
     pub fn list(&self) -> Vec<Run> {
         let mut data = self
             .0
@@ -176,7 +187,8 @@ impl Queue {
         let mut source = None;
         if matches!(req.kind, Kind::Project | Kind::Assemble) {
             let orig = self.completed(req.source.as_deref().unwrap_or(""))?;
-            if !matches!(orig.kind, Kind::Train | Kind::Assemble) {
+            let enm_projection = req.kind == Kind::Project && orig.kind == Kind::Enmeval;
+            if !(enm_projection || matches!(orig.kind, Kind::Train | Kind::Assemble)) {
                 return Err(Fault::conflict("请选用已完成的训练或集合模型"));
             }
             source = Some(orig.id);
@@ -304,7 +316,21 @@ fn execute(store: &Store, record: &Record, progress: &Progress) -> Result<String
             "从归档重组只接受原始环境层，不对预测栈或未保存的 AOA 进行推断",
         ));
     }
-    let config = store.local(&record.project, run.source.is_some())?;
+    let is_enm = if run.kind == Kind::Project {
+        let previous = run.source.as_deref().ok_or_else(Fault::missing)?;
+        read_json::<Record>(&store.job(previous)?)?.run.kind == Kind::Enmeval
+    } else {
+        false
+    };
+    use crate::storage::Inputs;
+    let inputs = match run.kind {
+        Kind::Enmeval => Inputs::Enmeval,
+        Kind::Biomod => Inputs::Biomod,
+        Kind::Project if is_enm => Inputs::EnmProjection,
+        Kind::Project | Kind::Assemble => Inputs::Projection,
+        _ => Inputs::Training,
+    };
+    let config = store.local(&record.project, inputs)?;
     match run.kind {
         Kind::Prepare => {
             let state = project::prepare(&config, &out, progress)?;
@@ -320,6 +346,14 @@ fn execute(store: &Store, record: &Record, progress: &Progress) -> Result<String
                 eval.fits, eval.held_out
             ))
         }
+        Kind::Biomod => {
+            project::biomod::run(&config, &out, progress)?;
+            Ok("biomod2 分析已完成，请核对有效样本和统计口径".into())
+        }
+        Kind::Enmeval => {
+            project::enmeval::run(&config, &out, progress)?;
+            Ok("ENMeval 完成，请核对候选、分区与评价依据".into())
+        }
         Kind::Train => {
             project::run_with(&config, &out, progress)?;
             Ok("建模完成，请核对评分、告警和图层".into())
@@ -327,7 +361,11 @@ fn execute(store: &Store, record: &Record, progress: &Progress) -> Result<String
         Kind::Project | Kind::Assemble => {
             let root = store.result(run.source.as_deref().ok_or_else(Fault::missing)?)?;
             if run.kind == Kind::Project {
-                project::project_batch(&root, &config, &out, progress)?;
+                if is_enm {
+                    project::enmeval::replay(&root, &config, &out, progress)?;
+                } else {
+                    project::project_batch(&root, &config, &out, progress)?;
+                }
             } else {
                 project::reassemble(&root, &config, &config.layers, &out, progress)?;
             }

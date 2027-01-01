@@ -192,3 +192,67 @@ fn high_cardinality_zone_maps_have_a_hard_limit() {
     assert_eq!(result["rows"].as_array().unwrap().len(), 4096);
     assert_eq!(result["rows"][0][1], 2);
 }
+
+#[test]
+fn numeric_range_labels_distinguish_abundance_from_suitability_and_grades() {
+    let d = tempfile::tempdir().unwrap();
+    let map = d.path().join("change.tif");
+    let zones = d.path().join("zones.tif");
+    layer(&map, &[-2., -1., 0., 1.]);
+    layer(&zones, &[1., 1., 1., 1.]);
+    fs::write(
+        d.path().join("range.json"),
+        serde_json::to_vec(&json!({"basis":"numeric_change"})).unwrap(),
+    )
+    .unwrap();
+    let report = zonal_summary(&map, &zones).unwrap();
+    assert_eq!(report["basis"], "numeric_change");
+    assert_eq!(report["common_cells"], 4);
+    assert_eq!(report["columns"][3], "数值下降像元");
+    assert_eq!(report["columns"][9], "数值上升像元");
+}
+
+#[test]
+fn standalone_transform_and_range_operate_on_geotiffs_without_refitting_models() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    layer(
+        &root.join("now.tif"),
+        &[0., 0.5, 1., 0., -9999., 1., 0.2, 0.8],
+    );
+    layer(
+        &root.join("next.tif"),
+        &[0., 0., 0.5, 1., 0., -9999., 0.3, 0.5],
+    );
+    let mut p: sdmflow_desktop::project::Project = serde_json::from_value(json!({
+        "layers":[root.join("now.tif"),root.join("next.tif")],
+        "biomod":{"tool":"range","basis":"binary","threshold":0.5}}))
+    .unwrap();
+    let progress = sdmflow_desktop::project::Progress::default();
+    let result = root.join("analysis");
+    sdmflow_desktop::project::biomod::run(&p, &result, &progress).unwrap();
+    let m: Value =
+        serde_json::from_slice(&fs::read(result.join("R001/range.json")).unwrap()).unwrap();
+    assert_eq!(m["biomod2"]["Loss"], 1.);
+    assert_eq!(m["biomod2"]["Gain"], 1.);
+    assert_eq!(m["common_cells"], 6);
+    p.biomod=Some(serde_json::from_value(json!({"tool":"statistics","settings":{"operation":"bm_BinaryTransformation","threshold":[0.5,0.7]}})).unwrap());
+    let out = root.join("transform");
+    sdmflow_desktop::project::biomod::run(&p, &out, &progress).unwrap();
+    let decoder = |file: &str| {
+        use tiff::decoder::{Decoder, DecodingResult};
+        let mut image = Decoder::new(File::open(out.join(file)).unwrap()).unwrap();
+        let DecodingResult::F32(v) = image.read_image().unwrap() else {
+            panic!()
+        };
+        v
+    };
+    assert_eq!(
+        decoder("L001/binary.tif"),
+        vec![0., 1., 1., 0., -9999., 1., 0., 1.]
+    );
+    assert_eq!(
+        decoder("L002/binary.tif"),
+        vec![0., 0., 0., 1., 0., -9999., 0., 0.]
+    );
+}

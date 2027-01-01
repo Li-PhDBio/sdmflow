@@ -1,0 +1,25 @@
+{
+  "blockclamp": {
+    "status": "ok",
+    "checks": 464,
+    "diffs": 0,
+    "max_abs": 5.684341886080801e-13,
+    "groups": {
+      "groups": {
+        "total": 320,
+        "different": 0,
+        "max_abs": 0.0
+      },
+      "partitions": {
+        "total": 80,
+        "different": 0,
+        "max_abs": 4.718447854656915e-16
+      },
+      "summary": {
+        "total": 64,
+        "different": 0,
+        "max_abs": 5.684341886080801e-13
+      }
+    }
+  }
+}

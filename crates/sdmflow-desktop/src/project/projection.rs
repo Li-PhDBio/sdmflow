@@ -1,12 +1,14 @@
 //! 投影计划共用训练期标定值。显式配对与旧版自动对照分别记录。
 use super::*;
 use serde_json::Value;
+pub(super) mod available;
 mod batch;
-mod ranges;
+pub(super) mod ranges;
 pub(super) use batch::finish_forecast;
 pub(super) use ranges::describe;
 pub(crate) use ranges::grid;
 pub(super) mod contrast;
+mod scaled;
 mod thresholds;
 pub use batch::{project_batch, projection_catalog, projection_response};
 pub const PROJECTION_METRICS: &[&str] = &[
@@ -51,6 +53,7 @@ fn validate_names(inputs: &Inputs) -> Result<()> {
     Ok(())
 }
 pub(super) fn validate_options(p: &Project) -> Result<()> {
+    scaled::validate(p)?;
     for list in [&p.binary_metrics, &p.filter_metrics] {
         if !unique(list)
             || list
@@ -65,11 +68,12 @@ pub(super) fn validate_options(p: &Project) -> Result<()> {
     }
     if p.range_pairs.len() > 256
         || !unique(&p.range_pairs)
-        || (!p.range_pairs.is_empty() && !p.binary() && p.response != "ordinal")
+        || (!p.range_pairs.is_empty() && p.response == "multiclass")
         || p.range_pairs.iter().any(|[a, b]| a == b)
     {
         return Err(
-            "SDMFLOW_RANGE_PAIR: 配对必须是不同情景，且不可重复，仅支持二元或有序响应".into(),
+            "SDMFLOW_RANGE_PAIR: 配对必须是不同情景，且不可重复，无序多分类不支持数值升降比较"
+                .into(),
         );
     }
     if p.projection_members.len() > 128 || !unique(&p.projection_members) {
@@ -113,7 +117,7 @@ pub(super) fn preflight(p: &Project) -> Result<()> {
     files.insert("current".into(), p.layers.clone());
     check_pairs(p, &files)
 }
-fn sorted(paths: &[PathBuf], names: &[String], stack: bool) -> Result<Vec<PathBuf>> {
+pub(super) fn sorted(paths: &[PathBuf], names: &[String], stack: bool) -> Result<Vec<PathBuf>> {
     if table::csv(paths) || paths.is_empty() {
         return Ok(paths.to_vec());
     }
@@ -205,9 +209,16 @@ fn finish(
         } else if !cols.is_empty() {
             thresholds::apply_csv(&folder, &cols, progress)?;
         }
+        let outputs = ensemble_review::scene::add(&folder, p, b, grid, progress)?;
         scenes.push(json!({"name":name,"raster":grid,"primary":if !grid{"predictions.csv"}else if p.binary(){"probability.tif"}else if p.ensemble=="EMfreq"{"frequency.tif"}else{"prediction.tif"}}));
+        if let Some(info) = scaled::write(&folder, p, b, grid, progress)? {
+            scenes.last_mut().ok_or("SDMFLOW_SCENE_INDEX")?["scaled"] = info;
+        }
+        if let Some(info) = outputs {
+            scenes.last_mut().ok_or("SDMFLOW_SCENE_INDEX")?["ensemble_outputs"] = info;
+        }
     }
-    contrast::write(dir, b, inputs, progress)?;
+    contrast::write(dir, p, b, inputs, progress)?;
     let rows = ranges::compare(p, b, dir, &raster, &cols, progress)?;
     let index = json!({"schema":1,"response":p.response,"method":p.ensemble,"scenarios":scenes,"binary_metrics":p.binary_metrics,"filter_metrics":p.filter_metrics,
     "default_cutoff":p.binary().then_some(p.cutoff),"products":cols,"unavailable":missing,"ranges":rows,"comparison":if p.range_pairs.is_empty(){"automatic"}else{"explicit"}});

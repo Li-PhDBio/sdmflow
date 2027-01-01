@@ -10,6 +10,7 @@ pub enum Kind {
     Probability,
     Change,
     OrdinalChange,
+    NumericChange,
     UnknownChange,
     Binary,
     Continuous,
@@ -30,6 +31,7 @@ impl Kind {
     fn change_labels(self) -> Option<[&'static str; 4]> {
         match self {
             Self::Change => Some(["丧失", "持续适生", "持续不适生", "新增"]),
+            Self::NumericChange => Some(["数值下降", "非零持平", "零持平", "数值上升"]),
             Self::OrdinalChange => Some(["等级下降", "非零持平", "零持平", "等级上升"]),
             _ => None,
         }
@@ -53,6 +55,7 @@ fn change_basis(path: &Path) -> Option<Kind> {
     let range: serde_json::Value = serde_json::from_slice(&fs::read(info).ok()?).ok()?;
     match range["basis"].as_str()? {
         "binary_occupancy" => Some(Kind::Change),
+        "numeric_change" => Some(Kind::NumericChange),
         "ordinal_grade" => Some(Kind::OrdinalChange),
         _ => None,
     }
@@ -325,7 +328,7 @@ impl Viewport {
         let kind = Kind::for_path(path);
         let change = matches!(
             kind,
-            Kind::Change | Kind::OrdinalChange | Kind::UnknownChange
+            Kind::Change | Kind::OrdinalChange | Kind::NumericChange | Kind::UnknownChange
         );
         let pixels = values
             .iter()

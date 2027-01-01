@@ -45,7 +45,7 @@ pub async fn area(State(s): State<App>, Json(q): Json<Request>) -> Result<Json<V
 pub async fn landscape(State(s): State<App>, Json(q): Json<Request>) -> Result<Json<Value>> {
     process(s, q, Action::Landscape).await
 }
-async fn process(s: App, mut q: Request, action: Action) -> Result<Json<Value>> {
+async fn process(s: App, q: Request, action: Action) -> Result<Json<Value>> {
     let guard = s
         .readers
         .clone()
@@ -54,13 +54,9 @@ async fn process(s: App, mut q: Request, action: Action) -> Result<Json<Value>> 
         .map_err(Fault::internal)?;
     blocking(move || {
         let _guard = guard;
-        let p = &mut q.project;
-        p.evaluation = None;
-        p.scenarios.clear();
-        p.priority_masks.clear();
-        p.bias_layer = None;
-        p.prediction_stacks.clear();
-        let local = s.store.local(p, false)?;
+        let local = s
+            .store
+            .local(&q.project, crate::storage::Inputs::Geography)?;
         let progress = Progress::default();
         let out = match action {
             Action::Area => derive(&s.store, &q, &local, &progress)?,

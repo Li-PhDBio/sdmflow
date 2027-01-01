@@ -2,6 +2,13 @@
 use super::*;
 use serde_json::Value;
 use std::fmt::Write as _;
+pub(super) mod criterion;
+mod outputs;
+mod pooled;
+mod scoring;
+pub(super) use pooled::Budget;
+pub(super) mod scene;
+use outputs::{Members, Outputs};
 
 pub(super) struct Source {
     pub dir: PathBuf,
@@ -107,12 +114,25 @@ impl Evaluation {
     }
 }
 
+// This entry point is used only by the legacy full-refit grouping path,
+// which cannot contribute any held-out rows.
 pub(super) fn write(
     dir: &Path,
     p: &Project,
     b: &Bundle,
     sources: &[Source],
     progress: &Progress,
+) -> Result<Value> {
+    write_budgeted(dir, p, b, sources, progress, &mut Budget::default())
+}
+
+pub(super) fn write_budgeted(
+    dir: &Path,
+    p: &Project,
+    b: &Bundle,
+    sources: &[Source],
+    progress: &Progress,
+    budget: &mut Budget,
 ) -> Result<Value> {
     let mut out = csv::Writer::from_path(dir.join("group_predictions.csv"))?;
     out.write_record([
@@ -129,6 +149,12 @@ pub(super) fn write(
     let participants = (0..sources.len())
         .filter(|&i| p.ensemble != "EMwmean" || coeff[i] > 0.)
         .collect::<Vec<_>>();
+    let selection = archive::json_file(&dir.join("members.json"))?;
+    let mut outputs = Outputs::open(dir)?;
+    let mut reference =
+        (p.binary() && selection["mode"] == "reference").then(scoring::Reference::default);
+    let members = Members::new(p, b, participants.clone(), &selection)?;
+    let mut subset = Vec::with_capacity(participants.len());
     let first = &sources[*participants.first().ok_or("SDMFLOW_NO_EFFECTIVE_MEMBER")?].dir;
     let common = participants.iter().all(|&i| sources[i].dir == *first);
     let mut k = 2usize;
@@ -180,6 +206,19 @@ pub(super) fn write(
                 "validation"
             };
             line(&mut out, part, &r[1], &r[0], y, v)?;
+            subset.clear();
+            subset.extend(participants.iter().map(|&i| preds[i]));
+            outputs.write(
+                p,
+                &members,
+                &subset,
+                (part, &r[1], &r[0]),
+                (Some(y), v),
+                None,
+            )?;
+            if let Some(scores) = &mut reference {
+                scores.append(part, y, members.reference(p, &subset, false))?;
+            }
         }
         roles.finish()?;
     }
@@ -208,6 +247,19 @@ pub(super) fn write(
             }
             ext.add(y, v);
             line(&mut out, "evaluation", &source, &id, y, v)?;
+            subset.clear();
+            subset.extend(participants.iter().map(|&i| values[i]));
+            outputs.write(
+                p,
+                &members,
+                &subset,
+                ("evaluation", &source, &id),
+                (Some(y), v),
+                None,
+            )?;
+            if let Some(scores) = &mut reference {
+                scores.append("evaluation", y, members.reference(p, &subset, true))?;
+            }
         }
         for r in readers.iter_mut().skip(1) {
             if r.next(progress)?.is_some() {
@@ -226,18 +278,39 @@ pub(super) fn write(
     };
     let variables = b.variables.len();
     let custom = p.selection_metric.as_deref() == Some("user");
+    let resolved = selection["dataset_decision"]["resolved"]
+        .as_str()
+        .unwrap_or(&p.selection_dataset);
     let mut report = json!({
         "method":p.ensemble,"cutoff":p.binary().then_some(p.cutoff),
         "scored_output":if p.factor(){"mode"}else{"ensemble"},
         "calibration":cal.stats(p,k,variables,empty)?,
         "validation":val.stats(p,k,variables,empty)?,
         "evaluation":ext.stats(p,k,variables,"no_evaluation_data")?,
-        "evaluation_used_for_selection":!custom&&p.selection_dataset=="evaluation",
-        "validation_used_for_selection":!custom&&(p.selection_dataset=="validation"||p.selection_dataset=="auto"&&sources.iter().any(|s|s.fold>0)),
+        "selection_dataset":resolved,"dataset_decision":selection["dataset_decision"],
+        "evaluation_used_for_selection":!custom&&resolved=="evaluation",
+        "validation_used_for_selection":!custom&&(resolved=="validation"||resolved=="auto"&&sources.iter().any(|s|s.fold>0)),
         "custom_selection":p.selection_metric.as_deref()==Some("user"),
         "same_training_set":common,"effective_members":participants.len()
     });
-    let selection = archive::json_file(&dir.join("members.json"))?;
+    if let Some(mut data) = pooled::write(
+        dir,
+        p,
+        b,
+        sources,
+        &participants,
+        &selection,
+        (progress, &mut outputs, budget),
+    )? {
+        data["validation_used_for_selection"] = report["validation_used_for_selection"].clone();
+        data["custom_selection"] = report["custom_selection"].clone();
+        report["pooled_oof_used_for_selection"] = report["validation_used_for_selection"].clone();
+        report["pooled_oof"] = data;
+    }
+    report["ensemble_outputs"] = outputs.finish(p)?;
+    if let Some(scores) = reference {
+        report["reference_scores"] = scores.write(dir, &p.ensemble, progress)?;
+    }
     if let Some(info) =
         group_diagnostics::write(dir, p, b, sources, &participants, &selection, progress)?
     {
@@ -249,6 +322,15 @@ pub(super) fn write(
     )?;
     let mut html = start("所选集成组");
     let _=write!(html,"<p>{} · {} · {} 个成员</p></header><section><h2>评分口径</h2><p>只统计全体成员共同的训练行、共同的留出行，以及逐行核验的外部数据。训练评分仅反映拟合情况。参与筛选的验证或外部评分只能作描述。自定义分数的独立性需自行核实。</p>",figures::esc(&p.ensemble),figures::esc(selection["group"].as_str().unwrap_or("")),b.names.len());
+    if p.selection_dataset == "biomod" && !custom {
+        let label = if resolved == "validation" {
+            "验证集"
+        } else {
+            "校准集"
+        };
+        write!(html,"<p>biomod2 目录统一规则。在选择成员前，完整目录共 {} 个模型，其中 {} 个有验证得分，本组统一按{}筛选，不逐成员回退。</p>",
+            selection["dataset_decision"]["catalog_members"],selection["dataset_decision"]["members_with_validation"],label)?;
+    }
     if custom {
         html.push_str("<p>使用用户自定义分数，分数来源及独立性未知。</p>");
     }
@@ -267,6 +349,35 @@ pub(super) fn write(
         figures::esc(selection["mode"].as_str().unwrap_or("默认"))
     );
     html.push_str("<a href=\"group_predictions.csv\">逐条预测</a>　<a href=\"metrics.json\">评分明细</a>　<a href=\"members.json\">筛选明细</a></section>");
+    html.push_str(r#"<p><a href="ensemble_outputs.csv">集合方法逐行对照</a>。EMcv 以百分比表示，cv_ratio 为比例。EMci 使用成员数加一的自由度，二元上下界限制在 0 到 1。单成员离散度及零均值变异系数留空。参考加权与投票均独立标记，分类评分用众数。</p>"#);
+    if p.ensemble == "EMwmean" && selection["weight_decay_direction"] == "lower_rank_first" {
+        html.push_str("<p>衰减比小于 1，评分较低的正权成员获得较大权重；并列成员平分所占名次的权重。请复核成员排序。</p>");
+    }
+    if selection["reference_weight_status"] == "unavailable_after_rounding" {
+        html.push_str("<p>参考权重经三位舍入后无法归一化，参考加权结果留空。正式层仍采用全精度归一化权重。</p>");
+    }
+    if let Some(scores) = report.get("reference_scores") {
+        html.push_str(r#"<p><a href="reference_scores.csv">参考口径评分</a>。成员和集合预测在千分位尺度计算，仅用共同训练行标定阈值。无训练交集时保留原因，未用合并留出或外评补齐。</p>"#);
+        if let Some(why) = scores["reason"].as_str() {
+            write!(html, "<p>{}</p>", figures::esc(why))?;
+        }
+    }
+    if let Some(oof) = report.get("pooled_oof") {
+        html.push_str("<section><h2>合并留出诊断</h2>");
+        if oof["status"] == "complete" {
+            write!(
+                html,
+                r#"<p>按源行与像元合并，{} / {} 条记录至少有一名留出成员。按参与成员分为 {} 组。全量模型和没有留出该样本的成员不参与。成员筛选可能已使用验证得分，此统计不作独立外评。</p><p><a href="pooled_oof.csv">逐样本结果</a>　<a href="pooled_oof_members.csv">各组成员与实际系数</a></p>"#,
+                oof["n"], oof["unique_samples"], oof["cohorts"]
+            )?;
+            if oof["importance_status"] == "complete" {
+                html.push_str(r#"<p><a href="pooled_oof_importance.csv">合并留出置换重要性</a>。只在留出成员集合完全相同的记录内交换变量值。</p>"#);
+            }
+        } else {
+            write!(html, "<p>未计算合并留出。{}</p>", valtext(&oof["reason"]))?;
+        }
+        html.push_str("</section>");
+    }
     for (field, title) in [
         ("calibration", "共同训练"),
         ("validation", "共同留出"),
@@ -410,7 +521,10 @@ pub(super) fn index(dir: &Path, groups: &[Value]) -> Result<()> {
         let data = &g["scores"];
         let mut display = None;
         let mut cells = Vec::new();
-        for partition in ["calibration", "validation", "evaluation"] {
+        for partition in ["calibration", "validation", "evaluation", "pooled_oof"] {
+            if partition == "pooled_oof" && !data[partition].is_object() {
+                continue;
+            }
             let part = &data[partition];
             let n = part["n"].as_u64().unwrap_or(0);
             let used = if data["custom_selection"] == true {
@@ -473,7 +587,7 @@ pub(super) fn index(dir: &Path, groups: &[Value]) -> Result<()> {
                     reason,
                 ))?;
             }
-            if partition != "calibration" {
+            if matches!(partition, "validation" | "evaluation") {
                 cells.push(cell);
             }
         }

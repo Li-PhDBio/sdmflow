@@ -171,7 +171,18 @@ fn make_summary(root: &Path, kind: Kind) -> Result<Value> {
         .and_then(|x| x.last())
         .and_then(|j| j["presences"].as_u64())
         .or_else(|| audit["n_presences"].as_u64());
-    let members = members(root, kind, &mut issues);
+    let enmeval = optional(root, "enmeval.json")?;
+    let members = if kind == Kind::Enmeval {
+        enmeval["candidates"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| m["status"] != "failed")
+            .filter_map(|m| m["id"].as_u64().map(|id| format!("ENM{id:03}")))
+            .collect()
+    } else {
+        members(root, kind, &mut issues)
+    };
     let files = index(root)?
         .into_iter()
         .map(|(path, size)| json!({"path":path,"size":size}))
@@ -191,7 +202,7 @@ fn make_summary(root: &Path, kind: Kind) -> Result<Value> {
     Ok(json!({
         "validation_ready":check.map(|x|x.validation_ready),"issues":issues,
         "products":products,"records":n,"presences":pos,"members":members,"files":files,"layers":layers,
-        "metrics":optional(root,"metrics.json")?,"thresholds":optional(root,"projection/thresholds.json")?,
+        "biomod":optional(root,"biomod.json")?,"enmeval":enmeval,"metrics":optional(root,"metrics.json")?,"thresholds":optional(root,"projection/thresholds.json")?,
         "warnings":warnings(root)?,"aoa":optional(root,"aoa.json")?,
         "cv_design":optional(root,"cv_design.json")?,"validation":validation,
         "training_sha256":training,"calibration_sha256":calibration,"comparison_sha256":identity,
@@ -237,6 +248,7 @@ mod tests {
             token: [1; 32],
             uploads: Arc::new(Semaphore::new(2)),
             readers: Arc::new(Semaphore::new(2)),
+            compute: Arc::new(Semaphore::new(3)),
             views: Default::default(),
         };
         let mut cfg = crate::inputs::sample(State(app.clone())).await.unwrap().0["project"].clone();

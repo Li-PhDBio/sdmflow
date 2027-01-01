@@ -30,6 +30,7 @@ export function workflow(s) {
       'SDMtune 式折内搜索与 ENMeval 式 MAXNET 多指标优选。候选评分不代替独立验证。',
       [page('models','设置网格'),html`<button class="link" id="candidate-open" data-act="candidates"
         data-id="${editor.shortlist?.run_id || candidateRun?.id || ''}">管理候选</button>`]],
+    ['ENMeval 独立评估',status('enmeval'),'与当前工程共用数据，独立配置空间分区、候选比较和零模型检验。此项可选。',[page('enmeval','设置 ENMeval'),outputs('enmeval')]],
     ['训练与制图',status(mapKey),'核对单模型与集合规则，投影到不同情景，查看地图、面积与变化。',
       [action('workflow-train','配置训练'),page('projection','编辑投影'),outputs(mapKey)]]
   ];

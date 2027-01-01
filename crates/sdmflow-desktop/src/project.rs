@@ -13,7 +13,9 @@ pub use applicability::AoaOptions;
 pub use climate::ClimateGroup;
 mod archive;
 mod background;
+pub mod biomod;
 mod blends;
+pub mod enmeval;
 mod ensemble_review;
 mod execution;
 mod figures;
@@ -34,7 +36,7 @@ mod screening;
 mod thinning;
 pub use environment::Axis as EnvironmentalBin;
 mod training;
-pub use portable::{export_portable, recover_portable};
+pub use portable::{export_portable, input_paths, recover_portable};
 pub use prepare::{prepare, Preparation};
 pub use training::{evaluate_folds, FoldEvaluation, Search};
 mod spatial_cv;
@@ -154,6 +156,18 @@ fn scene_map<'de, D: serde::Deserializer<'de>>(
 pub struct Project {
     pub observations: PathBuf,
     pub evaluation: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enmeval: Option<enmeval::Options>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub biomod: Option<biomod::Options>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ensemble_na_rm: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub projection_on_0_1000: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub projection_digits: Option<u8>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub na_rm: bool,
     pub em_by: String,
     pub member_source: String,
     pub selection_metric: Option<String>,
@@ -256,6 +270,12 @@ pub struct Project {
     pub thin_km: f64,
     pub deduplicate: bool,
     pub importance_reps: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub importance_variables: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub curve_variables: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub diagnostic_models: Vec<String>,
     pub pa_repetitions: usize,
     pub cv_repetitions: usize,
     pub pa_seed: Option<u64>,
@@ -272,6 +292,12 @@ impl Default for Project {
         Self {
             observations: PathBuf::new(),
             evaluation: None,
+            enmeval: None,
+            biomod: None,
+            ensemble_na_rm: false,
+            projection_on_0_1000: false,
+            projection_digits: None,
+            na_rm: false,
             em_by: "PA+run".into(),
             member_source: "full".into(),
             selection_metric: None,
@@ -351,6 +377,9 @@ impl Default for Project {
             thin_km: 0.,
             deduplicate: false,
             importance_reps: 1,
+            importance_variables: vec![],
+            curve_variables: vec![],
+            diagnostic_models: vec![],
             pa_repetitions: 1,
             cv_repetitions: 1,
             pa_seed: None,
@@ -518,6 +547,16 @@ impl Project {
                 q.parameters.ordinal_method = "link".into();
             }
         }
+        if algo != "MAXENT" {
+            q.parameters.maxent_tuning = None;
+        }
+        if algo != "GLM" {
+            q.parameters.glm_tuning = None
+        } else if q.parameters.glm_tuning.is_some() {
+            q.ridge = 0.;
+            q.formula = self.formula.clone();
+            q.interactions = self.interactions;
+        }
         q
     }
     fn postfit(
@@ -623,16 +662,7 @@ impl Project {
             portable::check(base, &mut p)?;
             portable::nested(base, &mut p)?;
         }
-        for path in std::iter::once(&mut p.observations)
-            .chain(p.layers.iter_mut())
-            .chain(p.priority_masks.iter_mut())
-            .chain(p.bias_layer.iter_mut())
-            .chain(p.mask.iter_mut())
-            .chain(p.template.iter_mut())
-            .chain(p.evaluation.iter_mut())
-            .chain(p.scenarios.values_mut().flatten())
-            .chain(p.prediction_stacks.values_mut().flatten())
-        {
+        for path in input_paths(&mut p) {
             if path.is_relative() {
                 *path = base.join(&*path)
             }
@@ -642,6 +672,76 @@ impl Project {
     }
     fn validate(&self) -> Result<()> {
         self.validate_for(false)
+    }
+    fn check_maxent_tuning(&self, preparing: bool) -> Result<()> {
+        let Some(inner) = &self.parameters.maxent_tuning else {
+            return Ok(());
+        };
+        if !self.models.iter().any(|m| m == "MAXENT") || !self.binary() {
+            return Err(
+                "SDMFLOW_MAXENT_INNER_REQUIRED: 折内调参需要二元或仅发生点响应并选中 MAXENT".into(),
+            );
+        }
+        if self.tune || self.search.contains_key("MAXENT") || self.grid.contains_key("MAXENT") {
+            return Err("SDMFLOW_MAXENT_INNER_CONFLICT: 不可与通用调参或 MAXENT 网格叠加".into());
+        }
+        if self.weights != "uniform" || self.prevalence.is_some() || self.screen.is_some() {
+            return Err("SDMFLOW_MAXENT_INNER_WEIGHTS: 折内 MAXENT 使用等权固定变量，不能叠加流行率或自动筛选".into());
+        }
+        if self.bias_layer.is_some() && inner.metric_eval == "AICc" {
+            return Err("SDMFLOW_MAXENT_INNER_AICC: 调查强度加权抽样不能作为等权背景似然域".into());
+        }
+        if inner.partitions.starts_with("checkerboard") && self.layers.is_empty() {
+            return Err("SDMFLOW_MAXENT_INNER_GRID: 棋盘分区需要实际环境栅格".into());
+        }
+        if let Some(name) = &inner.group_column {
+            let col = name.to_ascii_lowercase();
+            let reserved = matches!(
+                col.as_str(),
+                "species"
+                    | "scientificname"
+                    | "物种"
+                    | "response"
+                    | "presence"
+                    | "pa"
+                    | "presence_absence"
+                    | "occurrencestatus"
+                    | "出现"
+                    | "有无"
+                    | "weight"
+                    | "权重"
+                    | "fold"
+                    | "折号"
+                    | "lon"
+                    | "lat"
+                    | "longitude"
+                    | "latitude"
+                    | "经度"
+                    | "纬度"
+                    | "decimallongitude"
+                    | "decimallatitude"
+            ) || col.starts_with("_pa")
+                || col.starts_with("_alldata_run")
+                || ["fold", "pa"].iter().any(|v| {
+                    col.strip_prefix(v)
+                        .is_some_and(|n| n.parse::<usize>().is_ok())
+                });
+            if reserved
+                || self
+                    .table_columns
+                    .iter()
+                    .chain(&self.calibration_column)
+                    .any(|c| c.eq_ignore_ascii_case(name))
+            {
+                return Err("SDMFLOW_MAXENT_INNER_GROUP: 使用独立的内层验证组号列，不能复用响应、预测量或外折掩码".into());
+            }
+        }
+        if !preparing && !crate::maxent_runner::installed() {
+            return Err(
+                "SDMFLOW_MAXENT_INNER_JAVA: 最终重拟合需要带 Maxent 3.4.4 的完整版镜像".into(),
+            );
+        }
+        Ok(())
     }
     fn validate_for(&self, preparing: bool) -> Result<()> {
         if !(1..=execution::MAX_WORKERS).contains(&self.workers) {
@@ -666,6 +766,18 @@ impl Project {
         applicability::validate(self)?;
         climate::validate(self)?;
         self.parameters.validate()?;
+        self.check_maxent_tuning(preparing)?;
+        if let Some(rule) = &self.parameters.glm_tuning {
+            if !self.models.iter().any(|m| m == "GLM") {
+                return Err("SDMFLOW_GLM_REQUIRED: 公式或逐步筛选需要选中 GLM".into());
+            }
+            if self.tune || self.search.contains_key("GLM") || self.grid.contains_key("GLM") {
+                return Err(
+                    "SDMFLOW_GLM_TUNING_CONFLICT: GLM 公式筛选与通用参数搜索不能同时使用".into(),
+                );
+            }
+            rule.validate_for(&self.response, &self.formula)?;
+        }
         if self.dnn_recipe == "cito_matched"
             && self.models.iter().any(|v| v == "DNN")
             && !self.binary()
@@ -769,9 +881,9 @@ impl Project {
         if !matches!(self.member_source.as_str(), "full" | "folds" | "both")
             || !matches!(
                 self.selection_dataset.as_str(),
-                "auto" | "calibration" | "validation" | "evaluation"
+                "auto" | "biomod" | "calibration" | "validation" | "evaluation"
             )
-            || self.weight_decay.is_some_and(|v| !v.is_finite() || v < 1.)
+            || self.weight_decay.is_some_and(|v| !v.is_finite() || v <= 0.)
             || self.score_threshold.is_some_and(|v| !v.is_finite())
             || self.selection_dataset == "evaluation" && self.evaluation.is_none()
             || self.user_scores.values().any(|v| !v.is_finite())
@@ -1111,7 +1223,11 @@ fn input(
         return Err("当前计算需要完整的经纬度列".into());
     }
     let predictors = table::columns(&p.table_columns, &headers)?;
-    let sp = column(&["species", "scientificname", "物种"])?.ok_or("缺少 species")?;
+    let sp = column(&["species", "scientificname", "物种"])?;
+    let taxon = enmeval::input_options(p).and_then(|o| o.taxon.as_deref());
+    if sp.is_none() && taxon.is_none() {
+        return Err("SDMFLOW_SPECIES_MISSING: 缺少 species".into());
+    }
     let resp = column(&[
         "response",
         "presence",
@@ -1146,6 +1262,8 @@ fn input(
     let mut seen = BTreeMap::<u32, Record>::new();
     let mut sites = std::collections::HashMap::new();
     let mut species = String::new();
+    let enm = enmeval::input_options(p);
+    let mut occurrences = HashSet::new();
     for (idx, r) in table.records().enumerate() {
         if idx % 512 == 0 {
             progress.check()?;
@@ -1155,11 +1273,18 @@ fn input(
         if idx >= 150000 {
             return Err("记录过多，单次最多 150000 行".into());
         }
-        if r[sp].is_empty() || !species.is_empty() && species != r[sp] {
-            return Err(format!("第 {line} 行物种名缺失或不一致").into());
+        let label = sp
+            .map(|i| &r[i])
+            .or(taxon)
+            .ok_or("SDMFLOW_SPECIES_MISSING")?;
+        if label.is_empty()
+            || !species.is_empty() && species != label
+            || taxon.is_some_and(|v| v != label)
+        {
+            return Err(format!("SDMFLOW_SPECIES_MISMATCH: 第 {line} 行物种名缺失或不一致").into());
         }
         if species.is_empty() {
-            species = r[sp].to_string()
+            species = label.into()
         }
         let y = if !p.binary() {
             let v = r[resp.ok_or("缺少 response 列")?].parse::<f64>()?;
@@ -1182,6 +1307,12 @@ fn input(
                     if (grid.is_none() || p.reference_sampling) && p.response == "presence" =>
                 {
                     0.
+                }
+                None | Some("na" | "") if p.cv == "enm_background" => 0.,
+                None if p.cv == "enm_testing"
+                    || enm.is_some_and(|o| o.background_file.is_some()) =>
+                {
+                    1.
                 }
                 None if p.response == "presence" && pa.is_none() => 1.,
                 Some("true" | "1" | "1.0" | "present" | "presence" | "有" | "出现") => 1.,
@@ -1207,11 +1338,17 @@ fn input(
             match r[j].to_ascii_lowercase().as_str() {
                 "true" | "1" => 0,
                 "false" | "0" => 1,
+                "na" | "" => spatial_cv::MASKED,
                 _ => {
-                    return Err(format!("第 {line} 行需要 TRUE、FALSE、1 或 0 作为训练掩码").into())
+                    return Err(
+                        format!("第 {line} 行需要 TRUE、FALSE、1、0 或 NA 作为训练掩码").into(),
+                    )
                 }
             }
-        } else if p.cv == "user" {
+        } else if p.cv == "user"
+            || (matches!(p.cv.as_str(), "enm" | "enm_background" | "enm_testing")
+                && enm.is_some_and(|o| o.partitions == "user"))
+        {
             r[fold.ok_or("缺少 fold 列")?].parse::<usize>()?
         } else {
             0
@@ -1251,8 +1388,20 @@ fn input(
         } else {
             idx as u32
         };
-        let x = table::read(&r, &predictors)?;
-        if p.deduplicate && grid.is_none() && lon.is_finite() && lat.is_finite() {
+        let Some(x) = table::complete(&r, &predictors, enm.map_or(p.na_rm, |o| o.na_rm))? else {
+            dropped.push((line, "missing_environment"));
+            continue;
+        };
+        // A background row can share a cell with an occurrence; it is not an absence.
+        if grid.is_some()
+            && y == 1.
+            && enm.is_some_and(|o| o.remove_duplicates)
+            && !occurrences.insert(id)
+        {
+            dropped.push((line, "duplicate"));
+            continue;
+        }
+        if enm.is_none() && p.deduplicate && grid.is_none() && lon.is_finite() && lat.is_finite() {
             let bits = |v: f64| if v == 0. { 0 } else { v.to_bits() };
             let key = (bits(if lon == 180. { -180. } else { lon }), bits(lat));
             if let Some(&first) = sites.get(&key) {
@@ -1265,7 +1414,8 @@ fn input(
             }
             sites.insert(key, id);
         }
-        if let Some(old) = seen.get(&id) {
+        let key = if enm.is_some() { idx as u32 } else { id };
+        if let Some(old) = seen.get(&key) {
             if !p.deduplicate || old.y != y || old.fold != fold || old.weight != weight {
                 return Err(format!("第 {line} 行与已有记录同像元或标签冲突").into());
             }
@@ -1273,7 +1423,7 @@ fn input(
             continue;
         }
         seen.insert(
-            id,
+            key,
             Record {
                 id,
                 source: Some(line),
@@ -1301,7 +1451,11 @@ fn sample(
 ) -> Result<Vec<Record>> {
     let g = &data.grid;
     let mut input = input(p, Some(g), progress, dropped)?;
-    if input.keys().any(|id| reserved.contains(id)) {
+    let enm = enmeval::input_options(p);
+    if input
+        .values()
+        .any(|r| (enm.is_none() || r.y == 1.) && reserved.contains(&r.id))
+    {
         return Err("SDMFLOW_EVALUATION_OVERLAP: 训练与独立评估存在相同像元".into());
     }
     let mut mask = if let Some(path) = &p.mask {
@@ -1311,7 +1465,8 @@ fn sample(
     } else {
         None
     };
-    for (i, r) in input.values_mut().enumerate() {
+    let mut omitted = HashSet::new();
+    for (i, (key, r)) in input.iter_mut().enumerate() {
         if i % 256 == 0 {
             progress.check()?;
         }
@@ -1324,11 +1479,17 @@ fn sample(
         for layer in &mut data.layers {
             let v = layer.row(row)?[col];
             if !v.is_finite() {
+                if enm.map_or(p.na_rm, |o| o.na_rm) {
+                    dropped.push((r.source.unwrap_or(0), "missing_environment"));
+                    omitted.insert(*key);
+                    break;
+                }
                 return Err(format!("第 {} 行位于 NoData 像元", r.source.unwrap_or(0)).into());
             }
             r.x.push(v);
         }
     }
+    input.retain(|key, _| !omitted.contains(key));
     let mut rows = thinning::filter(input.values().cloned(), p.thin_km, dropped, progress)?;
     *env_audit = environment::raster(
         p,
@@ -1340,10 +1501,27 @@ fn sample(
         dropped,
         progress,
     )?;
+    if enmeval::automatic::use_memory(p, g) {
+        enmeval::automatic::draw(p, data, mask, &mut rows, progress)?;
+        return Ok(rows);
+    }
     if p.response == "presence" && p.pseudo_absence != "user" {
+        // ENMeval draws background independently of the withheld occurrences.
+        // A presence is not a negative observation; it can also be sampled as background.
+        let no_reserved = HashSet::new();
+        let reserved = if enm.is_some() {
+            &no_reserved
+        } else {
+            reserved
+        };
+        let occupied = if enm.is_some() && p.pseudo_absence == "random" {
+            HashSet::new()
+        } else {
+            input.values().map(|r| r.id).collect::<HashSet<_>>()
+        };
         if p.bias_layer.is_some() {
-            let unavailable = input
-                .keys()
+            let unavailable = occupied
+                .iter()
                 .copied()
                 .chain(reserved.iter().copied())
                 .collect();
@@ -1361,8 +1539,8 @@ fn sample(
                 }
                 return background::points(p, &data.names, rows, progress);
             }
-            let unavailable = input
-                .keys()
+            let unavailable = occupied
+                .iter()
                 .copied()
                 .chain(reserved.iter().copied())
                 .collect();
@@ -1384,7 +1562,7 @@ fn sample(
             if id % g.width == 0 {
                 progress.check()?;
             }
-            if reserved.contains(&id) || input.contains_key(&id) || x.iter().any(|v| !v.is_finite())
+            if reserved.contains(&id) || occupied.contains(&id) || x.iter().any(|v| !v.is_finite())
             {
                 return Ok(());
             }
@@ -1820,7 +1998,22 @@ fn render_grid(
     if from_stack {
         products.retain(|v| v != "clamping");
     }
-    let mem = g.width as u64 * g.height as u64 * products.len() as u64 * 4;
+    let mut available = if from_stack && p.ensemble_na_rm {
+        projection::available::headers(p, &mut products);
+        Some(projection::available::Plan::new(p, model)?)
+    } else {
+        None
+    };
+    let scaled = if p.projection_on_0_1000 {
+        2
+    } else if p.projection_digits.is_some() {
+        4
+    } else {
+        0
+    };
+    let mem = g.width as u64
+        * g.height as u64
+        * (products.len() as u64 * 4 + scaled * (model.names.len() as u64 + 1));
     if mem > 128 * 1024u64.pow(3) {
         return Err("输出估算超过 128 GiB，请缩小研究区".into());
     }
@@ -1891,7 +2084,11 @@ fn render_grid(
         } else {
             true
         };
-        if keep && (from_stack || x.iter().all(|v| v.is_finite())) {
+        let mut preview = None;
+        if let Some(plan) = available.as_mut().filter(|_| keep) {
+            preview = plan.grid(x, col, &mut rows, &mut valid_members)?;
+            valid += u64::from(preview.is_some());
+        } else if keep && (from_stack || x.iter().all(|v| v.is_finite())) {
             let complete = !from_stack || model.selected.iter().all(|&i| x[i].is_finite());
             let weights = model.reference.as_ref().unwrap_or(&model.weights);
             let weighted = complete
@@ -2092,18 +2289,23 @@ fn render_grid(
                 }
                 rows[i][col] = s as f32
             }
-            if active && y % stride == 0 && col % stride as usize == 0 {
-                let probability = if p.binary() {
-                    probability
-                } else if p.factor() {
-                    (probability + 1.) / (probability + 2.)
-                } else {
-                    probability.max(0.) / (1. + probability.max(0.))
-                };
-                let tone = |a: f64, b: f64| (a + probability * (b - a)).round() as u32;
-                colors[(y / stride) as usize * width + col / stride as usize] =
-                    tone(247., 6.) << 16 | tone(239., 102.) << 8 | tone(197., 94.);
+            if active {
+                preview = Some(probability);
             }
+        }
+        if let Some(probability) =
+            preview.filter(|_| y.is_multiple_of(stride) && col.is_multiple_of(stride as usize))
+        {
+            let probability = if p.binary() {
+                probability
+            } else if p.factor() {
+                (probability + 1.) / (probability + 2.)
+            } else {
+                probability.max(0.) / (1. + probability.max(0.))
+            };
+            let tone = |a: f64, b: f64| (a + probability * (b - a)).round() as u32;
+            colors[(y / stride) as usize * width + col / stride as usize] =
+                tone(247., 6.) << 16 | tone(239., 102.) << 8 | tone(197., 94.);
         }
         if col + 1 == g.width as usize {
             for (img, row) in imgs.iter_mut().zip(rows.iter_mut()) {
@@ -2131,7 +2333,7 @@ fn render_grid(
         out.join("layers.json"),
         serde_json::to_vec_pretty(
             &json!({"outputs":products,"valid_pixels":valid,"input_layers":paths,"physical_transforms":stack.layers.iter().map(|l|json!({"scale":l.transform.scale,"offset":l.transform.offset})).collect::<Vec<_>>(),"extent":[g.x,g.y-g.height as f64*g.dy,g.x+g.width as f64*g.dx,g.y],"grid_template":p.template,"output_epsg":4326,"input_epsg":stack.layers.iter().map(|l|l.projection.as_ref().map_or(4326,|c|c.epsg)).collect::<Vec<_>>(),
-        "prediction_stack":from_stack,"member_valid_pixels":from_stack.then_some(valid_members),"range_comparison":if compare&&change.loss+change.stable_pres+change.stable_abs+change.gain==0{"no_common_cells"}else if compare{"aligned"}else if now.is_some(){"different_grid"}else{"baseline"}}),
+        "prediction_stack":from_stack,"stack_policy":available.as_ref().map(|_|projection::available::policy(p,model,true)),"member_valid_pixels":from_stack.then_some(valid_members),"range_comparison":if compare&&change.loss+change.stable_pres+change.stable_abs+change.gain==0{"no_common_cells"}else if compare{"aligned"}else if now.is_some(){"different_grid"}else{"baseline"}}),
         )?,
     )?;
     Ok(Preview {
@@ -2177,8 +2379,42 @@ struct PreparedData {
     dropped: Vec<(usize, &'static str)>,
     k: usize,
     protected: Vec<u32>,
+    excluded_tests: Vec<(usize, &'static str)>,
 }
-fn collect_samples(p: &Project, progress: &Progress) -> Result<PreparedData> {
+
+fn export_exclusions(
+    root: &Path,
+    train: &[(usize, &'static str)],
+    test: &[(usize, &'static str)],
+) -> Result<()> {
+    if !train
+        .iter()
+        .chain(test)
+        .any(|e| e.1 == "missing_environment")
+    {
+        return Ok(());
+    }
+    let mut out = csv::Writer::from_path(root.join("excluded_environment.csv"))?;
+    out.write_record(["dataset", "source_row", "reason"])?;
+    for (role, entries) in [("calibration", train), ("evaluation", test)] {
+        for (line, reason) in entries.iter().filter(|e| e.1 == "missing_environment") {
+            out.serialize((role, line, reason))?
+        }
+    }
+    out.flush()?;
+    Ok(())
+}
+struct Samples {
+    env_audit: environment::Audit,
+    rows: Vec<Record>,
+    external: Vec<Record>,
+    names: Vec<String>,
+    width: Option<u32>,
+    dropped: Vec<(usize, &'static str)>,
+    excluded_tests: Vec<(usize, &'static str)>,
+}
+
+fn read_samples(p: &Project, progress: &Progress) -> Result<Samples> {
     progress.step("提取环境变量与采样")?;
     let mut data = if p.layers.is_empty() {
         None
@@ -2187,6 +2423,7 @@ fn collect_samples(p: &Project, progress: &Progress) -> Result<PreparedData> {
     };
     let mut dropped = Vec::new();
     let mut env_audit = environment::Audit::default();
+    let mut excluded_tests = Vec::new();
     let external = if let Some(path) = &p.evaluation {
         let mut ev = p.clone();
         ev.observations = path.clone();
@@ -2201,23 +2438,31 @@ fn collect_samples(p: &Project, progress: &Progress) -> Result<PreparedData> {
         ev.env_keep = "first".into();
         ev.env_seed = None;
         ev.deduplicate = false;
-        ev.cv = "kfold".into();
+        ev.cv = if enmeval::input_options(p).is_some() {
+            "enm_testing"
+        } else {
+            "kfold"
+        }
+        .into();
         ev.weights = "uniform".into();
         if let Some(d) = data.as_mut() {
             sample(
                 &ev,
                 d,
-                &mut vec![],
+                &mut excluded_tests,
                 progress,
                 &HashSet::new(),
                 &mut Default::default(),
             )?
         } else {
-            table::observations(&ev, &mut vec![], progress, &mut Default::default())?
+            table::observations(&ev, &mut excluded_tests, progress, &mut Default::default())?
         }
     } else {
         Vec::new()
     };
+    if p.evaluation.is_some() && external.is_empty() {
+        return Err("SDMFLOW_EMPTY_EVALUATION: 独立评估表没有有效记录".into());
+    }
     let occupied = external.iter().map(|r| r.id).collect::<HashSet<_>>();
     let mut rows = if let Some(d) = data.as_mut() {
         sample(p, d, &mut dropped, progress, &occupied, &mut env_audit)?
@@ -2239,12 +2484,17 @@ fn collect_samples(p: &Project, progress: &Progress) -> Result<PreparedData> {
                 }
             };
             let candidates = external.iter().map(key).collect::<HashSet<_>>();
-            if rows.iter().any(|r| candidates.contains(&key(r))) {
+            if rows.iter().any(|r| {
+                (enmeval::input_options(p).is_none() || r.y == 1.) && candidates.contains(&key(r))
+            }) {
                 return Err("SDMFLOW_EVALUATION_OVERLAP".into());
             }
         }
         rows
     };
+    if rows.is_empty() {
+        return Err("SDMFLOW_EMPTY_INPUT: 没有可用环境记录".into());
+    }
     if p.reference_sampling
         && p.response == "presence"
         && p.background_sizes
@@ -2264,12 +2514,32 @@ fn collect_samples(p: &Project, progress: &Progress) -> Result<PreparedData> {
             })
         });
     }
-    let names = data.as_ref().map_or(&p.table_columns, |d| &d.names);
-    let (k, mut design) = spatial_cv::split(p, names, &mut rows)?;
+    let width = data.as_ref().map(|d| d.grid.width);
+    let names = data.map_or_else(|| p.table_columns.clone(), |d| d.names);
+    diagnostics::check_variables(p, &names)?;
+    Ok(Samples {
+        env_audit,
+        rows,
+        external,
+        names,
+        width,
+        dropped,
+        excluded_tests,
+    })
+}
+fn collect_samples(p: &Project, progress: &Progress) -> Result<PreparedData> {
+    let Samples {
+        env_audit,
+        mut rows,
+        external,
+        names,
+        mut dropped,
+        excluded_tests,
+        ..
+    } = read_samples(p, progress)?;
+    let (k, mut design) = spatial_cv::split(p, &names, &mut rows)?;
     design.check_external(p, &external)?;
-    let names = names.clone();
     let mut protected = background::protect_levels(p, &names, &mut rows)?;
-    drop(data);
     design.exclude(p, &mut rows, &mut dropped, &mut protected, k, progress)?;
     let n_pres = if p.binary() {
         rows.iter().filter(|r| r.y == 1.).count()
@@ -2284,6 +2554,7 @@ fn collect_samples(p: &Project, progress: &Progress) -> Result<PreparedData> {
         names,
         n_pres,
         dropped,
+        excluded_tests,
         k,
         protected,
     })
@@ -2302,6 +2573,7 @@ fn run_one(p: &Project, out: &Path, cache_location: &Path, progress: &Progress) 
         names,
         n_pres,
         dropped,
+        excluded_tests,
         k,
         protected,
     } = collect_samples(p, progress)?;
@@ -2311,6 +2583,7 @@ fn run_one(p: &Project, out: &Path, cache_location: &Path, progress: &Progress) 
         .prefix(".partial-")
         .tempdir_in(out.parent().ok_or("SDMFLOW_OUTPUT_PATH")?)?;
     let stage = transaction.path().to_path_buf();
+    export_exclusions(&stage, &dropped, &excluded_tests)?;
     env_audit.write(&stage)?;
     screening::export(&stage, p, &names, &rows, k, true, &design)?;
     let support = applicability::fit(p, &names, &rows, progress)?;
@@ -2378,7 +2651,7 @@ fn run_one(p: &Project, out: &Path, cache_location: &Path, progress: &Progress) 
     fs::write(
         stage.join("audit.json"),
         serde_json::to_vec_pretty(
-            &json!({"summary_sha256":outputs,"execution":trained.execution,"species":species,"catalog_sha256":checksum(&stage.join("catalog.json"))?,"model_sha256":model_sha,"project_sha256":project_sha,"reused_folds":progress.reused.load(Ordering::Relaxed),"reused_full":progress.reused_full.load(Ordering::Relaxed),"input_sha256":hashes,"excluded":dropped,"n_observations":rows.len(),"n_presences":p.binary().then_some(n_pres),
+            &json!({"summary_sha256":outputs,"execution":trained.execution,"species":species,"catalog_sha256":checksum(&stage.join("catalog.json"))?,"model_sha256":model_sha,"project_sha256":project_sha,"reused_folds":progress.reused.load(Ordering::Relaxed),"reused_full":progress.reused_full.load(Ordering::Relaxed),"input_sha256":hashes,"excluded":dropped,"excluded_evaluation":excluded_tests,"n_observations":rows.len(),"n_presences":p.binary().then_some(n_pres),
         "n_negative":p.binary().then_some(rows.len()-n_pres),"training_only_for_levels":protected,"aggregation":p.aggregation,"reference_sampling":p.reference_sampling,"requested_background":if p.response=="presence"{Some(p.background)}else{None},"folds":k,"status":"complete"}),
         )?,
     )?;
@@ -2445,6 +2718,7 @@ fn fitting_files(p: &Project) -> impl Iterator<Item = &PathBuf> {
         .chain(p.mask.iter())
         .chain(p.template.iter())
         .chain(p.evaluation.iter())
+        .chain(p.enmeval.iter().filter_map(|o| o.background_file.as_ref()))
 }
 
 fn sources(p: &Project) -> Result<BTreeMap<PathBuf, String>> {
@@ -2472,6 +2746,11 @@ fn fit_identity(p: &Project, hashes: &BTreeMap<PathBuf, String>) -> Result<Vec<u
     model.odmap.clear();
     model.ensemble_rules.clear();
     model.group_diagnostics = None;
+    model.enmeval = None;
+    model.biomod = None;
+    model.ensemble_na_rm = false;
+    model.projection_on_0_1000 = false;
+    model.projection_digits = None;
     model.user_scores.clear();
     model.chosen_members.clear();
     model.curve_fixed.clear();
@@ -2482,6 +2761,9 @@ fn fit_identity(p: &Project, hashes: &BTreeMap<PathBuf, String>) -> Result<Vec<u
     model.climate_groups.clear();
     model.aoa_options = None;
     model.importance_reps = 0;
+    model.importance_variables.clear();
+    model.curve_variables.clear();
+    model.diagnostic_models.clear();
     let inputs = fitting_files(&model)
         .map(|path| hashes.get(path).ok_or("SDMFLOW_MISSING_FIT_INPUT"))
         .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -2574,7 +2856,7 @@ fn analysis(
         means.push(v);
     }
     if p.bivariate {
-        figures::surfaces(stage, model, &means, &levels, progress, p.surface_points)?
+        figures::surfaces(stage, model, &means, &levels, progress, p)?
     }
     for (idx, fit) in model.fits.iter().enumerate() {
         let name = &model.names[idx];
@@ -2595,7 +2877,13 @@ fn analysis(
                 "否"
             }
         ));
+        if !p.include_diagnostics(name) {
+            continue;
+        }
         for (j, var) in model.variables.iter().enumerate() {
+            if !p.include_curve(var) {
+                continue;
+            }
             progress.step(format!(
                 "{name} 变量分析  {} / {}",
                 j + 1,
@@ -2655,6 +2943,12 @@ fn replicate(p: &Project, pa: usize, cv: usize) -> Project {
                 .get(algo)
                 .is_none_or(|assigned| assigned.contains(&(pa + 1)))
         });
+        if !job.models.iter().any(|m| m == "GLM") {
+            job.parameters.glm_tuning = None
+        }
+        if !job.models.iter().any(|m| m == "MAXENT") {
+            job.parameters.maxent_tuning = None
+        }
         job.models_pa.clear();
         job.grid.retain(|algo, _| job.models.contains(algo));
         job.search.retain(|algo, _| job.models.contains(algo));
@@ -2881,7 +3175,12 @@ pub fn forecast(
         has_baseline.then_some(base.as_path()),
         progress,
     )?;
-    if !p.binary_metrics.is_empty() || !p.filter_metrics.is_empty() {
+    if audit["kind"] == "ensemble"
+        || !p.binary_metrics.is_empty()
+        || !p.filter_metrics.is_empty()
+        || p.projection_on_0_1000
+        || p.projection_digits.is_some()
+    {
         projection::finish_forecast(previous, &mut p, &model, &path, &sorted, progress)?;
     }
     if baseline_sha != baseline()?
@@ -2960,6 +3259,8 @@ pub fn reassemble(
     original.alpha = p.alpha;
     original.binary_metrics = p.binary_metrics.clone();
     original.filter_metrics = p.filter_metrics.clone();
+    original.projection_on_0_1000 = p.projection_on_0_1000;
+    original.projection_digits = p.projection_digits;
     original.range_pairs = p.range_pairs.clone();
     original.cutoff = p.cutoff;
     original.auto_threshold = p.auto_threshold;

@@ -1,6 +1,7 @@
 //! Training, parameter search and deterministic reduction of model results.
 use super::*;
 
+mod maxent_inner;
 mod search;
 mod tuning;
 mod validation;
@@ -110,6 +111,9 @@ impl Training<'_> {
     fn learn(&self, p: &Project, algo: &str, fold: usize) -> Result<archive::Fold> {
         // Candidate evidence needs all internal predictions and cannot be
         // reconstructed from the checkpoint that only stores the winning fit.
+        if let ("MAXENT", Some(rule)) = (algo, &p.parameters.maxent_tuning) {
+            return maxent_inner::choose(self, p, fold, rule);
+        }
         if let Some(rule) = p.search.get(algo).and_then(|s| s.selection.as_ref()) {
             return tuning::choice::choose(self, p, fold, rule);
         }
@@ -208,8 +212,15 @@ impl Training<'_> {
             &values,
             checkpoint.tuning.as_ref(),
         )?;
-        let importance =
-            statistics::permutation(p, &checkpoint.model, self.rows, &values, self.progress)?;
+        let importance = statistics::permutation(
+            p,
+            algo,
+            self.features,
+            &checkpoint.model,
+            self.rows,
+            &values,
+            self.progress,
+        )?;
         // Fold models live on disk; only retain their held-out predictions.
         let payload = if fold == 0 {
             Payload::Full(Box::new(checkpoint.model), values)
@@ -384,6 +395,9 @@ pub(super) fn build(
             algo.clone(),
             json!({"class_weights":details["class_weights"],"base_settings":settings::snapshot(p,algo),"effective_settings":details["effective_settings"],"dnn_training":details["dnn_training"],"forest":details["forest"],"gbm_selection":details["gbm_selection"],"scaling":details["scaling"],"tuning":tuning,"folds":validation,"out_of_fold":pooled,"calibration":calibration,"evaluation":details["evaluation"],"selection":details["selection"],"training_optima":details["training_optima"]}),
         );
+        if let Some(info) = details.get("glm_selection") {
+            report[algo]["glm_selection"] = info.clone();
+        }
         if let Some(info) = details.get("nnet") {
             report[algo]["nnet"] = info.clone();
         }

@@ -1,29 +1,30 @@
 use super::*;
 
 pub(super) fn check_input(p: &Project) -> Result<String> {
-    fn species(file: &Path) -> Result<String> {
+    fn species(file: &Path, fallback: Option<&str>) -> Result<String> {
         if file.metadata()?.len() > 64 * 1024 * 1024 {
             return Err("SDMFLOW_TABLE_SIZE".into());
         }
         let mut reader = csv::ReaderBuilder::new()
             .trim(csv::Trim::All)
             .from_path(file)?;
-        let col = reader
-            .headers()?
-            .iter()
-            .position(|name| {
-                matches!(
-                    name.to_ascii_lowercase().as_str(),
-                    "species" | "scientificname" | "物种"
-                )
-            })
-            .ok_or("SDMFLOW_SPECIES_MISSING")?;
+        let col = reader.headers()?.iter().position(|name| {
+            matches!(
+                name.to_ascii_lowercase().as_str(),
+                "species" | "scientificname" | "物种"
+            )
+        });
         let row = reader.records().next().ok_or("SDMFLOW_EMPTY_INPUT")??;
-        Ok(row[col].to_string())
+        let label = col
+            .map(|j| &row[j])
+            .or(fallback)
+            .ok_or("SDMFLOW_SPECIES_MISSING")?;
+        Ok(label.to_string())
     }
-    let training = species(&p.observations)?;
+    let taxon = enmeval::input_options(p).and_then(|o| o.taxon.as_deref());
+    let training = species(&p.observations, taxon)?;
     if let Some(file) = &p.evaluation {
-        if species(file)? != training {
+        if species(file, taxon)? != training {
             return Err("SDMFLOW_SPECIES_MISMATCH: 训练与验证表的物种不一致".into());
         }
     }

@@ -7,7 +7,40 @@ const AUTO: &[usize] = &[
     56, 57, 58, 61, 62, 63, 65, 66, 67, 68, 72, 73, 74, 75, 76, 78, 79, 80, 84,
 ];
 
+fn chosen(names: &[String], name: &str) -> bool {
+    names.is_empty() || names.iter().any(|x| x == name)
+}
+impl Project {
+    pub(super) fn include_diagnostics(&self, algo: &str) -> bool {
+        chosen(&self.diagnostic_models, algo)
+    }
+    pub(super) fn include_curve(&self, name: &str) -> bool {
+        chosen(&self.curve_variables, name)
+    }
+    pub(super) fn permute(&self, algo: &str, name: &str) -> bool {
+        self.include_diagnostics(algo) && chosen(&self.importance_variables, name)
+    }
+}
+fn check_list(list: &[String], allowed: &[String]) -> Result<()> {
+    let mut seen = HashSet::new();
+    if let Some(field) = list
+        .iter()
+        .find(|v| !allowed.contains(v) || !seen.insert(*v))
+    {
+        return Err(format!("SDMFLOW_DIAGNOSTIC_FIELD: 诊断项 {field} 重复或不存在").into());
+    }
+    Ok(())
+}
+pub(super) fn check_variables(p: &Project, names: &[String]) -> Result<()> {
+    check_list(&p.curve_variables, names)?;
+    check_list(&p.importance_variables, names)?;
+    if p.bivariate && !p.curve_variables.is_empty() && p.curve_variables.len() < 2 {
+        return Err("SDMFLOW_CURVE_PAIR: 双变量响应曲线至少需选两个变量".into());
+    }
+    Ok(())
+}
 pub(super) fn validate(p: &Project) -> Result<()> {
+    check_list(&p.diagnostic_models, &p.models)?;
     if !(2..=1001).contains(&p.curve_points) || !(2..=101).contains(&p.surface_points) {
         return Err("SDMFLOW_BAD_CURVE_GRID".into());
     }
@@ -380,7 +413,9 @@ pub(super) fn write_rows(
                 } else {
                     obs - pred
                 };
-                observations.serialize((algo, &run, partition, id, src, obs, pred, error))?;
+                if p.include_diagnostics(algo) {
+                    observations.serialize((algo, &run, partition, id, src, obs, pred, error))?;
+                }
                 let (x, y) = datasets.entry(partition.to_owned()).or_default();
                 x.push(obs);
                 y.push(pred);
@@ -479,6 +514,9 @@ pub(super) fn write_rows(
                     cut,
                     n,
                 ))?;
+            }
+            if !p.include_diagnostics(algo) {
+                continue;
             }
             let fit = evaluation::numeric(&truth, &pred, trained.bundle.variables.len())?;
             let residual = truth.iter().zip(&pred).map(|(t, v)| t - v).sum::<f64>() / n as f64;

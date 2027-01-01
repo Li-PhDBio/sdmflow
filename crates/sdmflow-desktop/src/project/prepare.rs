@@ -227,6 +227,7 @@ pub fn prepare(p: &Project, out: &Path, progress: &Progress) -> Result<Preparati
             predictor_qc::write(&folder, &name, &job, &data, progress)?;
             data.design
                 .write(&folder, &job, &data.rows, data.k, progress)?;
+            export_exclusions(&folder, &data.dropped, &data.excluded_tests)?;
             data.env_audit.write(&folder)?;
             background::write_rows(&folder, &data.rows, &job, &data.protected)?;
             let mut table = csv::Writer::from_path(folder.join("partitions.csv"))?;
@@ -281,7 +282,7 @@ pub fn prepare(p: &Project, out: &Path, progress: &Progress) -> Result<Preparati
                 data.external.len()
             );
             index.push(json!({"name":name,"cv":job.cv,"folds":data.k,"n":result.records,"held_out":held,"evaluation":data.external.len(),
-                "presences":job.binary().then_some(data.n_pres),"excluded":data.dropped,"training_only_for_levels":data.protected,"validation_issue":issue,
+                "presences":job.binary().then_some(data.n_pres),"excluded":data.dropped,"excluded_evaluation":data.excluded_tests,"training_only_for_levels":data.protected,"validation_issue":issue,
                 "predictor_qc":{"partition":"training","summary":format!("{prefix}predictor_summary.csv"),"correlations":format!("{prefix}predictor_correlations.csv")}}));
         }
     }

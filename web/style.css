@@ -526,3 +526,115 @@ dialog.candidate-dialog { width:min(1320px,calc(100vw - 28px)) }
   .spatial-dialog footer { padding:8px }
   .spatial-dialog footer .primary,.spatial-dialog footer .utility { padding:8px; min-height:38px }
 }
+
+/* Preview deployment changes without adding controls to the project editor. */
+dialog.settings-dialog { width:min(640px,calc(100vw - 28px)) }
+.settings-dialog .dialog-body { gap:16px; scroll-padding:14px }
+.appearance-settings { display:grid; grid-template-columns:minmax(148px, .8fr) minmax(0,1.5fr); gap:18px; align-items:end }
+.appearance-settings b { font-size:14px }
+.port-settings { display:grid; grid-template-columns:minmax(0,1fr); gap:10px;
+  padding:10px 0 14px; border-block:1px solid var(--line) }
+.port-facts { display:grid; grid-template-columns:1.45fr 1fr 1fr; background:var(--layer);
+  padding:12px 14px; border:1px solid var(--line); border-radius:12px }
+.port-facts>div { min-width:0 }
+.port-facts>div+div { padding-left:14px; border-left:1px solid var(--line) }
+.port-facts>div:first-child { padding-right:12px }
+.port-facts dt { color:var(--sub); font-size:13px }
+.port-facts dd { margin-top:4px; font-weight:600; font-size:15px; font-variant-numeric:tabular-nums }
+.port-settings .fields { gap:12px }
+.port-settings input[aria-invalid=true] { border-color:var(--bad) }
+#connection-output,#connection-manual { display:grid; gap:7px; min-width:0 }
+#connection-command,#connection-manual code { min-width:0; font:13px/1.55 ui-monospace,Consolas,monospace;
+  border-radius:8px; background:var(--layer); padding:10px 12px; white-space:pre-wrap; overflow-wrap:anywhere }
+#connection-command { width:100%; resize:vertical; min-height:66px }
+#connection-status { border-radius:9px; padding:9px 12px; color:var(--ink); background:var(--canvas); font-size:14px }
+#connection-status[data-kind=warning] { background:var(--warnbg); color:var(--warn) }
+#connection-status[data-kind=error] { background:var(--badbg); color:var(--bad) }
+#connection-status[data-kind=ready] { background:var(--goodbg); color:var(--good) }
+#connection-guidance { border:none; padding:0 }
+#connection-guidance p { margin:0 0 3px }
+#connection-instance:empty,#connection-jobs:empty { display:none }
+@media(max-width:540px) {
+  .appearance-settings { grid-template-columns:1fr; align-items:start; gap:8px }
+  .port-facts { display:flex; flex-direction:column; gap:9px }
+  .port-facts>div,.port-facts>div+div,.port-facts>div:first-child { display:flex;
+    align-items:baseline; justify-content:space-between; gap:12px; border:0; padding:0 }
+  .port-facts dt { flex:none }
+  .port-facts dd { margin:0; text-align:right }
+  #connection-plan { flex:1 0 auto }
+  #connection-command { font-size:16px; min-height:92px }
+}
+
+/* ENMeval shares the workstation shell, but has an independent evaluation plan. */
+#enm-inspector { position:sticky; top:calc(var(--bar) + 22px); padding:20px;
+  max-height:calc(100dvh - var(--bar) - 44px); overflow:auto }
+#enm-inspector h2 { font-size:17px }
+#enm-inspector .properties div { padding:8px 0 }
+#enm-inspector .properties div { grid-template-columns:4.5em minmax(0,1fr) }
+#enm-inspector .properties dd { overflow-wrap:anywhere }
+#enm-plan td { min-width:0; padding:8px; overflow-wrap:anywhere }
+#enm-plan th { padding:8px }
+#enm-plan .table-scroll { max-height:224px }
+#enm-page details[open] > .fields + small { margin-top:8px }
+#enm-page .check { padding-block:3px }
+#enm-page .notice { margin:0 }
+#enm-summary .numbers { padding:14px 16px; background:var(--layer);
+  grid-template-columns:repeat(auto-fit,minmax(min(105px,100%),1fr)); gap:12px }
+#enm-summary .numbers strong { letter-spacing:-.02em; font-size:22px }
+#enm-comparison { gap:14px }
+#enm-candidate-table .table-scroll { max-height:min(50vh,440px) }
+#enm-candidate-table th:first-child,#enm-candidate-table td:first-child { min-width:46px; padding-right:6px }
+#enm-candidate-table th,#enm-candidate-table td { padding:10px 12px; vertical-align:middle }
+#enm-candidate-table td:nth-child(5) { min-width:140px; max-width:260px }
+#enm-candidate-table td:nth-child(6) { min-width:100px; max-width:220px }
+#enm-candidate-table td:nth-child(3), #enm-candidate-table td:nth-child(n+7) { white-space:nowrap }
+#enm-candidate-table td small { margin-top:4px; font-size:12px }
+#enm-candidate-table tr:has(:checked) { background:var(--tint) }
+#enm-plot svg,#enm-similarity svg { max-width:890px; min-width:0; margin-inline:auto }
+#enm-similarity .outside { fill:#cc6316 }
+#enm-similarity .zero { stroke:var(--ink); stroke-dasharray:4 3 }
+#enm-similarity text { font-variant-numeric:tabular-nums; font-size:12px }
+#enm-point-canvas { display:block; width:100%; min-width:0; background:var(--layer); border-radius:12px }
+#enm-point-counts .table-scroll { max-height:min(40vh,300px) }
+#enm-point-counts td:first-child { white-space:nowrap }
+.enm-chip { display:inline-block; width:10px; height:10px; border-radius:100% }
+#enm-plot .enm-dot line,#enm-plot .enm-best line { stroke-width:1.7; stroke:var(--blue) }
+#enm-plot .enm-best circle,#enm-plot .enm-best line { fill:#cc6316; stroke:#cc6316 }
+#enm-plot .enm-best text { font-weight:700 }
+#enm-plot text { font-variant-numeric:tabular-nums; font-size:12px }
+#enm-plot small { padding-top:5px }
+@media(max-width:1119px) {
+  #enm-inspector { position:static; max-height:none; overflow:visible }
+  #enm-inspector .properties { grid-template-columns:repeat(2,minmax(0,1fr)) }
+}
+@media(max-width:689px) {
+  #enm-inspector .properties { grid-template-columns:minmax(0,1fr) }
+  #enm-summary .numbers { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  #enm-candidate-table td,#enm-candidate-table th { padding-inline:8px }
+}
+
+/* Shared layout for independent diagnostics. */
+#bm-inspector { position:sticky; top:calc(var(--bar) + 22px); padding:20px }
+#bm-inspector h2 { font-size:17px }
+#bm-inspector .properties div { grid-template-columns:3.5em minmax(0,1fr) }
+#bm-page h3 { margin-bottom:8px }
+#bm-page .notice, #bm-page .properties { margin:0 }
+#bm-page .pick-grid { grid-template-columns:repeat(auto-fit,minmax(min(132px,100%),1fr)) }
+#bm-page .choice { min-height:40px; padding:8px; font-size:14px }
+#bm-page .table-scroll { max-height:210px }
+#bm-page .row.split > div:first-child { min-width:0; flex:1 1 210px }
+#biomod-summary .numbers { padding:14px 16px; background:var(--layer); border-radius:12px }
+#biomod-summary .numbers strong { font-size:22px }
+@media(max-width:1119px) { #bm-inspector { position:static } }
+@media(max-width:600px) {
+  #bm-inspector .properties { grid-template-columns:minmax(0,1fr) }
+  #biomod-summary .numbers { grid-template-columns:repeat(2,minmax(0,1fr)) }
+}
+
+#model-catalog>div,#glm-selection>div { padding-top:12px }
+#model-catalog .fields { grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr));gap:12px }
+#model-list .table-scroll { max-height:min(52vh,460px) }
+#model-list button.link { text-align:left; overflow-wrap:anywhere }
+#model-detail .properties div { grid-template-columns:minmax(90px,.65fr) 2fr }
+#model-detail dd,#model-detail b,#glm-selection b { overflow-wrap:anywhere }
+#model-detail pre { padding:12px; border-radius:10px; white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; max-height:45vh; overflow:auto; background:var(--layer) }

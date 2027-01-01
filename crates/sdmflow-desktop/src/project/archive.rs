@@ -190,6 +190,9 @@ pub(super) fn retain(
             .clone(),
         None => detail["base_settings"].clone(),
     };
+    if let Some(selection) = model.glm_selection() {
+        detail["glm_selection"] = json!(selection);
+    }
     if let Some(status) = convergence::diagnostic(model) {
         detail["convergence"] = status;
     }
@@ -593,6 +596,9 @@ fn single(dir: &Path) -> Result<Option<Summary>> {
         return Ok(None);
     }
     let audit = json_file(&file)?;
+    if audit["kind"] == "enmeval" {
+        return super::enmeval::restored(dir).map(Some);
+    }
     if audit["kind"] == "ensemble" {
         if audit["status"] != "complete"
             || audit["model_sha256"] != checksum(&dir.join("models.json"))?

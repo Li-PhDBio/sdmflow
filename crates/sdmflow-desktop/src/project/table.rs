@@ -38,6 +38,14 @@ fn stack_row(
 ) -> Result<Vec<f64>> {
     let mut values = Vec::with_capacity(indices.len());
     for &k in indices {
+        if p.ensemble_na_rm
+            && (row[k].is_empty()
+                || row[k].eq_ignore_ascii_case("NA")
+                || row[k].eq_ignore_ascii_case("NaN"))
+        {
+            values.push(f64::NAN);
+            continue;
+        }
         let v = row[k].parse::<f64>().unwrap_or(f64::NAN);
         let code = if archive::verify_values(p, &[v]).is_err() {
             "SDMFLOW_INVALID_PREDICTION"
@@ -96,16 +104,31 @@ pub(super) fn columns(names: &[String], headers: &csv::StringRecord) -> Result<V
         .collect()
 }
 pub(super) fn read(row: &csv::StringRecord, indices: &[usize]) -> Result<Vec<f64>> {
-    indices
-        .iter()
-        .map(|&k| {
-            let v = row[k].parse::<f64>()?;
-            if !v.is_finite() {
-                return Err("环境变量必须是有限数值".into());
-            }
-            Ok(v)
-        })
-        .collect()
+    complete(row, indices, false)?.ok_or_else(|| "SDMFLOW_PREDICTOR_VALUE".into())
+}
+/// Only declared missing values may be excluded. A second malformed predictor
+/// must still surface, even when a previous column in this row was blank.
+pub(super) fn complete(
+    row: &csv::StringRecord,
+    indices: &[usize],
+    na_rm: bool,
+) -> Result<Option<Vec<f64>>> {
+    let mut values = Vec::with_capacity(indices.len());
+    for &i in indices {
+        let s = row.get(i).ok_or("SDMFLOW_PREDICTOR_COLUMN")?;
+        if na_rm && (s.is_empty() || s.eq_ignore_ascii_case("NA") || s.eq_ignore_ascii_case("NaN"))
+        {
+            continue;
+        }
+        let value = s
+            .parse::<f64>()
+            .map_err(|_| format!("SDMFLOW_PREDICTOR_VALUE: 第 {} 列不是有效环境数值", i + 1))?;
+        if !value.is_finite() {
+            return Err("环境变量必须是有限数值".into());
+        }
+        values.push(value);
+    }
+    Ok((values.len() == indices.len()).then_some(values))
 }
 pub(super) fn observations(
     p: &Project,
@@ -197,7 +220,13 @@ pub(super) fn render(
     if p.factor() {
         header.push("frequency".into());
     }
-    out.write_record(header)?;
+    let mut available = if stack.is_some() && p.ensemble_na_rm {
+        projection::available::headers(p, &mut header);
+        Some(projection::available::Plan::new(p, b)?)
+    } else {
+        None
+    };
+    out.write_record(&header)?;
     let thresholds = b.cuts(p.cutoff);
     let mut count = 0;
     for (i, row) in input.records().enumerate() {
@@ -208,11 +237,22 @@ pub(super) fn render(
         let pred = if stack.is_some() {
             stack_row(p, b, csvfile, &headers, &indices, &row)?
         } else {
-            let x = read(&row, &indices)?;
+            let Some(x) = complete(&row, &indices, p.na_rm)? else {
+                let mut line = vec![String::new(); header.len()];
+                line[0] = (i + 2).to_string();
+                out.write_record(line)?;
+                continue;
+            };
             let values = b.fits.iter().map(|fit| fit.predict(&x)).collect::<Vec<_>>();
             archive::verify_values(p, &values)?;
             values
         };
+        if let Some(available) = &mut available {
+            let values = available.table(&pred)?;
+            out.write_record(std::iter::once((i + 2).to_string()).chain(values))?;
+            count += 1;
+            continue;
+        }
         let kept = b.selected.iter().map(|&j| pred[j]).collect::<Vec<_>>();
         let value = match (&b.reference, p.ensemble.as_str()) {
             (Some(weights), "EMwmean") if !weights.is_empty() => {
@@ -244,6 +284,12 @@ pub(super) fn render(
         return Err("没有待预测记录".into());
     }
     out.flush()?;
+    if available.is_some() {
+        fs::write(
+            dest.join("stack_policy.json"),
+            serde_json::to_vec_pretty(&projection::available::policy(p, b, false))?,
+        )?;
+    }
     Ok(Preview {
         width: 0,
         height: 0,

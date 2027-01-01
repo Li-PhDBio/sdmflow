@@ -1,5 +1,11 @@
 use crate::{checksum, Result};
-use sdmflow_engine::{maxent::Maxent, model_trait::TrainingData, models::Fitted};
+use sdmflow_engine::{
+    enm_partition::EnmInput,
+    maxent::{Maxent, VariableImportance},
+    model_trait::TrainingData,
+    models::Fitted,
+    options::Parameters,
+};
 use std::{
     fs,
     path::Path,
@@ -31,8 +37,151 @@ pub fn train(
     xy: &[(f64, f64)],
     work: &Path,
     progress: &crate::project::Progress,
-    options: &sdmflow_engine::options::Parameters,
+    options: &Parameters,
 ) -> Result<Fitted> {
+    Ok(Fitted::Maxent(fit(
+        d,
+        xy,
+        work,
+        progress,
+        Profile::Standard(options),
+    )?))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn train_enm(
+    d: &TrainingData,
+    xy: &[(f64, f64)],
+    work: &Path,
+    progress: &crate::project::Progress,
+    fc: &str,
+    rm: f64,
+    categorical: &[usize],
+    add_presences: bool,
+) -> Result<Maxent> {
+    let input = EnmInput::new(d, fc, rm, categorical)?;
+    fit(
+        d,
+        xy,
+        work,
+        progress,
+        Profile::Enm {
+            fc,
+            rm,
+            input,
+            categorical,
+            add_presences,
+            iterations: None,
+        },
+    )
+}
+
+/// Final refit after a nested ENMeval search. Only the validated FC, RM and
+/// iteration limit reach the pinned launcher; no command string is accepted.
+pub(crate) fn train_selected(
+    d: &TrainingData,
+    xy: &[(f64, f64)],
+    work: &Path,
+    progress: &crate::project::Progress,
+    fc: &str,
+    options: &Parameters,
+) -> Result<Maxent> {
+    let rm = options.maxent_penalty;
+    let input = EnmInput::new(d, fc, rm, &[])?;
+    fit(
+        d,
+        xy,
+        work,
+        progress,
+        Profile::Enm {
+            fc,
+            rm,
+            input,
+            categorical: &[],
+            add_presences: true,
+            iterations: Some(options.maxent_iterations),
+        },
+    )
+}
+
+enum Profile<'a> {
+    Standard(&'a Parameters),
+    Enm {
+        fc: &'a str,
+        rm: f64,
+        input: EnmInput,
+        categorical: &'a [usize],
+        add_presences: bool,
+        iterations: Option<usize>,
+    },
+}
+
+impl Profile<'_> {
+    fn configure(&self, cmd: &mut Command) {
+        match self {
+            Profile::Standard(p) => {
+                cmd.arg("threshold=false")
+                    .arg(format!("betamultiplier={}", p.maxent_penalty))
+                    .arg(format!("maximumiterations={}", p.maxent_iterations));
+            }
+            Profile::Enm {
+                fc,
+                rm,
+                categorical,
+                add_presences,
+                iterations,
+                ..
+            } => {
+                if let Some(n) = iterations {
+                    cmd.arg(format!("maximumiterations={n}"));
+                }
+                cmd.args([
+                    "removeduplicates=false",
+                    "autofeature=false",
+                    "prefixes=false",
+                ]);
+                for (c, name) in [
+                    ('L', "linear"),
+                    ('Q', "quadratic"),
+                    ('H', "hinge"),
+                    ('P', "product"),
+                    ('T', "threshold"),
+                ] {
+                    cmd.arg(format!("{name}={}", fc.contains(c)));
+                }
+                for j in *categorical {
+                    cmd.arg(format!("togglelayertype=v{j}"));
+                }
+                cmd.arg(format!("addsamplestobackground={add_presences}"))
+                    .arg(format!("betamultiplier={rm}"));
+            }
+        }
+    }
+}
+
+fn importance(file: &Path, n: usize) -> Result<Vec<VariableImportance>> {
+    let mut csv = csv::Reader::from_path(file)?;
+    let header = csv.headers()?.clone();
+    let row = csv.records().next().ok_or("SDMFLOW_MAXENT_IMPORTANCE")??;
+    let value = |key: &str| -> Result<f64> {
+        let j = header
+            .iter()
+            .position(|s| s == key)
+            .ok_or("SDMFLOW_MAXENT_IMPORTANCE")?;
+        Ok(row[j].parse()?)
+    };
+    (0..n)
+        .map(|j| {
+            Ok(VariableImportance {
+                variable: j,
+                contribution: value(&format!("v{j} contribution"))?,
+                permutation_importance: value(&format!("v{j} permutation importance"))?,
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn component() -> Result<std::path::PathBuf> {
     let exe = std::env::current_exe()?;
     let base = exe
         .parent()
@@ -65,7 +214,27 @@ pub fn train(
             return Err(format!("SDMFLOW_MAXENT_INTEGRITY: {name}").into());
         }
     }
-    if xy.len() != d.features.len() {
+    if !java(&base).is_file() {
+        return Err("SDMFLOW_MAXENT_RUNTIME 缺少随镜像提供的 Java 运行时".into());
+    }
+    Ok(base)
+}
+
+fn fit(
+    d: &TrainingData,
+    xy: &[(f64, f64)],
+    work: &Path,
+    progress: &crate::project::Progress,
+    profile: Profile<'_>,
+) -> Result<Maxent> {
+    if progress.cancelled() {
+        return Err("SDMFLOW_CANCELLED".into());
+    }
+    let base = component()?;
+    if xy.len() != d.features.len()
+        || matches!(&profile, Profile::Enm { .. })
+            && xy.iter().any(|&(x, y)| !x.is_finite() || !y.is_finite())
+    {
         return Err("SDMFLOW_MAXENT_XY".into());
     }
     let dir = tempfile::Builder::new()
@@ -83,15 +252,25 @@ pub fn train(
                 continue;
             }
             let mut r = vec!["target".into(), coord.0.to_string(), coord.1.to_string()];
-            r.extend(d.features[i].iter().map(f64::to_string));
+            for (j, &x) in d.features[i].iter().enumerate() {
+                let v = match &profile {
+                    Profile::Standard(_) => x,
+                    Profile::Enm { input, .. } => input.java_value(j, x)?,
+                };
+                if matches!(&profile, Profile::Enm { .. })
+                    && (v == -9999. || !(v as f32).is_finite())
+                {
+                    return Err(
+                        "SDMFLOW_MAXENT_NODATA: 预测因子值等于 Java 缺失标记或超过浮点范围".into(),
+                    );
+                }
+                r.push(v.to_string());
+            }
             w.write_record(r)?;
         }
         w.flush()?;
     }
     let java = java(&base);
-    if !java.is_file() {
-        return Err("SDMFLOW_MAXENT_RUNTIME 缺少随镜像提供的 Java 运行时".into());
-    }
     let mut cmd = Command::new(java);
     #[cfg(windows)]
     {
@@ -127,15 +306,13 @@ pub fn train(
             "noresponsecurves",
             "outputformat=cloglog",
             "visible=false",
-            "threshold=false",
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::from(fs::File::create(
             dir.path().join("process.log"),
         )?));
-    cmd.arg(format!("betamultiplier={}", options.maxent_penalty))
-        .arg(format!("maximumiterations={}", options.maxent_iterations));
+    profile.configure(&mut cmd);
     let mut child = cmd.spawn()?;
     let start = Instant::now();
     loop {
@@ -164,8 +341,13 @@ pub fn train(
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Ok(Fitted::Maxent(Maxent::parse(
-        &fs::read_to_string(output.join("target.lambdas"))?,
-        d.n_features(),
-    )?))
+    let source = fs::read_to_string(output.join("target.lambdas"))?;
+    Ok(match profile {
+        Profile::Standard(_) => Maxent::parse(&source, d.n_features())?,
+        Profile::Enm { input, .. } => Maxent::parse_enm(
+            &source,
+            input,
+            importance(&output.join("maxentResults.csv"), d.n_features())?,
+        )?,
+    })
 }

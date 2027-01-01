@@ -1,7 +1,8 @@
 import {api,post,query,runPath,saveBlob} from './api.js';
 import {chooseFiles} from './files.js';
 import {checkAdvanced,runOptions} from './advanced.js';
-import {checkMaxnet,responses,cvNames} from './forms.js';
+import {maxentIssue} from './maxent_tuning.js';
+import {glmIssue,checkMaxnet,responses,cvNames} from './forms.js';
 import {$,html,paint,dialog,tabular,message,nameOf,shortId,stateText,fmt} from './ui.js';
 
 const CAP=16;
@@ -9,6 +10,8 @@ export async function batchSpecies(state,refresh) {
   const p=JSON.parse(JSON.stringify(runOptions(state.project,'train')));
   if (!p.models.length || !(p.layers.length || p.table_columns.length)) throw new Error('请先配置预测变量并选择算法。');
   if (p.selection_dataset==='evaluation') throw new Error('批量训练不共享独立评估表。请改用其他成员筛选依据或分别提交。');
+  const issue=glmIssue(p)||maxentIssue(p,state.boot);
+  if (issue) throw new Error(issue);
   checkMaxnet(p);
   checkAdvanced(p,'train');
   const files=await chooseFiles({title:'选择物种记录表 · 每个物种一份 CSV',type:'csv',multiple:true,limit:state.boot.upload_limit});
@@ -72,7 +75,7 @@ export async function batchSpecies(state,refresh) {
   };
 }
 
-export const zoneKinds=['Binary','Change','OrdinalChange'];
+export const zoneKinds=['Binary','Change','OrdinalChange','NumericChange'];
 function csvCell(value) {
   let text=String(value ?? '');
   if (typeof value==='string' && /^\s*[=+@-]/.test(text) && !Number.isFinite(Number(text))) text="'"+text;
@@ -98,7 +101,7 @@ export async function regionStats(id,layer,limit) {
     if (!d.open) return;
     const {columns,rows,common_cells,area_km2,basis}=data;
     if (!Array.isArray(columns)||!Array.isArray(rows)) throw new Error('未取得完整分区表。');
-    const unit={Binary:'二值适生区',Change:'二元范围变化',OrdinalChange:'有序等级变化'}[layer.kind];
+    const unit={Binary:'二值适生区',Change:'二元范围变化',OrdinalChange:'有序等级变化',NumericChange:'数值升降'}[layer.kind];
     paint(target,html`
       <b>共同有效像元 ${fmt(common_cells)} 个　·　近似面积 ${fmt(area_km2)} km²</b>
       <small>${unit} · ${basis}。按区划与结果图层重叠的有效区域统计，缩放和平移不改变统计范围。空值不代表零。</small>

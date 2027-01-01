@@ -5,11 +5,23 @@ pub(crate) fn grid(
     file: &Path,
     g: &Grid,
     progress: &Progress,
-    mut fill: impl FnMut(u32, &mut [f32]) -> Result<()>,
+    fill: impl FnMut(u32, &mut [f32]) -> Result<()>,
 ) -> Result<()> {
+    typed_grid::<Gray32Float>(file, g, progress, fill)
+}
+pub(super) fn typed_grid<C: tiff::encoder::colortype::ColorType>(
+    file: &Path,
+    g: &Grid,
+    progress: &Progress,
+    mut fill: impl FnMut(u32, &mut [C::Inner]) -> Result<()>,
+) -> Result<()>
+where
+    C::Inner: Copy + From<i16>,
+    [C::Inner]: tiff::encoder::TiffValue,
+{
     let mut output = BufWriter::new(File::create(file)?);
     let mut enc = TiffEncoder::new(&mut output)?;
-    let mut img = enc.new_image::<Gray32Float>(g.width, g.height)?;
+    let mut img = enc.new_image::<C>(g.width, g.height)?;
     img.rows_per_strip(1)?;
     let tags = img.encoder();
     tags.write_tag(Tag::ModelPixelScaleTag, &[g.dx, g.dy, 0.][..])?;
@@ -21,17 +33,17 @@ pub(crate) fn grid(
         ][..],
     )?;
     tags.write_tag(Tag::GdalNodata, "-9999")?;
-    let mut row = vec![-9999.; g.width as usize];
+    let nodata = C::Inner::from(-9999_i16);
+    let mut row = vec![nodata; g.width as usize];
     for y in 0..g.height {
         if y % 32 == 0 {
             progress.check()?;
         }
-        row.fill(-9999.);
+        row.fill(nodata);
         fill(y, &mut row)?;
         img.write_strip(&row)?;
     }
     img.finish()?;
-    drop(enc);
     output.flush()?;
     Ok(())
 }
@@ -55,20 +67,95 @@ pub(in crate::project) fn describe(r: &Range, areas: [f64; 4], ordinal: bool) ->
     });
     data
 }
+/// Retain full precision in the main report. The package rounds three
+/// percentage fields, and its undefined zero-baseline percentages stay null.
+pub(in crate::project) fn package_report(r: &Range) -> Value {
+    let mut cells = r.report();
+    for key in ["PercLoss", "PercGain", "SpeciesRangeChange"] {
+        if let Some(Some(v)) = cells.get_mut(key) {
+            *v = (*v * 1000.).round_ties_even() / 1000.;
+        }
+    }
+    json!(cells)
+}
+
+#[derive(Copy, Clone, PartialEq)]
+pub(in crate::project) enum Change {
+    Binary,
+    Ordinal,
+    Numeric,
+}
+impl Change {
+    pub(in crate::project) fn basis(self) -> &'static str {
+        match self {
+            Self::Binary => "binary_occupancy",
+            Self::Ordinal => "ordinal_grade",
+            Self::Numeric => "numeric_change",
+        }
+    }
+    pub(in crate::project) fn observe(self, r: &mut Range, x: f64, z: f64) -> i8 {
+        if self == Self::Binary {
+            return r.observe(x >= 0.5, z >= 0.5);
+        }
+        // Compare original values: casting continuous predictions to an
+        // integer would collapse changes between zero and one.
+        if x == z {
+            r.observe(x > 0., x > 0.)
+        } else {
+            r.observe(x > z, x < z)
+        }
+    }
+}
+
+fn ordinal_difference(from: f64, to: f64) -> Result<f32> {
+    let delta = to - from;
+    let encoded = delta as f32;
+    if encoded == -9999. || f64::from(encoded) != delta {
+        return Err(format!(
+            "SDMFLOW_RANGE_PRECISION: 等级差 {delta}（{from} → {to}）与 NoData 冲突或无法用 Float32 精确保存"
+        ).into());
+    }
+    Ok(encoded)
+}
+
 fn pair(
     dir: &Path,
     a: &str,
     b: &str,
     name: &str,
-    ordinal: bool,
+    kind: Change,
     folder: &Path,
     progress: &Progress,
 ) -> Result<Value> {
     let mut first = Layer::open(&dir.join(a).join(format!("{name}.tif")))?;
     let mut last = Layer::open(&dir.join(b).join(format!("{name}.tif")))?;
+    let stats = compare_layers(&mut first, &mut last, kind, folder, progress, Ok)?;
+    if stats["status"] == "different_grid" {
+        return Ok(stats);
+    }
+    let layers = if kind == Change::Binary {
+        vec!["change"]
+    } else {
+        vec!["change", "difference"]
+    };
+    save(
+        &folder.join("layers.json"),
+        &json!({"outputs":layers,"from":a,"to":b,"source":name,"valid_pixels":stats["common_cells"],"output_epsg":4326}),
+    )?;
+    Ok(stats)
+}
+pub(in crate::project) fn compare_layers(
+    first: &mut Layer,
+    last: &mut Layer,
+    kind: Change,
+    folder: &Path,
+    progress: &Progress,
+    transform: impl Fn(f64) -> Result<f64>,
+) -> Result<Value> {
+    let nonbinary = kind != Change::Binary;
     if first.grid != last.grid {
         return Ok(
-            json!({"status":"different_grid","centroid":centroid::Pair::default().report(ordinal,None)}),
+            json!({"status":"different_grid","basis":kind.basis(),"centroid":centroid::Pair::default().report(nonbinary,None)}),
         );
     }
     let g = first.grid.clone();
@@ -76,6 +163,7 @@ fn pair(
     let mut occupancy = Range::default();
     let mut centers = centroid::Pair::new(&g);
     let mut areas = [0.; 4];
+    let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
     fs::create_dir_all(folder)?;
     grid(&folder.join("change.tif"), &g, progress, |y, row| {
         let top = (g.y - y as f64 * g.dy).to_radians();
@@ -89,47 +177,65 @@ fn pair(
             .zip(last.row(y)?)
             .enumerate()
         {
+            let (x, z) = (transform(x)?, transform(z)?);
+            // bm_RangeSize rescales using all finite values of both grids.
+            // Category counts and spatial summaries always require both.
+            if kind == Change::Numeric {
+                for value in [x, z].into_iter().filter(|v| v.is_finite()) {
+                    low = low.min(value);
+                    high = high.max(value);
+                }
+            }
             if !x.is_finite() || !z.is_finite() {
                 continue;
             }
-            let (from, to) = if ordinal {
+            let (from, to) = if nonbinary {
                 (x > 0., z > 0.)
             } else {
                 (x >= 0.5, z >= 0.5)
             };
             observe(col, from, to);
-            let delta = if ordinal {
+            if nonbinary {
                 occupancy.observe(from, to);
-                r.ordinal(x as usize, z as usize)
-            } else {
-                r.observe(from, to)
-            };
+            }
+            let delta = kind.observe(&mut r, x, z);
             *out = delta as f32;
             areas[(delta + 2) as usize] += km;
         }
         Ok(())
     })?;
-    let mut stats = describe(&r, areas, ordinal);
-    stats["centroid"] = centers.report(ordinal, stats["common_cells"].as_u64());
-    let mut layers = vec!["change"];
-    if ordinal {
+    let mut stats = describe(&r, areas, kind == Change::Ordinal);
+    stats["basis"] = json!(kind.basis());
+    stats["biomod2"] = package_report(&r);
+    stats["centroid"] = centers.report(nonbinary, stats["common_cells"].as_u64());
+
+    let span = high - low;
+    if kind == Change::Numeric {
+        stats["difference_scale"] = json!({"method":"joint_minmax","min":low.is_finite().then_some(low),
+            "max":high.is_finite().then_some(high),"constant":span==0.,"mask":"pairwise_complete",
+            "normalization_domain":"all_finite_values_of_both_grids"});
+        stats["interpretation"]=json!("数值下降、稳定正值、稳定非正值与上升按原预测比较。比例采用降级加稳定正值作为基数，仅描述数值变化，不能推断物种扩散。");
+    }
+    if nonbinary {
         stats["nonzero_occupancy"] = json!(occupancy.report());
-        layers.push("difference");
+
         grid(&folder.join("difference.tif"), &g, progress, |y, row| {
             for ((out, &x), &z) in row.iter_mut().zip(first.row(y)?).zip(last.row(y)?) {
+                let (x, z) = (transform(x)?, transform(z)?);
                 if x.is_finite() && z.is_finite() {
-                    *out = (z - x) as f32
+                    *out = match kind {
+                        Change::Numeric if span > 0. => ((z - x) / span) as f32,
+                        Change::Numeric => 0.,
+                        _ => ordinal_difference(x, z)?,
+                    }
                 }
             }
             Ok(())
         })?;
     }
-    save(
-        &folder.join("layers.json"),
-        &json!({"outputs":layers,"from":a,"to":b,"source":name,"valid_pixels":stats["common_cells"],"output_epsg":4326}),
-    )?;
     Ok(stats)
 }
+
 pub(super) fn compare(
     p: &Project,
     _model: &Bundle,
@@ -139,22 +245,19 @@ pub(super) fn compare(
     progress: &Progress,
 ) -> Result<Vec<Value>> {
     let mut rows = vec![];
-    let ordinal = p.response == "ordinal";
-    if !ordinal && !p.binary() {
-        return Ok(rows);
-    }
+    let (kind, metric, layer) = match p.response.as_str() {
+        "ordinal" => (Change::Ordinal, "ordinal", "prediction"),
+        "binary" | "presence" => (Change::Binary, "default", "binary"),
+        "count" | "relative" | "abundance" => (Change::Numeric, "numeric", "prediction"),
+        _ => return Ok(rows),
+    };
     let mut pairs = p.range_pairs.clone();
     if pairs.is_empty() && raster.iter().any(|k| k == "current") {
         for k in raster.iter().filter(|k| *k != "current") {
             pairs.push(["current".into(), k.clone()])
         }
     }
-    let mut targets = vec![(
-        "ensemble",
-        if ordinal { "ordinal" } else { "default" },
-        if ordinal { "prediction" } else { "binary" },
-        p.binary().then_some(p.cutoff),
-    )];
+    let mut targets = vec![("ensemble", metric, layer, p.binary().then_some(p.cutoff))];
     for c in cols.iter().filter(|c| !c.filtered) {
         targets.push((&c.target, &c.metric, &c.output, Some(c.cutoff)));
     }
@@ -167,7 +270,7 @@ pub(super) fn compare(
             progress.check()?;
             let rel = format!("ranges/R{:05}", rows.len() + 1);
             let folder = dir.join("projection").join(&rel);
-            let mut v = pair(dir, &a, &b, name, ordinal, &folder, progress)?;
+            let mut v = pair(dir, &a, &b, name, kind, &folder, progress)?;
             v["from"] = json!(a);
             v["to"] = json!(b);
             v["metric"] = json!(metric);
@@ -256,6 +359,24 @@ pub(super) fn index(dest: &Path, v: &Value) -> Result<()> {
             if scene["raster"] == true {
                 write!(html, "<a href=\"../{key}/layers.json\">全部图层</a>")?
             }
+            if let Some(file) = scene["ensemble_outputs"]["file"].as_str() {
+                write!(
+                    html,
+                    r#"<p><a href="../{key}/{}">逐行集合输出对照</a></p>"#,
+                    esc(file)
+                )?;
+            }
+            for file in scene["ensemble_outputs"]["outputs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                let name = text(file);
+                write!(
+                    html,
+                    r#"<div><a href="../{key}/{name}.tif">{name}</a></div>"#
+                )?;
+            }
             for c in v["products"].as_array().into_iter().flatten() {
                 let out = text(&c["output"]);
                 let link = if scene["raster"] == true {
@@ -328,7 +449,7 @@ pub(super) fn index(dest: &Path, v: &Value) -> Result<()> {
         "gain_km2",
     ]);
     csv.write_record(header)?;
-    html.push_str("<section><h2>范围变化</h2><p><a href=\"ranges.csv\">下载面积、像元与变化率表</a>　仅统计两端共同有效的像元。基期为零时不计算百分比。二元显示丧失、稳定存在、稳定缺失、新增。等级响应依次表示下降、非零持平、零持平、上升，非零占据统计另见明细。</p>");
+    html.push_str("<section><h2>范围变化</h2><p><a href=\"ranges.csv\">下载面积、像元与变化率表</a>　仅统计两端共同有效的像元。基期为零时不计算百分比。二元显示丧失、稳定存在、稳定缺失、新增。有序等级与数值响应显示下降、稳定正值、稳定非正值、上升。数值差图按两期有限值的合并极差归一化。变化类别与正值占据分别统计。</p>");
     if ranges.is_empty() {
         html.push_str("<p>本次没有空间配对。可添加两个栅格情景并指定起点和终点。</p>")
     } else {
@@ -344,7 +465,14 @@ pub(super) fn index(dest: &Path, v: &Value) -> Result<()> {
         csv.write_record(fields)?;
         let link = if r["status"] == "ok" {
             let f = text(&r["folder"]);
-            format!("<a href=\"{f}/change.tif\">变化图</a>　<a href=\"{f}/range.json\">明细</a>")
+            let diff = if r["basis"] == "numeric_change" || r["basis"] == "ordinal_grade" {
+                format!(r#"<a href="{f}/difference.tif">差值图</a>　"#)
+            } else {
+                String::new()
+            };
+            format!(
+                r#"<a href="{f}/change.tif">变化图</a>　{diff}<a href="{f}/range.json">明细</a>"#
+            )
         } else {
             selection(&r["status"])
         };
@@ -372,7 +500,7 @@ pub(super) fn index(dest: &Path, v: &Value) -> Result<()> {
     csv.flush()?;
     if !ranges.is_empty() {
         centroid::export(dest, ranges)?;
-        html.push_str(r#"<p><a href="centroids.csv">下载适生区质心位移表</a>　仅对共同有效像元，按球面像元面积加权计算单位向量均值。有序等级按非零占据计算。位移为大圆距离（km），初始方位角从真北顺时针计。没有可用质心时距离留空，质心重合时距离为 0，方位角留空。</p>"#);
+        html.push_str(r#"<p><a href="centroids.csv">下载适生区质心位移表</a>　仅对共同有效像元，按球面像元面积加权计算单位向量均值。有序等级和数值响应按大于零的像元计算。位移为大圆距离（km），初始方位角从真北顺时针计。没有可用质心时距离留空，质心重合时距离为 0，方位角留空。</p>"#);
     }
     html.push_str("</section></html>");
     fs::write(dest.join("index.html"), html)?;

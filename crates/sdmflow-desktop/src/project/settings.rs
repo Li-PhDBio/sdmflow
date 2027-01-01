@@ -3,7 +3,9 @@ use super::*;
 // Snapshot the actual training configuration before it leaves the learner.
 // The snapshot travels with the winning candidate, including cache replays.
 pub(super) fn snapshot(p: &Project, algo: &str) -> serde_json::Value {
-    let strategy = if algo == "DNN" && p.dnn_recipe != "inherit" {
+    let strategy = if algo == "GLM" && p.parameters.glm_tuning.is_some() {
+        "glm_formula_selection"
+    } else if algo == "DNN" && p.dnn_recipe != "inherit" {
         p.dnn_recipe.as_str()
     } else if p.uses_bigboss(algo) {
         "bigboss"

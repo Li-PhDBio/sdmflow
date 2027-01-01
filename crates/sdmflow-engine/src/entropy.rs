@@ -9,11 +9,15 @@ enum Feature {
     Square(usize),
     Product(usize, usize),
     Hinge(usize, f64, bool),
+    Threshold(usize, f64),
+    Category(usize, f64),
 }
 impl Feature {
     fn class(&self) -> char {
         match self {
             Self::Linear(_) => 'L',
+            Self::Threshold(..) => 'T',
+            Self::Category(..) => 'C',
             Self::Square(_) => 'Q',
             Self::Product(..) => 'P',
             Self::Window(..) | Self::Hinge(..) => 'H',
@@ -24,6 +28,8 @@ impl Feature {
         match *self {
             Self::Window(j, a, b) => ((x[j] - a) / (b - a)).clamp(0., 1.),
             Self::Linear(j) => x[j],
+            Self::Threshold(j, k) => f64::from(x[j] >= k),
+            Self::Category(j, category) => f64::from(x[j] == category),
             Self::Square(j) => x[j] * x[j],
             Self::Product(a, b) => x[a] * x[b],
             Self::Hinge(j, k, true) => (x[j] - k).max(0.) / (1. - k),
@@ -37,6 +43,8 @@ pub struct MaximumEntropy {
     terms: Vec<Feature>,
     beta: Vec<f64>,
     offset: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    enm: Option<crate::enm_partition::profile::Scale>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     feature_bounds: Option<Vec<(f64, f64)>>,
     iterations: usize,
@@ -132,6 +140,7 @@ fn terms_for(classes: &str, predictors: usize) -> Vec<Feature> {
     terms
 }
 
+mod enm;
 mod path;
 impl MaximumEntropy {
     pub fn is_glmnet_path(&self) -> bool {
@@ -284,6 +293,7 @@ impl MaximumEntropy {
             beta,
             offset,
             feature_bounds: None,
+            enm: None,
             iterations,
             iteration_limit,
             restart_count: adaptive_restart.then_some(restarts),
@@ -292,7 +302,12 @@ impl MaximumEntropy {
         })
     }
     pub fn feature_classes(&self) -> String {
-        MAXNET_FEATURE_ORDER
+        let order = if self.enm.is_some() {
+            "LQHPTC"
+        } else {
+            MAXNET_FEATURE_ORDER
+        };
+        order
             .chars()
             .filter(|&class| self.terms.iter().any(|t| t.class() == class))
             .collect()

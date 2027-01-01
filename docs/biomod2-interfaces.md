@@ -1,5 +1,7 @@
 # biomod2 对照接口清单
 
+当前主线请查阅 [0.29 实现与边界](methods-0.29.md) 和 [0.29 接口逐项映射](../validation/v029/interfaces.csv)。下列条目保留早期审计时的记录。
+
 基于锁定提交的 [NAMESPACE](https://github.com/biomodhub/biomod2/blob/47ce9f2d88b6c392a34381ed2dbed3cec79f86a6/NAMESPACE) 和 [弃用接口清单](https://github.com/biomodhub/biomod2/blob/47ce9f2d88b6c392a34381ed2dbed3cec79f86a6/man/biomod2-deprecated.Rd) 逐项归类。共有 60 个函数导出、37 个方法导出和 34 个类导出。去重后共 114 个名称。这里只检查名称覆盖，功能能否验收以[实际证据与边界](compatibility.md)为准。
 
 [0.22.0 功能审计](audit-0.22.md)和[216 个参数位置的覆盖表](biomod2-parameters-0.22.md)按发布标签冻结。下方入口更新至本地 0.23.0。名称清单与逐项运行证据分别维护。

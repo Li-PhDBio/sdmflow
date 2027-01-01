@@ -11,6 +11,8 @@ pub struct FoldEvaluation {
     pub records: usize,
     pub held_out: usize,
     pub training_only: usize,
+    #[serde(default)]
+    pub excluded_by_mask: usize,
     pub evaluation_rows: usize,
     pub folds: usize,
     pub fits: usize,
@@ -33,7 +35,11 @@ impl FoldEvaluation {
             || info.status != "complete"
             || info.full_refit
             || dir.join("models.json").try_exists()?
-            || info.records.checked_sub(info.held_out) != Some(info.training_only)
+            || info
+                .records
+                .checked_sub(info.held_out)
+                .and_then(|n| n.checked_sub(info.excluded_by_mask))
+                != Some(info.training_only)
             || info.algorithms.len().checked_mul(info.folds) != Some(info.fits)
             || info.fits == 0
             || info.execution["jobs"] != info.fits
@@ -110,7 +116,8 @@ pub fn evaluate_folds(p: &Project, out: &Path, progress: &Progress) -> Result<Fo
         species,
         records: data.rows.len(),
         held_out,
-        training_only: data.rows.len() - held_out,
+        training_only: data.rows.len() - held_out - data.design.masked,
+        excluded_by_mask: data.design.masked,
         evaluation_rows: data.external.len(),
         folds: data.k,
         fits: jobs.len(),
@@ -127,6 +134,8 @@ pub fn evaluate_folds(p: &Project, out: &Path, progress: &Progress) -> Result<Fo
     let mut audit = serde_json::to_value(&info)?;
     audit["input_sha256"] = json!(hashes);
     audit["excluded"] = json!(data.dropped);
+    audit["excluded_evaluation"] = json!(data.excluded_tests);
+    export_exclusions(root, &data.dropped, &data.excluded_tests)?;
     audit["project_sha256"] = json!(checksum(&root.join("project.json"))?);
     audit["catalog_sha256"] = json!(checksum(&root.join("catalog.json"))?);
     fs::write(
@@ -414,6 +423,9 @@ fn tables(
         ))?;
         for (i, value) in job.importance.iter().enumerate() {
             let name = &data.names[i / p.importance_reps];
+            if !p.permute(algo, name) {
+                continue;
+            }
             vars.serialize((
                 algo,
                 &run,

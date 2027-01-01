@@ -148,6 +148,20 @@ fn main() {
             }
             return;
         }
+        if flag == "--enmeval" {
+            let (Some(file), Some(out), None) = (args.next(), args.next(), args.next()) else {
+                std::process::exit(2)
+            };
+            let result = sdmflow_desktop::project::Project::load_for_preparation(file.as_ref())
+                .and_then(|p| {
+                    sdmflow_desktop::project::enmeval::run(&p, out.as_ref(), &Default::default())
+                });
+            if let Err(e) = result {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+            return;
+        }
         if flag == "--prepare" {
             let (Some(file), Some(out)) = (args.next(), args.next()) else {
                 std::process::exit(2)

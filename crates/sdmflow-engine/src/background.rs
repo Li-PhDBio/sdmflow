@@ -98,13 +98,36 @@ impl BackgroundRng {
             self.0.next_u32();
         }
     }
+    /// The in-memory lon/lat branch of terra 1.8-93 uses cos(pi*y/360).
+    /// This compatibility weighting is distinct from spherical cell area.
+    pub fn terra_memory(
+        &mut self,
+        population: Vec<u32>,
+        width: u32,
+        north: f64,
+        dy: f64,
+        count: usize,
+    ) -> Result<Vec<u32>> {
+        self.latitude_sample(population, width, north, dy, count, true)
+    }
     pub fn raster(
+        &mut self,
+        population: Vec<u32>,
+        width: u32,
+        north: f64,
+        dy: f64,
+        count: usize,
+    ) -> Result<Vec<u32>> {
+        self.latitude_sample(population, width, north, dy, count, false)
+    }
+    fn latitude_sample(
         &mut self,
         mut population: Vec<u32>,
         width: u32,
         north: f64,
         dy: f64,
         count: usize,
+        terra: bool,
     ) -> Result<Vec<u32>> {
         if width == 0 || !north.is_finite() || !dy.is_finite() || dy <= 0. || north > 90. + 1e-6 {
             return Err("SDMFLOW_PA_BAD_GRID".into());
@@ -116,15 +139,21 @@ impl BackgroundRng {
         if rows > 100000 || north - (rows as f64 - 0.5) * dy < -90. - 1e-6 {
             return Err("SDMFLOW_PA_BAD_GRID".into());
         }
+        let factor = if terra { 0.5 } else { 1. };
         let latitude = (0..rows)
-            .map(|r| ((north - (r as f64 + 0.5) * dy).to_radians()).cos().max(0.))
+            .map(|r| {
+                ((north - (r as f64 + 0.5) * dy).to_radians() * factor)
+                    .cos()
+                    .max(0.)
+            })
             .collect::<Vec<_>>();
         let weight = |i: u32| latitude[(i / width) as usize];
         let n = population.len();
-        if n <= count {
+        if !terra && n <= count {
             self.skip_raster(n, count);
             return Ok(population);
         }
+        let count = count.min(n);
         if count == 0 {
             return Ok(Vec::new());
         }

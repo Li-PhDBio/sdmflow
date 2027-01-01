@@ -1,6 +1,6 @@
 # Sdmflow 服务器开发与恢复
 
-当前发行版为 0.28.0，源自 0.24.0 的 Rust 工作流。Linux 服务、浏览器资源、测试输入和实际研究数据分开存放。开发、验收、部署使用不同的 Docker 容器。禁止将服务器主目录、Docker 套接字、用户密钥或真实研究工作卷挂载到开发环境。
+当前开发和部署版本为 0.29.0，源自 0.24.0 的 Rust 工作流。Linux 服务、浏览器资源、测试输入和实际研究数据分开存放。开发、验收、部署使用不同的 Docker 容器。禁止将服务器主目录、Docker 套接字、用户密钥或真实研究工作卷挂载到开发环境。
 
 ## 代码位置与调用关系
 
@@ -45,6 +45,11 @@ cargo test --offline --locked --workspace --no-fail-fast -- --test-threads=3
 | 请求 | 作用 |
 |---|---|
 | GET /api/health | 版本和存活状态 |
+| GET /api/connection | 实际服务端口、受管部署对应的外部端口、活动任务数 |
+| POST /api/connection/plan | 校验两个目标端口，返回管理员可使用的部署命令，未执行 |
+| POST /api/biomod/statistics | 直接计算向量或混淆矩阵的评分与阈值 |
+| POST /api/enmeval/lambdas | 解析 Maxent 权重文本并返回变量、系数、特征类型及常量 |
+| GET /api/runs/{id}/models | 已归档的单模型、集合、ENMeval 候选与筛选条件 |
 | GET /api/bootstrap | 可用算法、响应、指标、默认工程与上传限制 |
 | GET /api/files、/api/preview、/api/raster | 查询授权目录、CSV 分页及 GeoTIFF 元数据 |
 | PUT /api/upload | batch 为本次上传组，name 为文件名，体为原始字节，同名拒绝覆盖 |
@@ -60,7 +65,7 @@ cargo test --offline --locked --workspace --no-fail-fast -- --test-threads=3
 | GET /api/runs/{id}/table、/file | 查看 CSV 分页或下载单个产物 |
 | GET /api/runs/{id}/archive、/portable | 下载结果包或含原始输入的迁移包 |
 
-任务类型 prepare、validate、train、project、assemble 分别表示核查、仅分折验证、正式拟合、归档重投影、重组。每项任务有独立标识和不可变配置。仅做分折验证的根目录不包含全量模型，不能被误当作基础集合。已受理与计算成功要分别处理。重新提交相同计算配置时由引擎验证检查点。
+任务类型 prepare、validate、train、project、assemble、enmeval、biomod 分别表示核查、仅分折验证、正式拟合、归档重投影、重组、ENMeval 评估、biomod2 独立分析。每项任务有独立标识和不可变配置。仅做分折验证的根目录不包含全量模型，不能被误当作基础集合。已受理与计算成功要分别处理。重新提交相同计算配置时由引擎验证检查点。
 
 ## 研究口径
 
@@ -187,3 +192,14 @@ validation/server/independent/suite7.py 汇总黑盒验收。validation/server/b
 按折缓冲先在外折训练候选中排除邻近行，再进行变量选择与内层调参。各折训练输入与评价随之变化，不将已排除行当作缺失类别。全量拟合的训练集仍为所有有效行。折数上限 30，训练角色总量最多 2,000 万。AOA 对逐折排除尚无对应口径。本版拒绝该组合。
 
 详见 [0.28 验证说明](../validation/v028/README.md)。
+
+## 0.29 建模与评估接口
+
+项目结构和输入示例见 [0.29 方法与适用范围](methods-0.29.md)，部署和端口迁移见 [Linux 手册](../packaging/linux/README.md)。
+
+- `GET /api/runs/{id}/models` 只读取已完成 train、assemble 和 enmeval 任务的封存清单。过滤字段为 id、kind（single/ensemble/enmeval）、pa、cv、fold、algo、filtered_by，offset 从 0 起，limit 默认为 50，范围 1 到 200。给定 id 时可查看 detail。position 是共享文件中从 0 起的索引，fold=0 表示全量拟合。模型名、运行号、相对文件名、哈希是不同字段。先检查下载文件摘要，再按 position 选取共享文件中的目标。
+- `POST /api/biomod/statistics` 使用独立工具的 settings 对象。数据可为 obs/fit 数组，数组中的 null 对应缺失。混淆矩阵可传 `{"operation":"bm_CalculateStatBin","metrics":["TSS"],"contingency":{"tp":5,"tn":7,"fp":1,"fn":2}}`。此接口即时计算，不持久化。已保存的 CSV 与大表请用任务队列。即时请求仍受 2 MiB 请求体上限限制。即时评分和系数解析共享三个专用名额，读取 JSON 最长 15 秒，名额占满返回 429，读取超时返回 408，文件上传不受此计时限制。
+- `POST /api/enmeval/lambdas` 只接受 `{"text":"…"}`，不接收文件路径，不解释代码。页面限制 1 MiB。导出的 Java 模型含原始权重和解析表，变量名与训练变量顺序的对应关系见该候选的 JSON。该接口用于审查模型。
+- `POST /api/connection/plan` 接收 `{"host_port":19090,"listen_port":8123}`。运行中、未受管或端口不变返回冲突。此接口不操作宿主机。仅安装器可调用容器内 port-pause 和 port-resume。正在写入、排队或运行时拒绝暂停，迁移候选在健康检查成功后由安装器调用 port-resume 才恢复写入。中断时保持只读，不会在控制终端长时间卡住时超时放行。
+- HTTP 服务监听端口依次读取命令行 `--port N`、环境变量 SDMFLOW_PORT 和 SDMFLOW_BIND 的端口部分。使用当前记录的监听地址执行 health，不假定服务仍监听 8080。安装器给受管容器写入 SDMFLOW_INSTANCE、SDMFLOW_HOST_PORT 和 SDMFLOW_HOST_BIND。手动部署不能通过未声明的映射推断宿主端口。
+- 独立工作卷使用实例令牌。集成测试用单独的 Docker 网络和数据卷，服务本身不需要访问 Docker API。阅读 [Docker 端口发布文档](https://docs.docker.com/engine/network/port-publishing/) 了解回环发布、直接路由与旧版 Docker 的边界。

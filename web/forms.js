@@ -1,7 +1,8 @@
+import {maxentTools} from './maxent_tuning.js';
 import {glmnet,nnet,fixedDnn,inactiveAxis,solverNotes} from './solvers.js';
 import {areaEntry,rangeEntry} from './spatial.js';
 import {predictorTools,selectionTools,aoaTools,climateTools,normalizeAdvanced} from './advanced.js';
-import {html, icon, nameOf, option, message, entries, list, tabular, pieces, ask} from './ui.js';
+import {html, icon, nameOf, shortId, option, message, entries, list, tabular, pieces, ask} from './ui.js';
 
 export const responses = {
   presence:'出现点与背景', binary:'实测有无', count:'计数', relative:'相对丰度',
@@ -14,6 +15,7 @@ export const cvNames = {
   biomod_kfold:'参考 K 折', biomod_random:'参考随机留出', biomod_sample:'二元向量抽样'
 };
 export const fileSlots = {
+  background_file:['独立背景表','csv'],
   bias_layer:['调查强度栅格','raster'],observations:['观测记录表','csv'], evaluation:['独立评估表','csv'], layers:['当前环境图层','raster',true],
   mask:['研究区掩膜','raster'], template:['输出网格模板','raster'], priority_masks:['优先掩膜','raster',true]
 };
@@ -68,7 +70,7 @@ function choices(p,key,names) {
   return html`<div class="pick-grid">${names.map(v => html`<label class="choice">
     <input type="checkbox" data-array="${key}" value="${v}" ${list(p[key]).includes(v) && 'checked'}>${v}</label>`)}</div>`;
 }
-function fileField(p,key,description='') {
+export function fileField(p,key,description='') {
   const [title,,many] = fileSlots[key];
   const paths = many ? list(p[key]) : [p[key]].filter(Boolean);
   return html`<div class="filefield">
@@ -102,6 +104,8 @@ export function dataForm(s) {
         ${p.layers.length>0 && p.layers.every(path=>/\.tiff?$/i.test(path)) && html`<div>
           <button id="raster-check" class="link" data-act="raster">核查图层元数据 ${icon('next')}</button></div>`}
         ${select(p,'alignment','栅格对齐方式',{strict:'严格对齐',nearest:'最邻近重采样',bilinear:'双线性重采样'})}`,
+      check(p,'na_rm','排除训练表与外部评估中环境变量缺失的记录'),
+      hint('启用后将排除原因写入 excluded_environment.csv。关闭时按原有输入规则核查。'),
       extra('分类变量、独立评估与空间范围',text(p,'categorical','分类变量名','list','可选，以逗号分隔'),
         fileField(p,'evaluation'),!s.table && fileField(p,'mask'),!s.table && fileField(p,'template')))}
     ${areaEntry(s)}
@@ -132,6 +136,7 @@ export function samplingForm(s) {
         '按验证折分别排除缓冲半径以内（含边界）的训练记录。保留每条记录的验证身份，全量拟合使用全部有效行。暂不与 AOA 同用。':
         '留出点缓冲区内的训练记录会被排除，也不进入本次全量拟合。'),
       p.cv==='block' && hint('按地理位置划分四个区域。请核对每个折中的类别与空间覆盖。'),
+      p.cv==='calibration' && hint('掩码中的 TRUE 用于训练，FALSE 用于留出，NA 不进入该折训练或验证。'),
       ['user','calibration'].includes(p.cv) && hint('自定义分折须在观测表提供相应列。出现点与背景模式另需使用 CSV 背景掩码。'),
       extra('样本处理与分层',grid(num(p,'thin_km','空间稀疏化距离（km）',0,20040,'any'),
         select(p,'balance','分层依据',{presences:'出现或高响应样本',absence:'缺失或低响应样本',all:'所有样本'})),
@@ -189,6 +194,38 @@ export function reviewMaxnet(p) {
   p.parameters.maxnet_restart=true;
   return true;
 }
+const glmMetrics=p=>binary(p)?{TSS:'TSS',ROC:'ROC'}:
+  ['count','abundance'].includes(p.response)?{RMSE:'RMSE',Rsquared:'R²'}:{};
+export function glmIssue(p) {
+  const g=p.parameters.glm_tuning;
+  if (!g) return '';
+  if (!p.models.includes('GLM')) return '请选中 GLM 或关闭 GLM 公式调优。';
+  if (p.tune) return 'GLM 公式调优与通用联合调参不可同时启用。';
+  if (!g.do_formula && !g.do_step_aic) return 'GLM 公式选择与逐步选择至少启用一项。';
+  if (!g.do_formula && p.formula==='s_smoother') return '逐步选择不支持平滑项，请调整 GLM 公式。';
+  const metrics=glmMetrics(p);
+  if (!Object.keys(metrics).length || g.do_formula && !Object.hasOwn(metrics,g.metric_eval) &&
+      ![undefined,'auto',...(binary(p)?['AUCroc']:[])].includes(g.metric_eval)) return '当前响应类型与所选 GLM 评价指标不兼容。';
+  return '';
+}
+function glmTools(p) {
+  const g=p.parameters.glm_tuning,choices=glmMetrics(p);
+  if (!g && (!p.models.includes('GLM') || !Object.keys(choices).length)) return '';
+  if (g?.metric_eval==='auto') choices.auto='自动';
+  if (binary(p) && g?.metric_eval==='AUCroc') choices.AUCroc='ROC';
+  const issue=glmIssue(p);
+  return html`${issue && message(issue,'warn')}
+    ${extra('GLM 公式调优'+(g?' · 已启用':''),
+      html`<label class="check"><input type="checkbox" id="glm-tuning" ${g&&'checked'} ${p.tune&&!g&&'disabled'}>
+        在各训练折内选择 GLM 公式</label>`,
+      hint('仅 GLM 使用无岭的参考拟合。保留工程的岭系数，不与通用联合调参同时使用。'),
+      g && !p.tune && (p.search.GLM||p.grid.GLM) && hint('已暂停通用 GLM 网格。本次拟合不提交这些候选，工程草稿仍保留。'),
+      g && check(p,'parameters.glm_tuning.do_formula','在候选公式中选择'),
+      g && check(p,'parameters.glm_tuning.do_step_aic','使用信息准则逐步选择'),
+      g && grid(g.do_step_aic && select(p,'parameters.glm_tuning.metric_aic','信息准则',
+        {AIC:'AIC',BIC:'BIC · 参考口径 log(变量数)',BIC_n:'BIC · 标准口径 log(样本数)'}),
+        g.do_formula && select(p,'parameters.glm_tuning.metric_eval','评价指标',choices)))}`;
+}
 export function modelsForm(s) {
   const p = s.project;
   const names = list(s.boot.models?.[p.response]);
@@ -208,7 +245,9 @@ export function modelsForm(s) {
     html`<label class="check"><input id="validate-only" type="checkbox" ${s.validateOnly && 'checked'}>仅做交叉验证，不重拟合全量模型</label>`,
     s.validateOnly && hint('本次只输出分折评价、折模型和折外预测。可以联合调参。工程版本仍保存原始参数，运行方式在本次任务中记录。'),
     check(p,'reference_options','按算法应用参考参数'),
-    check(p,'tune','仅在外层训练数据内调参',onlyFixedDnn&&!p.tune),
+    check(p,'tune','仅在外层训练数据内调参',(onlyFixedDnn||p.parameters.glm_tuning||p.parameters.maxent_tuning)&&!p.tune),
+    glmTools(p),
+    maxentTools(s),
     onlyFixedDnn && hint('当前 DNN 配方固定参数，不使用联合调参。切换配方或增加可调算法可恢复候选设置。'),
     check(p,'aoa','计算模型适用范围（AOA）'),
     aoaTools(p),
@@ -216,6 +255,12 @@ export function modelsForm(s) {
     selectionTools(p),
     solverNotes(p),
     p.bigboss_options && message('此工程沿用旧版 Bigboss 参数，切换参考参数前须从完整配置中关闭。','warn'),
+    !s.validateOnly && extra('单模型诊断范围',
+      hint('各项留空表示全部。按算法名称或环境变量名填写，多个名称用逗号分隔。'),
+      text(p,'diagnostic_models','诊断算法','list',p.models.join(', ')),
+      grid(text(p,'importance_variables','置换重要性变量','list','全部变量'),
+        text(p,'curve_variables','响应曲线变量','list','全部变量')),
+      hint('置换次数为 0 时不计算变量重要性。双变量响应曲线至少选择两个变量。集合组诊断在下方单独设置。')),
     extra('算法参数与响应曲线',
       grid(select(p,'formula','GLM 公式',{simple:'一次项',quadratic:'二次项',polynomial:'三次多项式',s_smoother:'平滑项'}),
         num(p,'ridge','岭系数',0,null,'any'),num(p,'interactions','交互项阶数',0,2),
@@ -258,8 +303,15 @@ export function modelsForm(s) {
       extra('成员来源与独立筛选规则',
         grid(select(p,'member_source','成员来源',{full:'全量模型',folds:'折模型',both:'全量与折模型'}),
           select(p,'em_by','分组方式',{'PA+run':'逐次集合',PA:'按背景组','PA+algo':'按背景与算法',algo:'按算法',all:'合并所有重复'}),
-          select(p,'selection_dataset','筛选依据',{auto:'优先验证折',calibration:'校准集',validation:'验证折',evaluation:'独立评估集'}),
-          num(p,'weight_decay','权重衰减',1,null,'any',true)),
+          select(p,'selection_dataset','筛选依据',{auto:'自动（折模型用验证，全量用校准）',biomod:'biomod2 全组统一',calibration:'校准集',validation:'验证折',evaluation:'独立评估集'}),
+          num(p,'weight_decay','EMwmean 权重衰减 d',Number.MIN_VALUE,null,'any',true)),
+        html`<small>可填写任意正数，留空使用默认权重。</small>
+          <p class="notice warn" role="status" id="weight-direction" ${!(p.weight_decay>0 && p.weight_decay<1)&&'hidden'}>
+            当前 0 &lt; d &lt; 1，排名较低的成员会获得更高权重。请确认方向符合预期。
+          </p>`,
+        p.selection_dataset==='biomod' && message('原模型目录中有验证得分时，全组统一按验证集筛选。缺分成员不回退到校准得分。'+
+          (p.member_source==='full'?'只选全量模型可能没有可用成员，建议选择折模型或全量与折模型。':'')+'使用自定义评分时按所填数值筛选。',
+          p.member_source==='full'?'warn':'info'),
         text(p,'chosen_members','限定成员编号','list','可选，多个编号以逗号分隔'),
         !list(p.ensemble_rules).length && grid(select(p,'selection_metric','单项筛选指标',{'':'不筛选',...titles(filters)}),
           num(p,'score_threshold','筛选分数阈值',-1e12,null,'any',true)),
@@ -269,15 +321,17 @@ export function modelsForm(s) {
         html`<div><button class="utility" data-act="add-rule">${icon('plus')} 添加独立规则</button></div>`,
         hint('独立规则分别筛选成员，添加后暂停单项筛选。全数据模型没有自己的留出折。')),
       extra('集合组诊断'+(p.group_diagnostics?' · 已启用':''),
-        html`<label class="check"><input id="group-diagnostics" type="checkbox" ${p.group_diagnostics && 'checked'}>计算组内变量重要性与响应曲线</label>`,
-        hint('仅使用实际贡献成员的共同训练样本。变量和集合组留空时全选。'),
+        html`<label class="check"><input id="group-diagnostics" type="checkbox" ${p.group_diagnostics && 'checked'}>启用集合组诊断</label>`,
+        hint('响应曲线和组内重要性使用实际贡献成员的共同训练样本。变量和组名留空时全选。'),
+        p.group_diagnostics && check(p,'group_diagnostics.pooled_oof','按样本合并留出成员预测并评估'),
+        p.group_diagnostics?.pooled_oof && hint('每条记录仅使用未训练该行的折模型。请在成员来源中选择折模型或全量与折模型。成员筛选可能已用过验证分数。'),
         p.group_diagnostics && grid(
           text(p,'group_diagnostics.variables','环境预测变量','list','多个名称以逗号分隔'),
           text(p,'group_diagnostics.groups','集合组编号','list','多个编号以逗号分隔'),
           num(p,'group_diagnostics.importance_reps','组内置换次数',0,20),
           num(p,'group_diagnostics.curve_points','曲线取值点数',0,501),
           select(p,'group_diagnostics.curve_fixed','其他变量固定值',{mean:'均值',median:'中位数',min:'最小值',max:'最大值'})),
-        p.group_diagnostics && hint('置换可选 0 至 20 次，曲线可选 0 或 2 至 501 点。0 表示关闭，至少保留一项。结果写入各集合组目录。')))}
+        p.group_diagnostics && hint('置换可选 0 至 20 次，曲线可选 0 或 2 至 501 点。设为 0 可关闭对应输出。仅需合并留出评估时，可将两者设为 0。')))}
 
     ${!s.validateOnly && extra('多物种批量训练',
       hint('为每个物种选择一份独立 CSV。提交前可核对清单，同一批最多 16 项。'),
@@ -290,7 +344,7 @@ export function modelsForm(s) {
       ${s.validateOnly ? html`<button class="primary" data-act="validate" id="validate">开始交叉验证</button>` :
         html`<button class="primary" data-act="train" id="train">开始建模</button>`}</div>`;
 }
-function scenes(p,group,title,explain) {
+export function scenes(p,group,title,explain) {
   const items = entries(p[group]);
   return section(title, hint(explain),
     items.map(([name,paths]) => html`<div class="scene">
@@ -301,17 +355,49 @@ function scenes(p,group,title,explain) {
     </div>`),
     html`<div><button class="utility" data-act="scene" data-group="${group}">${icon('plus')} ${group==='scenarios' ? '添加情景' : '添加预测栈'}</button></div>`);
 }
+function exportScale(p) {
+  const thousand=binary(p)||p.response==='relative';
+  if (!thousand && !['count','abundance'].includes(p.response)) return '';
+  return section('预测值导出副本',
+    thousand?check(p,'projection_on_0_1000','另存一份 0–1000 尺度的预测值'):
+      num(p,'projection_digits','副本保留小数位数（留空不生成）',0,9,1,true),
+    !thousand && hint('可填 0 至 9 的整数，0 表示取整。'),
+    hint('仅将单模型与集合的主预测值额外写入 scaled/，用于交流。原始预测、阈值、集合计算和正式图层保持不变。'));
+}
+
 export function projectionForm(s) {
   const p = s.sourceResponse ? {...s.project,response:s.sourceResponse} : s.project;
   const stack = entries(p.prediction_stacks).length > 0;
   const rasters = paths => list(paths).length && paths.every(v => /\.tiff?$/i.test(v));
   const periods = [...(!stack && rasters(p.layers) ? ['current'] : []),
     ...entries(stack ? p.prediction_stacks : p.scenarios).filter(([,v]) => rasters(v)).map(([key])=>key)];
-  const candidates = s.runs.filter(r => ['train','assemble'].includes(r.kind) && r.status==='completed');
+  const candidates=s.runs.filter(r=>['train','assemble','enmeval'].includes(r.kind)&&r.status==='completed');
+  const source=html`<label>选择运行<select id="run-source">${option('','使用当前工程，随训练投影',s.source)}
+    ${candidates.map(r=>option(r.id,(r.kind==='enmeval'?'ENMeval · ':'')+r.name+' · '+shortId(r.id),s.source))}</select></label>`;
+  if (s.source && s.sourceEnm) {
+    const vars=list(s.sourceEnm.variables);
+    return html`<div id="enm-replay" class="stack">
+      ${section('用已保存模型投影',source,
+        message('沿用原模型的预测尺度和限幅。只读取新环境，不重新拟合或评估。'),
+        vars.length>0 && hint('所需变量 · '+vars.join('、')),
+        !s.members ? hint('正在读取模型清单…') : s.members.length ? html`
+          <h3>已保存的全量模型 · ${s.members.length}</h3>
+          <small>ENM002 表示候选 #2。留空使用全部已保存模型。</small>
+          ${choices(p,'projection_members',s.members)}
+          ${p.projection_members.some(m=>!s.members.includes(m)) && html`<div>
+            ${message('所选模型编号不在该归档中。','warn')}<button class="link" data-act="clean-members">移除无效编号</button></div>`}`:
+          message('此运行没有可供投影的全量模型，请切换来源。','warn'))}
+      ${section('新环境',fileField(p,'layers','选择一张包含所需列的 CSV 或一组同名 GeoTIFF。只投影附加情景时可留空。'),
+        extra('栅格对齐、模板与掩膜'+(p.mask||p.template?' · 已选择文件':''),
+          select(p,'alignment','栅格对齐方式',{strict:'严格对齐',nearest:'最邻近重采样',bilinear:'双线性重采样'}),
+          fileField(p,'template'),fileField(p,'mask')))}
+      ${scenes(p,'scenarios','附加情景','可同时投影到不同环境，每个情景选择一张 CSV 或一组栅格。')}
+      ${!p.layers.length && !entries(p.scenarios).length && message('请先添加一个新环境或情景。')}
+      <div class="row end"><button id="project" class="primary" data-act="project">用已保存模型投影</button></div>
+    </div>`;
+  }
   return html`
-    ${section('模型来源',
-      html`<label>选择运行<select id="run-source">${option('','使用当前工程，随训练投影',s.source)}
-        ${candidates.map(r => option(r.id, r.name+' · '+r.id, s.source))}</select></label>`,
+    ${section('模型来源',source,
       s.source && (!s.members ? hint('正在读取归档成员…') :
         extra('归档成员 · '+s.members.length,hint('留空使用默认成员。单独选择折模型后可以直接投影。'),
           choices(p,'projection_members',s.members))),
@@ -323,12 +409,17 @@ export function projectionForm(s) {
           <button class="link" data-act="clean-members">移除无效编号</button></div>`)}
     ${scenes(p,'scenarios','环境情景','为每期选择与训练变量同名的栅格，或含全部变量的单个 CSV。')}
     ${s.source && scenes(p,'prediction_stacks','已有单模型预测栈','同一时段使用成员预测图或一张预测表。只要有预测栈，批量投影就忽略环境输入，不生成环境外推计数。')}
+    ${s.source && stack && section('成员预测缺失',
+      check(p,'ensemble_na_rm','仅使用当前位置有有效预测的成员'),
+      hint('按位置记录可用成员数量。正式结果与严格 R 参考口径分别保存，便于核对权重差异。'))}
+    ${(!s.validateOnly || s.source) && (!s.source || s.sourceResponse) && exportScale(p)}
     ${climateTools(s)}
     ${binary(p) && section('二值与过滤输出',
       hint('两栏独立选择。每期复用相应训练截断值，低于截断值时过滤图记为 0。'),
       html`<h3>二值图</h3>${choices(p,'binary_metrics',s.boot.metrics)}
         <h3>过滤图</h3>${choices(p,'filter_metrics',s.boot.metrics)}`)}
-    ${(binary(p) || p.response==='ordinal') && section('范围变化',
+    ${p.response!=='multiclass' && section('范围变化',
+      !binary(p) && p.response!=='ordinal' && hint('数值响应比较两端共同有效像元的数值升降。非零持平、零持平分别统计，数值变化不表示适生区增减。'),
       hint('明确指定配对后仅计算所列方向。默认从 current 指向其他栅格情景。'),
       periods.length >= 2 ? html`<div class="pair-form">
         <label>起点<select id="from">${periods.map(v=>option(v,v,periods[0]))}</select></label>
@@ -358,7 +449,7 @@ export function normalize(defaults, input, {fresh=false}={}) {
   if (Object.hasOwn(p.parameters,'maxnet_iterations') && !validMaxnetLimit(p.parameters.maxnet_iterations)) {
     throw new Error('MAXNET 迭代上限需为 50 至 20,000 之间的整数。');
   }
-  for (const key of ['models','layers','table_columns','binary_metrics','filter_metrics','projection_members','range_pairs','ensemble_rules']) {
+  for (const key of ['models','layers','table_columns','binary_metrics','filter_metrics','projection_members','range_pairs','ensemble_rules','diagnostic_models','importance_variables','curve_variables']) {
     if (p[key] != null && !Array.isArray(p[key])) throw new Error(key + ' 需要列表。');
     p[key] ??= [];
   }
@@ -381,6 +472,10 @@ export function normalize(defaults, input, {fresh=false}={}) {
     throw new Error('MAXNET 候选迭代上限需为 50 至 20,000 之间的整数。');
   }
   if (!Object.hasOwn(responses,p.response)) throw new Error('响应类型无法识别。');
+  if (p.projection_digits!=null && (!Number.isInteger(p.projection_digits)||p.projection_digits<0||p.projection_digits>9))
+    throw new Error('预测副本的小数位数须为 0 至 9 的整数，或留空。');
+  if (p.projection_on_0_1000 && p.projection_digits!=null)
+    throw new Error('预测副本只能使用一种导出尺度。');
   normalizeAdvanced(p);
   return JSON.parse(JSON.stringify(p));
 }
@@ -401,7 +496,9 @@ export function changeResponse(p, response, boot) {
     Object.assign(p,{binary_metrics:[],filter_metrics:[],scale_models:false,auto_threshold:false,env_filter:[],env_keep:undefined,env_seed:undefined});
     if (p.cv==='biomod_sample') p.cv='kfold';
   }
-  if (!binary(p) && response!=='ordinal') p.range_pairs=[];
+  if (!binary(p) && response!=='relative') p.projection_on_0_1000=false;
+  if (!['count','abundance'].includes(response)) p.projection_digits=null;
+  if (response==='multiclass') p.range_pairs=[];
   if (category(p)) p.climate_groups=[];
   cleared.delete(p);
 }
@@ -409,7 +506,7 @@ export function changeResponse(p, response, boot) {
 export function updateField(p,el) {
   const key = el.dataset.field;
   const parts = key.split('.');
-  const owner = parts.length === 1 ? p : p[parts[0]];
+  const owner = key.startsWith('parameters.glm_tuning.')?p.parameters.glm_tuning:parts.length===1?p:p[parts[0]];
   const field = parts.at(-1);
   if (!owner || ['__proto__','prototype','constructor'].includes(field)) return;
   let value = el.value;
@@ -423,10 +520,19 @@ export function updateField(p,el) {
   }
   if (['tuning_metric','selection_metric'].includes(key) && !value) value=null;
   if (['tree.cta_xval','tree.gbm_cv_folds'].includes(key)) el.setCustomValidity(value===1?'请输入 0 关闭，或至少 2 折。':'');
+  if (key==='weight_decay') {
+    el.setCustomValidity(value!=null && !(value>0)?'权重衰减必须大于 0，或留空。':'');
+    const hint=document.getElementById('weight-direction');
+    if (hint) hint.hidden=!(value>0 && value<1);
+  }
   if (key==='group_diagnostics.curve_points') {
     el.setCustomValidity(value===1?'曲线取值点数应为 0 或 2 至 501。':'');
   }
-  if (el.checkValidity()) owner[field]=value;
+  if (el.checkValidity()) {
+    owner[field]=value;
+    if (key==='projection_digits' && value!=null) p.projection_on_0_1000=false;
+    if (key==='projection_on_0_1000' && value) p.projection_digits=null;
+  }
   if (key==='cv') {
     if (!['random','calibration','biomod_random','biomod_sample','group','grid','user','kfold'].includes(value)) p.cv_buffer_km=0;
     if (value!=='grid') p.cv_block_km=0;

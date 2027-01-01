@@ -316,6 +316,9 @@ pub fn project_batch(
         if let Some((name, j)) = &job.individual {
             restrict(&mut p, &mut b, &mut t, name, *j)?;
         }
+        p.ensemble_na_rm = stacks && plan.ensemble_na_rm;
+        p.projection_on_0_1000 = plan.projection_on_0_1000;
+        p.projection_digits = plan.projection_digits;
         p.binary_metrics = plan.binary_metrics.clone();
         p.filter_metrics = plan.filter_metrics.clone();
         p.range_pairs = plan.range_pairs.clone();
@@ -460,7 +463,7 @@ pub fn project_batch(
         {
             return Err("SDMFLOW_SOURCE_CHANGED".into());
         }
-        records.push(json!({"id":job.id,"path":rel,"members":b.names,"model_sha256":model_sha,"project_sha256":audit["project_sha256"],"template_sha256":template,"method":p.ensemble,"stack_columns":stacks.then_some(&stack_names),"cutoff":p.cutoff,"weights":b.reference.as_ref().unwrap_or(&b.weights),"selected":b.selected}));
+        records.push(json!({"id":job.id,"path":rel,"members":b.names,"model_sha256":model_sha,"project_sha256":audit["project_sha256"],"template_sha256":template,"method":p.ensemble,"stack_columns":stacks.then_some(&stack_names),"ensemble_na_rm":p.ensemble_na_rm,"cutoff":p.cutoff,"weights":b.reference.as_ref().unwrap_or(&b.weights),"selected":b.selected}));
         tasks.push((job.id.clone(), rel));
     }
     summary(dir, &tasks)?;
@@ -468,10 +471,12 @@ pub fn project_batch(
     {
         return Err("SDMFLOW_SOURCE_CHANGED".into());
     }
-    save(
-        &dir.join("projection.json"),
-        &json!({"status":"complete","source":root,"audit_sha256":root_sha,"inputs":inputs,"sha256":digests,"prediction_stacks":stacks,"jobs":records,"binary_metrics":plan.binary_metrics,"filter_metrics":plan.filter_metrics,"range_pairs":plan.range_pairs}),
-    )?;
+    let mut report = json!({"status":"complete","source":root,"audit_sha256":root_sha,"inputs":inputs,"sha256":digests,"prediction_stacks":stacks,"ensemble_na_rm":stacks&&plan.ensemble_na_rm,"jobs":records,"binary_metrics":plan.binary_metrics,"filter_metrics":plan.filter_metrics,"range_pairs":plan.range_pairs});
+    if plan.projection_on_0_1000 || plan.projection_digits.is_some() {
+        report["projection_on_0_1000"] = json!(plan.projection_on_0_1000);
+        report["projection_digits"] = json!(plan.projection_digits);
+    }
+    save(&dir.join("projection.json"), &report)?;
     archive::seal(dir, "projection.json", progress)?;
     progress.check()?;
     let v = views.ok_or("SDMFLOW_EMPTY_PROJECTION")?;

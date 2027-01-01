@@ -176,8 +176,24 @@ pub(super) fn ordered<T: Send>(
         }
         result
     };
-    let mut results: Vec<Option<T>> = (0..tasks.len()).map(|_| None).collect();
-    if plan.worker_limit == 1 {
+    let results = dispatch(tasks.len(), plan.worker_limit, |index| tasks[index].2, run)?;
+    progress.check()?;
+    plan.peak_active = peak.load(Ordering::Relaxed);
+    Ok(results)
+}
+
+/// Execute bounded independent jobs and always publish their input order.
+pub(super) fn dispatch<T: Send>(
+    n: usize,
+    limit: usize,
+    serial: impl Fn(usize) -> bool + Sync,
+    run: impl Fn(usize) -> std::result::Result<T, String> + Sync,
+) -> Result<Vec<T>> {
+    if limit == 0 || limit > MAX_WORKERS {
+        return Err("SDMFLOW_WORKERS".into());
+    }
+    let mut results: Vec<Option<T>> = (0..n).map(|_| None).collect();
+    if limit == 1 {
         for (index, item) in results.iter_mut().enumerate() {
             *item = Some(run(index)?);
         }
@@ -189,10 +205,10 @@ pub(super) fn ordered<T: Send>(
             let mut partial = Vec::new();
             while !stop.load(Ordering::Acquire) {
                 let idx = next.fetch_add(1, Ordering::Relaxed);
-                if idx >= tasks.len() {
+                if idx >= n {
                     break;
                 }
-                if tasks[idx].2 {
+                if serial(idx) {
                     continue;
                 }
                 let item = run(idx);
@@ -206,7 +222,7 @@ pub(super) fn ordered<T: Send>(
         let mut failures = vec![];
         thread::scope(|scope| -> Result<()> {
             let mut handles = Vec::new();
-            for i in 0..plan.worker_limit {
+            for i in 0..limit {
                 let builder = thread::Builder::new()
                     .name(format!("sdmflow-fit-{i}"))
                     .stack_size(4 * 1024 * 1024);
@@ -240,14 +256,12 @@ pub(super) fn ordered<T: Send>(
         if let Some((_, error)) = failures.into_iter().min_by_key(|f| f.0) {
             return Err(error.into());
         }
-        for (index, (_, _, java)) in tasks.iter().enumerate() {
-            if *java {
-                results[index] = Some(run(index)?);
+        for (index, item) in results.iter_mut().enumerate() {
+            if serial(index) {
+                *item = Some(run(index)?);
             }
         }
     }
-    progress.check()?;
-    plan.peak_active = peak.load(Ordering::Relaxed);
     results
         .into_iter()
         .map(|item| item.ok_or_else(|| "SDMFLOW_JOB_MISSING".into()))

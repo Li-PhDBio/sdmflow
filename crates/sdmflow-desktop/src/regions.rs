@@ -32,6 +32,7 @@ fn product(layer: &Path) -> Result<(&'static str, Vec<&'static str>)> {
     let basis = match kind {
         Kind::Binary => return Ok(("binary", vec!["不适生", "适生"])),
         Kind::Change => "binary_occupancy",
+        Kind::NumericChange => "numeric_change",
         Kind::OrdinalChange => "ordinal_grade",
         Kind::UnknownChange => {
             return Err("SDMFLOW_REGION_BASIS: 变化图缺少有效的 range.json 统计依据".into())

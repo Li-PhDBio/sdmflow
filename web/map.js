@@ -110,7 +110,7 @@ export function mountMap(id, layers, uploadLimit) {
       image.hidden=false;
       loading.hidden=true;
       $('#map-shape',root).textContent=next.cols+' × '+next.rows+' 像元';
-      const isChange=['Change','OrdinalChange','UnknownChange'].includes(next.kind);
+      const isChange=['Change','OrdinalChange','NumericChange','UnknownChange'].includes(next.kind);
       legend.className=isChange?'change-key':next.kind==='Binary'?'binary-key':'scale-key';
       if (next.min==null && !isChange && next.kind!=='Binary') legend.className='';
       const description=descriptionFor(layers[picker.selectedIndex].name);

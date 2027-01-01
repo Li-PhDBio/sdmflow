@@ -77,8 +77,13 @@ pub(super) fn validate(p: &Project) -> Result<()> {
     Ok(())
 }
 
+// Temporary marker between CSV parsing and design construction. It never
+// leaves this phase as a fold number or a training role.
+pub(super) const MASKED: usize = usize::MAX;
+
 #[derive(Default)]
 pub(super) struct Design {
+    pub(super) masked: usize,
     groups: Vec<String>,
     grid: Option<GridLayout>,
     excluded: Vec<(u32, Option<usize>, f64, f64)>,
@@ -361,6 +366,12 @@ impl Design {
             for row in self.training(rows, fold) {
                 seen[if classes == 1 { 0 } else { row.y as usize }] = true;
             }
+            if self.masked > 0 && seen.contains(&false) {
+                return Err(format!(
+                    "SDMFLOW_CV_MASK_EMPTY: 第 {fold} 折排除 NA 后缺少必要的训练类别"
+                )
+                .into());
+            }
             if seen.contains(&false) {
                 return Err(format!("SDMFLOW_CV_BUFFER_EMPTY: 第 {fold} 折缓冲后训练集为空或缺少必要类别，请减小距离或更改分折").into());
             }
@@ -394,6 +405,32 @@ impl Design {
 
     /// Keep the existing single-holdout policy: remove exclusions even from the full fit.
     pub(super) fn exclude(
+        &mut self,
+        p: &Project,
+        rows: &mut Vec<Record>,
+        dropped: &mut Vec<(usize, &'static str)>,
+        protected: &mut Vec<u32>,
+        folds: usize,
+        progress: &Progress,
+    ) -> Result<()> {
+        self.distance_exclusions(p, rows, dropped, protected, folds, progress)?;
+        if p.cv != "calibration" || !rows.iter().any(|r| r.fold == MASKED) {
+            return Ok(());
+        }
+        if p.aoa {
+            return Err("SDMFLOW_CV_MASK_AOA: 适用范围计算暂不接受分折排除项".into());
+        }
+        self.omitted.resize(rows.len(), 0);
+        for (i, row) in rows.iter_mut().enumerate() {
+            if row.fold == MASKED {
+                self.omitted[i] |= 1 << 1;
+                self.masked += 1;
+                row.fold = 0;
+            }
+        }
+        Ok(())
+    }
+    fn distance_exclusions(
         &mut self,
         p: &Project,
         rows: &mut Vec<Record>,
@@ -468,7 +505,7 @@ impl Design {
         progress: &Progress,
         full_fit: bool,
     ) -> Result<()> {
-        if self.groups.is_empty() && p.cv_buffer_km == 0. {
+        if self.groups.is_empty() && p.cv_buffer_km == 0. && self.masked == 0 {
             return Ok(());
         }
         let mut writer = csv::Writer::from_path(dir.join("cv_roles.csv"))?;
@@ -495,7 +532,15 @@ impl Design {
                 let (column, role, reason) = if r.fold == fold {
                     (1, "validation", "")
                 } else if self.omitted(i, fold) {
-                    (2, "excluded", "within_buffer")
+                    (
+                        2,
+                        "excluded",
+                        if self.masked > 0 {
+                            "user_mask"
+                        } else {
+                            "within_buffer"
+                        },
+                    )
                 } else {
                     (0, "training", "")
                 };
@@ -532,6 +577,8 @@ impl Design {
             "retained_only"
         };
         let note = match scope {
+            _ if self.masked>0 && full_fit=>"用户掩码中的 NA 行不进入本轮训练、调参或验证，仅参加全量模型。距离缓冲和独立评估行不参加全量模型。",
+            _ if self.masked>0=>"仅进行分折验证。用户掩码中的 NA 行不参加本轮训练、调参或验证。",
             "all_eligible" => "缓冲按外折独立生效。排除行不参加该折训练、内层调参或验证，不改变其在其他折的角色。全量拟合使用全部有效样本，不含外部评估行。",
             "none" => "仅进行分折验证，没有全量拟合。每折缓冲排除行和外部评估行不参加该折训练。",
             _ => "全量拟合包括本次保留的训练行与验证行，不包括缓冲排除行和外部评估行。",
@@ -542,7 +589,7 @@ impl Design {
             "grid":self.grid, "buffer_km":p.cv_buffer_km, "sphere_radius_km":6378.137,
             "roles":"cv_roles.csv", "fold_counts":fold_counts, "excluded_roles":excluded,
             "excluded_rows":self.excluded.len()+self.omitted.iter().filter(|&&m| m!=0).count(),
-            "buffer_scope":if self.buffered() {"per_outer_fold"} else if p.cv_buffer_km>0. {"holdout"} else {"none"},
+            "user_exclusions":self.masked,"buffer_scope":if per_fold(p) {"per_outer_fold"} else if p.cv_buffer_km>0. {"holdout"} else {"none"},
             "full_fit_rows":if full_fit { rows.len() } else { 0 },
             "full_fit_scope":scope, "scope_note":note
         });

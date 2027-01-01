@@ -1,15 +1,17 @@
 import {html, icon, list, entries, fmt, shortId, message, active, kindText, stateText} from './ui.js';
 import {cvNames, responses, dataForm, samplingForm, modelsForm, projectionForm} from './forms.js';
 import {workflow} from './workflow.js';
+import {biomodForm} from './biomod.js';
+import {enmForm} from './enmeval.js';
 import {projectRows, runRows, resultHeader, summaryMarkup} from './results.js';
 
-const titles = {home:'首页',workflow:'工作流',projects:'工程库',data:'工程数据',sampling:'采样与分折',models:'模型与集合',projection:'情景投影',results:'结果与地图',history:'任务历史'};
+const titles = {biomod:'biomod2 工具',enmeval:'ENMeval',home:'首页',workflow:'工作流',projects:'工程库',data:'工程数据',sampling:'采样与分折',models:'模型与集合',projection:'情景投影',results:'结果与地图',history:'任务历史'};
 export const steps = ['data','sampling','models','projection'];
 export function navigation(page) {
   const item = key => html`<button data-page="${key}" aria-current="${page===key?'page':'false'}">
     ${icon(key==='workflow'?'models':key)}<span>${titles[key]}</span></button>`;
   return html`<div>${item('home')}${item('workflow')}${item('projects')}</div><small>建模流程</small>
-    <div>${steps.map(item)}${item('results')}</div><small>服务器</small><div>${item('history')}</div>`;
+    <div>${steps.map(item)}${item('results')}</div><small>独立分析</small><div>${item('biomod')}${item('enmeval')}</div><small>服务器</small><div>${item('history')}</div>`;
 }
 function home(s) {
   return html`<div class="page-head"><div><p class="eyebrow">物种分布建模</p><h1>研究工作台</h1></div>
@@ -52,7 +54,11 @@ export function inspector(s) {
     s.page==='projection'?(archive?['project','去投影']:!s.validateOnly?['train','去建模并投影']:null):null;
   const col=list(s.preview?.headers).findIndex(k=>['species','scientificname','物种'].includes(k.trim().toLowerCase()));
   const species=Array.from(new Set(list(s.preview?.rows).map(r=>r[col]).filter(Boolean)));
-  const rows=archive ? [
+  const rows=archive && s.sourceEnm ? [
+    ['模型来源','ENMeval'],['可用模型',s.members?fmt(s.members.length):'读取中'],
+    ['选择模型',p.projection_members.length || '全部'],['新环境文件',p.layers.length],['附加情景',entries(p.scenarios).length],
+    ['计算方式','只做预测']
+  ] : archive ? [
     ['归档响应',responses[s.sourceResponse] || '读取中'],
     ['可用成员',s.members?fmt(s.members.length):'读取中'],
     ['选定成员',p.projection_members.length || '自动选择'],
@@ -96,6 +102,8 @@ export function pageView(s) {
       ${page==='data' && html`<button class="link" id="example" data-act="example">打开示例</button>`}
     </div></div>`;
   if (page==='home') return home(s);
+  if (page==='biomod') return html`${header}${biomodForm(s)}`;
+  if (page==='enmeval') return html`${header}${enmForm(s)}`;
   if (page==='workflow') return html`${header}${workflow(s)}`;
   if (steps.includes(page)) {
     const i=steps.indexOf(page),view={data:dataForm,sampling:samplingForm,models:modelsForm,projection:projectionForm}[page];

@@ -1,11 +1,16 @@
 //! Offline browser front end for the same modelling engine as the desktop application.
 mod candidates;
+mod connection;
 mod downloads;
 mod error;
+mod gate;
 mod geography;
+mod inline;
 mod inputs;
 mod jobs;
+mod listen;
 mod maps;
+mod models;
 mod results;
 mod storage;
 mod workflow;
@@ -39,6 +44,7 @@ struct App {
     limit: u64,
     uploads: Arc<Semaphore>,
     readers: Arc<Semaphore>,
+    compute: Arc<Semaphore>,
     views: maps::Views,
 }
 async fn authorize(State(s): State<App>, req: Request, next: Next) -> Response {
@@ -57,7 +63,16 @@ async fn authorize(State(s): State<App>, req: Request, next: Next) -> Response {
         )
         .into_response();
     }
-    next.run(req).await
+    if matches!(
+        *req.method(),
+        axum::http::Method::GET | axum::http::Method::HEAD
+    ) {
+        return next.run(req).await;
+    }
+    match gate::admit(&s.store.root) {
+        Ok(permit) => gate::protect(permit, next.run(req)).await,
+        Err(e) => e.into_response(),
+    }
 }
 async fn headers(req: Request, next: Next) -> Response {
     let mut res = next.run(req).await;
@@ -122,11 +137,16 @@ async fn config(State(s): State<App>, Path(id): Path<String>) -> Result<Json<Val
 fn router(s: App) -> Router {
     let api = Router::new()
         .route("/bootstrap", get(bootstrap))
+        .route("/connection", get(connection::info))
+        .route("/connection/plan", post(connection::plan))
         .route("/files", get(inputs::files))
         .route("/upload", put(inputs::upload))
         .route("/preview", get(inputs::preview))
         .route("/raster", get(inputs::raster))
         .route("/example", post(inputs::sample))
+        .route("/enmeval/lambdas", post(inline::lambdas))
+        .route("/biomod/statistics", post(inline::statistics))
+        .route("/runs/{id}/models", get(models::list))
         .route("/spatial-range", post(geography::range))
         .route("/areas", post(geography::area))
         .route("/landscape", post(geography::landscape))
@@ -204,61 +224,71 @@ fn settings() -> Result<App> {
         limit,
         uploads: Arc::new(Semaphore::new(4)),
         readers: Arc::new(Semaphore::new(3)),
+        compute: Arc::new(Semaphore::new(3)),
         views: Default::default(),
     })
 }
 
+const USAGE: &str =
+    "用法：sdmflow-server [--port 端口 | health | token | port-pause | port-resume | --version]";
+async fn start(port: Option<&str>) -> Result<()> {
+    let listener = listen::bind(port).await?;
+    let address = listener.local_addr()?;
+    let info = connection::Connection::load(address.port())?;
+    let app = settings()?;
+    // A replacement must remain read-only until the operator commits the
+    // healthy port mapping. After an interruption, only port-resume can clear it.
+    listen::record(&app.store.root, address)?;
+    println!("Sdmflow {VERSION} listening on {address}. Access token is stored in the workspace.");
+    axum::serve(listener, router(app).layer(axum::Extension(info))).await?;
+    Ok(())
+}
 #[tokio::main(flavor = "multi_thread", worker_threads = 3)]
 async fn main() {
-    match std::env::args().nth(1).as_deref() {
-        Some("token") => {
-            let token =
-                std::fs::read_to_string(workspace().join("access-token")).expect("密钥尚未生成");
-            println!("{}", token.trim());
-            return;
-        }
-        Some("health") => {
-            if !probe().unwrap_or(false) {
-                std::process::exit(1);
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let port = match args.as_slice() {
+        [] => None,
+        [op, p] if op == "--port" => Some(p.as_str()),
+        [arg] if arg.starts_with("--port=") => arg.strip_prefix("--port="),
+        [op] if op == "port-pause" || op == "port-resume" => {
+            let action = if op == "port-pause" {
+                gate::pause
+            } else {
+                gate::resume
+            };
+            if let Err(e) = action(&workspace()) {
+                eprintln!("{} {}", e.1, e.2);
+                std::process::exit(1)
             }
             return;
         }
-        Some("--version") => {
+        [op] if op == "token" => {
+            let Ok(token) = std::fs::read_to_string(workspace().join("access-token")) else {
+                eprintln!("密钥尚未生成");
+                std::process::exit(1)
+            };
+            println!("{}", token.trim());
+            return;
+        }
+        [op] if op == "health" => std::process::exit(i32::from(!listen::probe(&workspace()))),
+        [op] if op == "--version" => {
             println!("Sdmflow {VERSION}");
             return;
         }
-        Some(_) => {
-            eprintln!("用法：sdmflow [health | token | --version]");
+        [op] if op == "--help" => {
+            println!("{USAGE}");
+            return;
+        }
+        _ => {
+            eprintln!("{USAGE}");
             std::process::exit(2);
         }
-        None => {}
-    }
-    let address = std::env::var("SDMFLOW_BIND").unwrap_or_else(|_| "0.0.0.0:8080".into());
-    let listener = tokio::net::TcpListener::bind(&address)
-        .await
-        .expect("SDMFLOW_BIND 端口不可用");
-    let app = settings().unwrap_or_else(|e| {
+    };
+    if let Err(e) = start(port).await {
         eprintln!("{} {}", e.1, e.2);
         std::process::exit(1)
-    });
-    println!("Sdmflow {VERSION} listening on {address}. Access token is stored in the workspace.");
-    axum::serve(listener, router(app))
-        .await
-        .expect("HTTP server stopped");
+    }
 }
-
-fn probe() -> std::io::Result<bool> {
-    use std::io::{BufRead, Write};
-    let address = std::env::var("SDMFLOW_BIND").unwrap_or_else(|_| "0.0.0.0:8080".into());
-    let port = address.rsplit(':').next().unwrap_or("8080");
-    let mut c = std::net::TcpStream::connect(format!("127.0.0.1:{port}"))?;
-    c.set_read_timeout(Some(std::time::Duration::from_secs(2)))?;
-    c.write_all(b"GET /api/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
-    let mut reply = String::new();
-    std::io::BufReader::new(c).read_line(&mut reply)?;
-    Ok(reply.starts_with("HTTP/1.1 200 "))
-}
-
 #[cfg(test)]
 mod project_defaults_027 {
     use super::*;

@@ -1,7 +1,14 @@
 import {api,post,session,query,segment,runPath,download} from './api.js';
+import {connectionFields,bindConnection} from './connection.js';
+import {viewLambdas,enmRequest,normalizeEnm,updateEnm,refreshPlan} from './enmeval.js';
+import {biomodPlan,biomodRequest,biomodAction,updateBiomod} from './biomod.js';
+import {editMaxent,maxentIssue} from './maxent_tuning.js';
+import {mountCatalog,bindGlmSelection} from './model_catalog.js';
+import {mountEnmSummary} from './enmeval_results.js';
+import {pointsDialog} from './enmeval_figures.js';
 import {$,html,paint,icon,ask,toast,fmt,active,kindText,list,entries,nameOf,shortId} from './ui.js';
 import {steps,navigation,pageView,progress,inspector} from './views.js';
-import {checkMaxnet,reviewMaxnet,validationConflicts,fileSlots,normalize,changeResponse,updateField,addRule,editGrid,fillSearch,clearSearch,undoClear} from './forms.js';
+import {glmIssue,checkMaxnet,reviewMaxnet,validationConflicts,fileSlots,normalize,changeResponse,updateField,addRule,editGrid,fillSearch,clearSearch,undoClear} from './forms.js';
 import {chooseFiles} from './files.js';
 import {resultFiles,viewTable,projectRows,runRows} from './results.js';
 import {mountMap} from './map.js';
@@ -15,13 +22,13 @@ import {referencePreset} from './solvers.js';
 import {estimateRange,createArea} from './spatial.js';
 import {advanced,checkAdvanced,runOptions} from './advanced.js';
 
-let s, timer, disposeMap, historyBusy=false, submitting=false;
+let s, timer, disposeMap, disposeEnm, disposeCatalog, historyBusy=false, submitting=false;
 let stamp=0, summaryRequest=0, authEpoch=0;
 const actionsInFlight=new Set();
 const isEditing=()=>s && steps.includes(s.page);
 const byTime=values=>list(values).slice().sort((a,b)=>b.created-a.created);
 const validDraft=()=>{
-  const bad=$('#main input:invalid,#main select:invalid');
+  const bad=$('#main input:invalid,#main select:invalid,#main textarea:invalid');
   if (bad) {
     const panel=bad.closest('details');
     if (panel) panel.open=true;
@@ -62,9 +69,13 @@ function header() {
     ${s.online?'服务器已连接':'正在重连'}<small>v${s.boot.version}</small>`);
 }
 function drawInspector() {
+  if (s.page==='enmeval') refreshPlan(s,submitting);
+  if (s.page==='biomod') biomodPlan(s,submitting);
   if (isEditing() && $('#inspector')) paint('#inspector',inspector(s));
+  const tuningIssue=glmIssue(s.project)||maxentIssue(s.project,s.boot);
   if ($('#validate')) {
     const blockers=validationConflicts(s.project);
+    if (tuningIssue) blockers.push(tuningIssue);
     if (s.checked===false) blockers.push('当前分折未通过核查。请先修改分折。');
 
     paint('#validation-issues',blockers.map(t=>html`<p class="notice warn">${t}</p>`));
@@ -72,26 +83,28 @@ function drawInspector() {
   }
   const train=$('#train');
   if (train) {
-    train.disabled=s.checked===false || submitting;
-    train.title=s.checked===false?'请修正分折后重新核查':'';
+    train.disabled=s.checked===false || submitting || !!tuningIssue;
+    train.title=s.checked===false?'请修正分折后重新核查':tuningIssue;
   }
   for (const id of ['prepare','project','assemble']) {
     const node=$('#'+id);
-    if (node) node.disabled=submitting || (id==='assemble' && entries(s.project.prediction_stacks).length>0);
+    if (node) node.disabled=submitting || (id==='assemble' && entries(s.project.prediction_stacks).length>0) ||
+      (id==='project' && s.source && (!s.members || (s.sourceEnm && (!s.members.length ||
+        !s.project.layers.length && !entries(s.project.scenarios).length))));
   }
 }
 // This only controls draft feedback. The server always checks the actual files again.
 function samplingKey(p) {
-  return JSON.stringify(['observations','evaluation','response','table_columns','layers','mask','template','alignment',
+  return JSON.stringify(['observations','evaluation','na_rm','response','table_columns','layers','mask','template','alignment',
     'cv','cv_group','cv_block_km','cv_buffer_km','cv_column','cv_repetitions','cv_series_length','folds',
     'seed','thin_km','deduplicate','training_fraction','weights','balance','prevalence','categorical','pa_column',
     'pseudo_absence','background','background_sizes','pa_seed','pa_repetitions','min_km','max_km','sre_quantile',
     'calibration_column','aggregation','reference_sampling','factor_priority','priority_masks','screen','env_filter','env_keep','env_seed','bias_layer'].map(key=>p[key]));
 }
-function change() {
+function change(standalone=false) {
   const signature=JSON.stringify(s.project);
   if (s.lastProject!==signature) {
-    const changes=Object.keys(s.editor.stages || {}).filter(kind=>kind!=='prepare'||s.lastSampling!==samplingKey(s.project));
+    const changes=Object.keys(s.editor.stages || {}).filter(kind=>standalone?kind===(standalone===true?'enmeval':standalone):kind!=='biomod' && (kind!=='prepare'||s.lastSampling!==samplingKey(s.project)));
     if (changes.length) s.editor.stale=[...new Set([...list(s.editor.stale),...changes])];
     s.lastProject=signature;
     s.lastSampling=samplingKey(s.project);
@@ -110,6 +123,14 @@ function change() {
 function showOutputs() {
   if ($('#outputs')) paint('#outputs',resultFiles(list(s.summary.files),s.fileQuery,s.fileGroup,s.filePage));
 }
+function placeNavigation() {
+  const nav=$('#navigation'),item=$('[aria-current=page]',nav);
+  if (!item || nav.scrollWidth<=nav.clientWidth) return;
+  const rect=item.getBoundingClientRect(),box=nav.getBoundingClientRect();
+  if (rect.left<box.left || rect.right>box.right)
+    nav.scrollLeft+=rect.left-box.left+(rect.width-box.width)/2;
+}
+window.addEventListener('resize',placeNavigation);
 function render(preserve = false) {
   const old = document.activeElement;
   const activeKey=old?.dataset.field;
@@ -117,8 +138,15 @@ function render(preserve = false) {
   const scroll=window.scrollY;
   disposeMap?.();
   disposeMap=null;
+  disposeEnm?.();
+  disposeEnm=null;
+  disposeCatalog?.();
+  disposeCatalog=null;
   header();
-  paint('#navigation',navigation(s.page));
+  if ($('#navigation [aria-current=page]')?.dataset.page!==s.page) {
+    paint('#navigation',navigation(s.page));
+    placeNavigation();
+  }
   paint('#main',pageView(s));
   paint('#progress',progress(s));
   document.title=($('#main h1')?.textContent || '工作台')+' · Sdmflow';
@@ -127,6 +155,9 @@ function render(preserve = false) {
     if ($('#filter-files')) $('#filter-files').value=s.fileQuery;
     if ($('#file-group')) $('#file-group').value=s.fileGroup;
     showOutputs();
+    disposeCatalog=mountCatalog(s.current,list(s.summary.files));
+    bindGlmSelection(s.summary.metrics,s.runs.find(v=>v.id===s.current)?.kind==='validate');
+    if (s.summary.enmeval) disposeEnm=mountEnmSummary(s.summary);
     disposeMap=mountMap(s.current,list(s.summary.layers),s.boot.upload_limit);
   }
   if (preserve) {
@@ -140,7 +171,7 @@ function go(page) {
   if (!s) return;
   report(null);
   s.page=page;
-  if (steps.includes(page)) s.lastEditor=page;
+  if (steps.includes(page)||['enmeval','biomod'].includes(page)) s.lastEditor=page;
   render();
   $('#main').focus({preventScroll:true});
   window.scrollTo(0,0);
@@ -179,6 +210,7 @@ function viewRun(id) {
 
 function openDraft(name,project,{saved=false,dirty=false,fresh=false,editor=null}={}) {
   const next=normalize(s.boot.defaults,project,{fresh});
+  normalizeEnm(next);
   ++stamp;
   s.preparations.clear();
   s.submissions.clear();
@@ -186,7 +218,7 @@ function openDraft(name,project,{saved=false,dirty=false,fresh=false,editor=null
   s.lastProject=JSON.stringify(next);
   s.lastSampling=samplingKey(next);
   Object.assign(s,{draft:stamp,lastEditor:'data',name:name || '未命名工程',project:next,saved,dirty,table:next.table_columns.length>0,
-    preview:null,validateOnly:false,source:'',sourceResponse:'',members:null,checked:null,checkedKey:null,groupDraft:null,aoaDraft:null,areaUndo:null,rangeUndo:null});
+    preview:null,bm:null,bmPreview:null,validateOnly:false,sourceEnm:null,source:'',sourceResponse:'',members:null,checked:null,checkedKey:null,groupDraft:null,aoaDraft:null,areaUndo:null,rangeUndo:null});
 }
 async function mayReplace() {
   return !s.dirty || !!await ask('替换当前草稿？',
@@ -258,11 +290,13 @@ async function refresh(force) {
   }
 }
 async function loadSource(id) {
-  Object.assign(s,{source:id,sourceResponse:'',members:null});
+  const replay=s.runs.some(r=>r.id===id && r.kind==='enmeval');
+  Object.assign(s,{source:id,sourceResponse:'',members:null,sourceEnm:replay?{}:null});
   if (!id) return;
   const state=s;
   const [config,summary]=await Promise.all([api(runPath(id,'/config')),api(runPath(id,'/summary'))]);
   if (s!==state || s.source!==id) return;
+  if (replay || config.kind==='enmeval') s.sourceEnm=summary.enmeval || {};
   s.members=list(summary.members);
   s.sourceResponse=config.project?.response || '';
   if (s.page==='projection') render(true);
@@ -271,27 +305,38 @@ async function submit(kind) {
   if (submitting || !validDraft()) return;
   const p=s.project;
   const fromArchive=['project','assemble'].includes(kind);
+  const enm=kind==='enmeval',bm=kind==='biomod';
   if (!s.name.trim()) throw new Error('请先填写工程名称。');
-  if (!fromArchive) {
+  if (!fromArchive && !enm && !bm) {
     if (!p.observations) throw new Error('请在工程数据中选择观测记录表。');
     if (!p.layers.length && !p.table_columns.length) throw new Error('请添加环境图层或指定预测变量列。');
     checkAdvanced(p,kind);
-    if (kind==='train'||kind==='validate') checkMaxnet(p);
+    if (kind==='train'||kind==='validate') {
+      const issue=glmIssue(p)||maxentIssue(p,s.boot);
+      if (issue) throw new Error(issue);
+      checkMaxnet(p);
+    }
     const group=p.group_diagnostics;
-    if (kind==='train' && group && !group.curve_points && !group.importance_reps) throw new Error('集合组诊断至少启用一项。请设置曲线取值点数或置换次数，或关闭该选项。');
+    if (kind==='train' && group && !group.pooled_oof && !group.curve_points && !group.importance_reps) throw new Error('集合组诊断至少启用一项。请勾选合并留出评估、设置曲线取值点数或置换次数，或关闭该选项。');
     if (kind==='validate' && validationConflicts(p).length) throw new Error(validationConflicts(p).join(' '));
     if (kind==='train' && s.validateOnly) throw new Error('当前工程处于仅验证模式。请先返回模型设置选择运行方式。');
     if (['train','validate'].includes(kind) && !p.models.length) throw new Error('请至少选择一种可用算法。');
     if (['train','validate'].includes(kind) && s.checked===false) throw new Error('当前分折未通过核查。请修正后再训练。');
-  } else {
+  } else if (fromArchive) {
     if (!s.source || !s.members) throw new Error('请先选择可读取的归档。');
     if (p.projection_members.some(m=>!s.members.includes(m))) throw new Error('归档成员已变化，请重新选择。');
     if (kind==='assemble' && !p.layers.length) throw new Error('重组时请提供当前环境图层或预测变量表。');
   }
   const revision=stamp, state=s, draft=s.draft, submittedKey=samplingKey(p), name=s.name.trim();
-  const identical=!fromArchive && (kind==='train'||!list(p.climate_groups).length) && (p.tune||(!Object.keys(p.search).length && !Object.keys(p.grid).length));
-  const project=runOptions(p,kind);
-  if (fromArchive) {
+  const identical=enm || bm || !fromArchive && (kind==='train'||!list(p.climate_groups).length) && (p.tune||(!Object.keys(p.search).length && !Object.keys(p.grid).length));
+  let project;
+  if (fromArchive && s.sourceEnm) {
+    if (kind!=='project' || !s.members.length) throw new Error('请选择可用的 ENMeval 归档。');
+    if (!p.layers.length && !entries(p.scenarios).length) throw new Error('请先选择投影所需的新环境或情景。');
+    const {layers,projection_members,scenarios,alignment,template,mask}=p;
+    project={layers,projection_members,scenarios,alignment,template,mask};
+  } else project=enm?enmRequest(s):bm?biomodRequest(s):runOptions(fromArchive?{...p,response:s.sourceResponse||p.response}:p,kind);
+  if (fromArchive && !s.sourceEnm) {
     project.response=s.sourceResponse||p.response;
     project.aoa=false;
     delete project.bias_layer;
@@ -340,6 +385,10 @@ function disconnect(message='') {
   clearTimeout(timer);
   disposeMap?.();
   disposeMap=null;
+  disposeEnm?.();
+  disposeEnm=null;
+  disposeCatalog?.();
+  disposeCatalog=null;
   session.clear();
   s=null;
   historyBusy=false;
@@ -377,10 +426,18 @@ async function connect(token) {
 
 async function chooseInput(key) {
   const [title,format,multiple]=fileSlots[key];
-  const p=s.project,initial=multiple?p[key]:[p[key]];
+  const p=s.project,initial=multiple?p[key]:[key==='background_file'?p.enmeval?.background_file:p[key]];
   const type=key==='layers' && s.page==='projection' && s.source ? 'either' : format;
   const files=await chooseFiles({title,type,multiple,initial,limit:s.boot.upload_limit});
   if (!files || p!==s?.project) return;
+  if (key==='background_file') {
+    p.enmeval={...p.enmeval,background_file:files[0]};
+    normalizeEnm(p);
+    change(true);
+    return render(true);
+  }
+  if (key==='evaluation' && p.evaluation!==files[0] && !(s.page==='enmeval' && p.enmeval?.partitions==='user'))
+    delete s.editor.enmeval_user_evaluation;
   p[key]=multiple?files:files[0];
   if (key==='observations') s.preview=null;
   if (key==='layers') prunePairs(p);
@@ -420,11 +477,18 @@ async function editConfiguration() {
     '应用配置',data=>{
       const object=JSON.parse(data.get('data'));
       if (!object || typeof object!=='object' || Array.isArray(object)) throw new Error('需要一个工程对象。');
-      return normalize(s.boot.defaults,object);
+      const parsed=normalize(s.boot.defaults,object);
+      normalizeEnm(parsed);
+      return parsed;
     },true);
   if (!next || !s) return;
+  if (!s.editor.biomod || JSON.stringify(s.project.biomod)!==JSON.stringify(next.biomod)) {
+    delete s.editor.biomod;
+    s.bm=s.bmPreview=null;
+  }
+  if (s.project.evaluation!==next.evaluation) delete s.editor.enmeval_user_evaluation;
   s.project=next;
-  Object.assign(s,{groupDraft:null,aoaDraft:null,areaUndo:null,rangeUndo:null,source:'',sourceResponse:'',members:null});
+  Object.assign(s,{groupDraft:null,aoaDraft:null,areaUndo:null,rangeUndo:null,sourceEnm:null,source:'',sourceResponse:'',members:null});
   s.table=next.table_columns.length>0;
   s.preview=null;
   change();
@@ -437,12 +501,13 @@ function setTheme(value) {
 async function settings() {
   const value=document.documentElement.dataset.theme;
   const data=await ask('外观与连接',html`
-    <label>显示模式<select name="theme">
+    <div class="appearance-settings"><label>显示模式<select name="theme">
       <option value="auto">跟随系统</option>
       <option value="light" ${value==='light' && 'selected'}>浅色</option>
       <option value="dark" ${value==='dark' && 'selected'}>深色</option></select></label>
-    <div><b>Sdmflow ${s.boot.version}</b><small>${s.boot.data_configured?'已挂载只读数据目录':'未挂载外部数据目录，可上传本机文件。'}</small></div>
-    <label class="check"><input type="checkbox" name="exit">退出当前会话并清除访问令牌</label>`,'确定');
+    <div><b>Sdmflow ${s.boot.version}</b><small>${s.boot.data_configured?'已挂载只读数据目录':'未挂载外部数据目录，可上传本机文件。'}</small></div></div>
+    ${connectionFields()}
+    <label class="check"><input type="checkbox" name="exit">退出当前会话并清除访问令牌</label>`,'确定',undefined,true,bindConnection);
   if (!data) return;
   setTheme(data.get('theme'));
   if (data.has('exit') && await mayReplace()) disconnect();
@@ -451,6 +516,24 @@ async function act(action,d) {
   const p=s.project;
   const i=Number(d.index);
   switch(action) {
+    case 'maxent-inner': {
+      if (!validDraft()) return;
+      const next=await editMaxent(s);
+      if (!next || p!==s?.project) return;
+      p.parameters.maxent_tuning=next;
+      break;
+    }
+    case 'maxent-inner-off':delete p.parameters.maxent_tuning;break;
+    case 'bm': {
+      if (!validDraft()) return;
+      const result=await biomodAction(s,d,()=>{
+        if (s?.project===p) {change('biomod');render(true);}
+      });
+      if (!result || s?.project!==p) return;
+      if (result!=='preview') change('biomod');
+      if (s.page==='biomod' && validDraft()) render(true);
+      return;
+    }
     case 'clear':return report(null);
     case 'settings':return settings();
     case 'compare':return compareRuns(s.runs);
@@ -500,15 +583,19 @@ async function act(action,d) {
       if (action==='config' && stamp===origin?.revision && origin?.name===s.name.trim()) {
         const task=s.runs.find(r=>r.id===d.id);
         s.validateOnly=task?.kind==='validate';
-        return go(d.target || (s.validateOnly?'models':'data'));
+        return go(d.target || (['enmeval','biomod'].includes(task?.kind)?task.kind:s.validateOnly?'models':'data'));
       }
       if (!await mayReplace()) return;
       const revision=stamp, priorName=s.name, owner=s;
       const result=await (action==='example' ? post('example') :
         api(action==='open'?'projects/'+segment(d.id):runPath(d.id,'/config')));
       if (s!==owner || (revision!==stamp || priorName!==s.name) && !await mayReplace()) return;
-      openDraft(result.name,result.project,{saved:action==='open',dirty:action==='example',fresh:action==='example',editor:result.editor});
+      const replay=action==='reuse' && result.kind==='enmeval';
+      if (replay) openDraft((result.name+' · 投影').slice(0,80),{},{fresh:true});
+      else openDraft(result.name,result.project,{saved:action==='open',dirty:action==='example',fresh:action==='example',editor:result.editor});
       if (result.kind && d.id) s.editor.stages={[result.kind]:d.id};
+      if (result.kind==='enmeval' && s.project.enmeval?.partitions==='user' && s.project.evaluation)
+        s.editor.enmeval_user_evaluation=true;
       const savedArea=s.editor.applied;
       if (typeof savedArea?.before?.observations==='string' && savedArea.after?.mask===s.project.mask &&
           savedArea.after?.observations===s.project.observations) {
@@ -517,14 +604,15 @@ async function act(action,d) {
       }
       s.validateOnly=result.kind==='validate';
       if (action==='reuse' || result.source) {
+        const task=loadSource(action==='reuse'?d.id:result.source);
         go('projection');
-        return loadSource(action==='reuse'?d.id:result.source);
+        return task;
       }
       if (s.summary && d.id===s.current && s.summary.validation_ready!=null) {
         s.checked=s.summary.validation_ready;
         s.checkedKey=samplingKey(s.project);
       }
-      return go(d.target || (s.validateOnly?'models':'data'));
+      return go(d.target || (['enmeval','biomod'].includes(result.kind)?result.kind:result.editor?.biomod && result.project?.biomod?'biomod':s.validateOnly?'models':'data'));
     }
     case 'batch-species':{
       if (submitting || !validDraft()) return;
@@ -597,6 +685,13 @@ async function act(action,d) {
     }
     case 'pick':return chooseInput(d.key);
     case 'remove-file':
+      if (d.key==='background_file') {
+        p.enmeval.background_file=null;
+        change(true);
+        return render(true);
+      }
+      if (d.key==='evaluation' && !(s.page==='enmeval' && p.enmeval?.partitions==='user'))
+        delete s.editor.enmeval_user_evaluation;
       if (Array.isArray(p[d.key])) p[d.key].splice(i,1);
       else p[d.key]=d.key==='observations'?'':null;
       if (d.key==='observations') s.preview=null;
@@ -640,8 +735,18 @@ async function act(action,d) {
     }
     case 'run':return viewRun(d.id);
     case 'all-results':return viewRun(null);
-    case 'prepare':case 'validate':case 'train':case 'project':case 'assemble':return submit(action);
+    case 'biomod':case 'enmeval':case 'prepare':case 'validate':case 'train':case 'project':case 'assemble':return submit(action);
     case 'cancel':return cancel(d.id);
+    case 'scaled-files': {
+      s.fileGroup='';
+      s.fileQuery='scaled/';
+      s.filePage=0;
+      $('#file-group').value='';
+      $('#filter-files').value=s.fileQuery;
+      showOutputs();
+      $('#filter-files').focus();
+      return;
+    }
     case 'file-page':{
       s.filePage=i;
       showOutputs();
@@ -649,6 +754,8 @@ async function act(action,d) {
       $('#file-group').focus({preventScroll:true});
       return;
     }
+    case 'lambdas':return viewLambdas();
+    case 'enm-points':return pointsDialog(s.current,s.summary.files[i],s.summary.enmeval);
     case 'plot':return viewPlot(s.current,s.summary.files[i]);
     case 'check-table':{
       const element=$('#main [data-act="check-table"][data-index="'+i+'"]');
@@ -680,6 +787,38 @@ async function act(action,d) {
 }
 async function changed(el) {
   const p=s.project;
+  if (el.id==='enm-user-evaluation') {
+    if (!validDraft()) {el.checked=!el.checked;return;}
+    if (el.checked) s.editor.enmeval_user_evaluation=true;
+    else delete s.editor.enmeval_user_evaluation;
+    if (s.editor.stages?.enmeval) s.editor.stale=[...new Set([...list(s.editor.stale),'enmeval'])];
+    change(true);
+    return render(true);
+  }
+  if (el.dataset.bm) {
+    if (el.tagName!=='SELECT' && el.type!=='checkbox') return;
+    if (!validDraft()) {
+      if (el.type==='checkbox') el.checked=!el.checked;
+      else el.value=el.querySelector('[selected]')?.value ?? el.options[0].value;
+      return;
+    }
+    if (updateBiomod(s,el)) {change('biomod');render(true);}
+    return;
+  }
+  if (el.dataset.enm) {
+    if (el.tagName!=='SELECT' && el.type!=='checkbox') return;
+    if (!validDraft()) {
+      if (el.type==='checkbox') el.checked=!el.checked;
+      else if (p.enmeval) el.value=p.enmeval[el.dataset.enm];
+      else el.value=el.querySelector('[selected]')?.value ?? el.options[0].value;
+      return;
+    }
+    if (updateEnm(p,el)) {
+      change(true);
+      if (['algorithm','partitions','do_clamp','mess','mess_reference','aicc_domain'].includes(el.dataset.enm)) render(true);
+    }
+    return;
+  }
   if (el.id==='file-group') {
     s.fileGroup=el.value;
     s.filePage=0;
@@ -694,8 +833,12 @@ async function changed(el) {
     p.aoa=el.checked;
     if (!p.aoa) {s.aoaDraft=p.aoa_options;delete p.aoa_options;}
     else if (s.aoaDraft) p.aoa_options=s.aoaDraft;
+  } else if (el.id==='glm-tuning') {
+    if (el.checked) p.parameters.glm_tuning={do_formula:true,do_step_aic:true,metric_aic:'AIC',
+      metric_eval:['binary','presence'].includes(p.response)?'TSS':'RMSE'};
+    else p.parameters.glm_tuning=null;
   } else if (el.id==='group-diagnostics') {
-    if (el.checked) p.group_diagnostics=s.groupDraft || {variables:[],groups:[],importance_reps:1,curve_points:100,curve_fixed:'mean'};
+    if (el.checked) p.group_diagnostics=s.groupDraft || {variables:[],groups:[],importance_reps:1,curve_points:100,curve_fixed:'mean',pooled_oof:false};
     else {s.groupDraft=p.group_diagnostics;p.group_diagnostics=null;}
   } else if (el.id==='source-mode') {
     const table=el.value==='table';
@@ -750,7 +893,7 @@ async function changed(el) {
     updateField(p,el);
   } else return;
   change();
-  if (!el.dataset.field || ['cv','weights','response','pseudo_absence','tune','aoa','reference_options','parameters.maxnet_solver','parameters.ann_optimizer','dnn_recipe'].includes(el.dataset.field)) render(true);
+  if (!el.dataset.field || el.dataset.field.startsWith('parameters.glm_tuning.') || ['cv','weights','response','pseudo_absence','tune','aoa','reference_options','formula','member_source','selection_dataset','parameters.maxnet_solver','parameters.ann_optimizer','dnn_recipe','group_diagnostics.pooled_oof'].includes(el.dataset.field)) render(true);
 }
 
 $('#shell').addEventListener('click',async event=>{
@@ -783,6 +926,16 @@ $('#shell').addEventListener('click',async event=>{
 $('#shell').addEventListener('input',event=>{
   const el=event.target;
   if (!s) return;
+  if (el.dataset.bm && el.type!=='checkbox' && el.tagName!=='SELECT') {
+    if (updateBiomod(s,el)) change('biomod');
+    else biomodPlan(s,submitting);
+    return;
+  }
+  if (el.dataset.enm && el.type!=='checkbox' && el.tagName!=='SELECT') {
+    if (updateEnm(s.project,el)) change(true);
+    else refreshPlan(s,submitting);
+    return;
+  }
   if (el.id==='project-name') {
     s.name=el.value;
     s.dirty=true;

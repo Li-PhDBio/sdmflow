@@ -79,7 +79,11 @@ impl IntoResponse for Fault {
 pub async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|_| Fault::internal("后台任务异常结束"))?
+    let permit = crate::gate::current();
+    tokio::task::spawn_blocking(move || {
+        let _lease = permit;
+        work()
+    })
+    .await
+    .map_err(|_| Fault::internal("后台任务异常结束"))?
 }

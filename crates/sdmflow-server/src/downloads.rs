@@ -113,10 +113,10 @@ pub async fn archive(State(s): State<App>, Id(id): Id<String>) -> Result<Respons
 
 pub async fn portable(State(s): State<App>, Id(id): Id<String>) -> Result<Response> {
     let run = s.queue.completed(&id)?;
-    if !matches!(run.kind, Kind::Prepare | Kind::Train) {
+    if !matches!(run.kind, Kind::Prepare | Kind::Train | Kind::Enmeval) {
         return Err(Fault::bad(
             "SDMFLOW_PORTABLE_TYPE",
-            "仅可导出来源完整的核查或建模工程",
+            "仅可导出来源完整的核查、建模或 ENMeval 工程",
         ));
     }
     let root = s.store.result(&id)?;

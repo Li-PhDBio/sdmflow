@@ -44,6 +44,18 @@ fn metadata(path: &Path) -> Result<Vec<u8>> {
 }
 fn category(path: &str) -> &'static str {
     let file = path.rsplit('/').next().unwrap_or(path);
+    if path.starts_with("models/ENM") || file == "coefficients.csv" {
+        return "models";
+    }
+    if matches!(file, "environment.csv" | "groups.csv") {
+        return "sampling";
+    }
+    if matches!(file, "results.csv" | "results_partitions.csv") {
+        return "selection";
+    }
+    if file == "rmm.json" {
+        return "reports";
+    }
     if path.contains("folds/selection/") || file.starts_with("inner_") || file.starts_with("tuning")
     {
         return "selection";

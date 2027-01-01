@@ -295,6 +295,9 @@ pub(super) fn write_all(
         "residual_or_misclassification",
     ])?;
     for (i, name) in names.iter().enumerate() {
+        if !p.include_diagnostics(name) {
+            continue;
+        }
         let mut errors = vec![];
         let mut indices = vec![];
         for (obs, &value) in rows.iter().zip(&fit.oof[i]) {
@@ -416,8 +419,9 @@ pub(super) fn surfaces(
     base: &[f64],
     factors: &BTreeMap<usize, Vec<f64>>,
     progress: &super::Progress,
-    resolution: usize,
+    project: &super::Project,
 ) -> Result<()> {
+    let resolution = project.surface_points;
     let mut csv = csv::Writer::from_path(stage.join("bivariate.csv"))?;
     csv.write_record(["model", "x_variable", "y_variable", "x", "y", "prediction"])?;
     let mut doc = format!(
@@ -441,14 +445,23 @@ pub(super) fn surfaces(
         return Err("双变量响应需要至少两个环境变量".into());
     }
     for (name, fit) in bundle.names.iter().zip(&bundle.fits) {
+        if !project.include_diagnostics(name) {
+            continue;
+        }
         let _ = write!(
             doc,
             "<details open><summary>{}</summary><div class=grid>",
             esc(name)
         );
         for i in 0..base.len() {
+            if !project.include_curve(&bundle.variables[i]) {
+                continue;
+            }
             let x = values(i);
             for j in i + 1..base.len() {
+                if !project.include_curve(&bundle.variables[j]) {
+                    continue;
+                }
                 progress.check()?;
                 let y = values(j);
                 let mut row = base.to_vec();

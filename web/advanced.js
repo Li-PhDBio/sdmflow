@@ -283,6 +283,14 @@ export function checkAdvanced(p,kind) {
   const issue=solverConflict(p);
   if (issue) throw new Error(issue);
   const fields=variables(p);
+  if (kind==='train') {
+    for (const key of ['diagnostic_models','importance_variables','curve_variables']) {
+      const allowed=key==='diagnostic_models'?p.models:fields;
+      const invalid=list(p[key]).find((v,i)=>!allowed.includes(v)||p[key].indexOf(v)!==i);
+      if (invalid!=null) throw new Error('单模型诊断中有重复或不存在的项目，请核对 '+invalid+'。');
+    }
+    if (p.bivariate && list(p.curve_variables).length===1) throw new Error('双变量响应曲线至少需要两个变量。请调整诊断范围。');
+  }
   const missing=[...list(p.screen?.protect),...list(p.env_filter).map(v=>v.variable)].filter(k=>!fields.includes(k));
   if (missing.length) throw new Error('下列变量已不在当前输入，请核对筛选和分箱设置。'+missing.join('、'));
   if (list(p.env_filter).length && (!binary(p) || p.env_filter.some(v=>list(p.categorical).includes(v.variable)))) {
@@ -362,17 +370,28 @@ function checkSelection(p,aicc) {
 
 export function runOptions(p,kind) {
   const out={...p};
+  delete out.biomod;
+  delete out.enmeval;
+  const projects=['train','project','assemble'].includes(kind);
+  if (!projects || (!binary(p) && p.response!=='relative')) delete out.projection_on_0_1000;
+  if (!projects || !['count','abundance'].includes(p.response)) delete out.projection_digits;
+  if (kind!=='project' || !entries(p.prediction_stacks).length) delete out.ensemble_na_rm;
   if (kind!=='train') delete out.climate_groups;
   if (!p.aoa || kind==='project' || kind==='assemble') delete out.aoa_options;
   else if (p.aoa_options) out.aoa_options=densityOptions(p.aoa_options);
   // Keep disabled grid settings in the draft; omit incompatible settings from execution only.
   if (!p.tune) {
     out.search={...p.search};
+    if (p.parameters.glm_tuning) {
+      delete out.search.GLM;
+      out.grid={...p.grid};
+      delete out.grid.GLM;
+    }
     for (const [name,spec] of entries(out.search)) {
       if (Object.keys(spec.axes).some(key=>inactiveAxis(p,name,key))) delete out.search[name];
       else if (spec.selection) out.search[name]={...spec,selection:undefined};
     }
-    if (fixedDnn(p) && p.grid.DNN) {out.grid={...p.grid};delete out.grid.DNN;}
+    if (fixedDnn(p) && p.grid.DNN) {out.grid={...out.grid};delete out.grid.DNN;}
   }
   return out;
 }

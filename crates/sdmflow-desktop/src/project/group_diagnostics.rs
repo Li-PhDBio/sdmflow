@@ -6,13 +6,15 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-const MAX_ROWS: usize = 100_000;
-const MAX_SCAN: usize = 500_000;
-const MAX_CALLS: usize = 5_000_000;
+pub(super) const MAX_ROWS: usize = 100_000;
+pub(super) const MAX_SCAN: usize = 500_000;
+pub(super) const MAX_CALLS: usize = 5_000_000;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GroupDiagnostics {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pooled_oof: bool,
     pub variables: Vec<String>,
     pub groups: Vec<String>,
     pub importance_reps: usize,
@@ -23,6 +25,7 @@ pub struct GroupDiagnostics {
 impl Default for GroupDiagnostics {
     fn default() -> Self {
         Self {
+            pooled_oof: false,
             variables: vec![],
             groups: vec![],
             importance_reps: 1,
@@ -38,11 +41,11 @@ pub(super) fn validate(p: &Project) -> Result<()> {
     };
     if opt.importance_reps > 20
         || !(opt.curve_points == 0 || (2..=501).contains(&opt.curve_points))
-        || opt.importance_reps + opt.curve_points == 0
+        || (!opt.pooled_oof && opt.importance_reps + opt.curve_points == 0)
         || !matches!(opt.curve_fixed.as_str(), "mean" | "median" | "min" | "max")
     {
         return Err(
-            "SDMFLOW_GROUP_DIAGNOSTICS: 集合置换 0 至 20 次，曲线为 0 或 2 至 501 点，至少启用一项"
+            "SDMFLOW_GROUP_DIAGNOSTICS: 集合置换 0 至 20 次，曲线为 0 或 2 至 501 点，请启用合并留出或至少一项训练诊断"
                 .into(),
         );
     }
@@ -58,11 +61,11 @@ pub(super) fn validate(p: &Project) -> Result<()> {
 }
 
 #[derive(PartialEq)]
-struct Sample {
+pub(super) struct Sample {
     lon: Option<f64>,
     lat: Option<f64>,
-    response: f64,
-    x: Vec<f64>,
+    pub(super) response: f64,
+    pub(super) x: Vec<f64>,
 }
 
 type Rows = BTreeMap<(u32, Option<usize>), Sample>;
@@ -74,7 +77,7 @@ fn number(s: &str) -> Result<f64> {
         .ok_or_else(|| "SDMFLOW_GROUP_SAMPLE_VALUE".into())
 }
 
-fn parse(r: &csv::StringRecord, width: usize) -> Result<Sample> {
+pub(super) fn parse(r: &csv::StringRecord, width: usize) -> Result<Sample> {
     let coord = |s: &str| (!s.is_empty()).then(|| number(s)).transpose();
     Ok(Sample {
         lon: coord(&r[2])?,
@@ -401,6 +404,9 @@ impl Prediction<'_> {
                 })
                 .collect::<std::result::Result<Vec<_>, _>>()?
         };
+        if opt.importance_reps == 0 && opt.curve_points == 0 {
+            return Ok(json!({"status":"skipped","reason":"pooled_only"}));
+        }
         let Some(data) = common_rows(self.p, sources, self.active, names, progress)? else {
             return Ok(json!({"status":"skipped","reason":"sample_limit"}));
         };
@@ -495,6 +501,7 @@ pub(super) fn section(html: &mut String, info: &Value) {
         }
     } else {
         html.push_str(match info["reason"].as_str() {
+            Some("pooled_only") => "<p>只请求了合并留出评分。</p>",
             Some("no_common_training_rows") => "<p>没有共同训练行，已跳过集合诊断。</p>",
             Some("sample_limit") => "<p>样本扫描量超限，请缩小成员范围。</p>",
             _ => "<p>预计计算量超限，请减少变量、成员、置换次数或曲线点数。</p>",

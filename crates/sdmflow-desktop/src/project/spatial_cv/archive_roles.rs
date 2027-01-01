@@ -17,7 +17,7 @@ impl ArchiveRoles {
         let mut folds: Vec<_> = folds.filter(|&k| k > 0).collect();
         folds.sort_unstable();
         folds.dedup();
-        if folds.is_empty() || !per_fold(p) {
+        if folds.is_empty() || (!per_fold(p) && p.cv != "calibration") {
             return Ok(Self {
                 records: None,
                 folds,

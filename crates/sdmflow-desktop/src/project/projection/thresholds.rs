@@ -77,6 +77,41 @@ fn individual(dir: &Path, name: &str, progress: &Progress) -> Result<Calibration
     }
     fit(&y, &pred, "full_calibration")
 }
+// Reuse the exact cutoffs selected for this group. A missing member
+// cutoff must remain missing even when the catalog has a finite default.
+fn reference_roc(dir: &Path, result: &mut Thresholds) -> Result<()> {
+    let meta = archive::json_file(&dir.join("members.json"))?;
+    let selection = meta["selection"]
+        .as_array()
+        .ok_or("SDMFLOW_ENSEMBLE_SELECTION")?;
+    for row in selection.iter().filter(|m| m["included"] == true) {
+        let name = row["name"].as_str().ok_or("SDMFLOW_BAD_MEMBER")?;
+        if let Some(m) = result
+            .members
+            .get_mut(name)
+            .and_then(|c| c.metrics.get_mut("AUCroc"))
+        {
+            m.cutoff = row["training_cutoff"].as_f64();
+        }
+    }
+    if let Some(ens) = result.ensemble.metrics.get_mut("AUCroc") {
+        let mut rows = csv::Reader::from_path(dir.join("reference_scores.csv"))?;
+        ens.cutoff = None;
+        for record in rows.records() {
+            let row = record?;
+            if row.get(0) == Some("calibration") && row.get(2) == Some("AUCroc") {
+                ens.cutoff = row
+                    .get(3)
+                    .filter(|s| !s.is_empty())
+                    .map(str::parse)
+                    .transpose()?;
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn calibrate(
     dir: &Path,
     p: &Project,
@@ -101,6 +136,10 @@ pub(super) fn calibrate(
                 individual(&s.dir, &s.algo, progress)?
             };
             result.members.insert(name.clone(), c);
+        }
+        if matches!(p.ensemble_rules.as_slice(),[rule] if rule.mode=="reference" && rule.metric=="AUCroc")
+        {
+            reference_roc(dir, &mut result)?;
         }
     } else if dir.join("group_predictions.csv").is_file() {
         result.ensemble = partition(&dir.join("group_predictions.csv"), progress)?;
@@ -208,6 +247,10 @@ pub(super) fn apply_csv(folder: &Path, cols: &[Product], progress: &Progress) ->
         }
         let mut row = r?;
         for (c, &k) in cols.iter().zip(&idx) {
+            if row[k].is_empty() {
+                row.push_field("");
+                continue;
+            }
             row.push_field(
                 &evaluation::threshold(row[k].parse()?, c.cutoff, c.filtered).to_string(),
             )
